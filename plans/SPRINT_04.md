@@ -1,53 +1,64 @@
-# Sprint 04 — 本地桌面工作台（React + Electron）与既有服务对接
-状态：Proposed，等待 Gate A 批准；尚未开始编码。负责人：用户（产品/技术验收）；Agent：实施与自测。
+# Sprint 04 — 本地桌面工作台（Electron 主进程代理桥 + React + TypeScript）
+状态：Gate A 已批准，Gate B 实施中（分支 `feat/s04-gate-b`，基于 `v0.3.0-sprint03` 合入后的 `main` 基线）。负责人：用户（产品/技术验收）；Agent：实施与自测。
 
 ## 1. 目标与范围
 在 Sprint 01（浏览器底座）、Sprint 02（私密库/PDF 档案/持续记忆/目录/Provider 契约）与 Sprint 03（本地 REST/SSE 服务、线程隔离 Worker、LangGraph 混合 Agent）基础上，落实 `docs/06` 阶段 D 与 `docs/03` §4 的本地工作台：
-1. React + TypeScript 前端工程（Vite，代码组织遵循 `docs/06` §10 的 `apps/desktop/` 布局：初期可先以本地 React 页面验证闭环，再接入 Electron main/preload），统一 API 客户端：鉴权头、错误信封解析、`Idempotency-Key`、乐观锁 `expected_revision`、cursor 分页、SSE `Last-Event-ID` 断线重连与去重。
-2. 最小可用三栏工作台页面：工作台/任务中心（创建任务、状态、暂停/恢复/取消/重试、任务事件时间线）、人工介入与审核（待回答请求、`remember_scope`、审核清单与审批/核验）、我的简历与个人档案（PDF 上传、待确认字段、乐观锁修订）、AI 记忆（检索/修改/删除/冲突）、企业/岗位与投递记录、设置/隐私边界提示。
-3. Electron 壳（初期可先用本地 React 页面验证闭环，再接入 Electron 壳）：主进程启动/停止本地 FastAPI 服务、读取随机会话令牌、通过白名单 preload IPC 将受限 API/SSE 能力暴露给 renderer；`contextIsolation + sandbox + 禁用 Node integration + 严格 CSP + 禁止外部导航/新窗口`。
-4. 前端与 Electron 自动化测试、真实后端 + Mock ATS 的 UI E2E、安全与脱敏检查（DOM/日志/IPC/构建产物零 canary、零会话令牌泄漏），以及 README/演示/评测与文档同步。
+1. Electron 主进程（Windows 优先）管理本地 FastAPI 后端进程：自动选择回环端口、启动并读取本次随机会话令牌（仅保存在主进程内存）、`/api/v1/health` 就绪探测、退出时强制清理子进程；提供一条命令启动完整桌面应用（本轮不产出安装包）。
+2. Preload 仅暴露明确的业务级白名单 IPC 接口（每项业务操作独立通道），**禁止**任意 HTTP 请求、通用 URL 转发或通用 IPC 透传；renderer 不持有后端认证令牌、不直接访问 FastAPI；SSE 由主进程持有连接并按 `Last-Event-ID` 重连，将事件帧转发给 renderer 去重展示。
+3. React + TypeScript 前端工程（Vite，遵循 `docs/06` §10 `apps/desktop/` 布局）：统一 API 客户端/数据层（鉴权由主进程注入、错误信封解析、`Idempotency-Key`、乐观锁 `expected_revision`、cursor 分页、SSE `Last-Event-ID` 断线重连与去重）。
+4. 三栏 AI 原生桌面工作台：左侧功能导航、中间业务工作区、右侧 AI 助手与任务协作面板（基于真实任务/事件数据驱动，不伪造对话或统计）。
+5. 核心页面优先：求职工作台、投递任务中心、人工介入与投递审核、我的简历、个人档案、AI 记忆；核心流程稳定后完成企业岗位与投递记录基础页面。
+6. 自动化测试、真实后端 + 本地 Mock ATS 的 UI E2E、安全与脱敏检查（DOM/日志/IPC/构建产物零 canary、零会话令牌泄漏、IPC 权限与令牌隔离、客户端关闭子进程清理），以及 README/演示/评测与文档同步。
 
-明确不做：真实企业 ATS 适配（留待 Sprint 05 / 阶段 E）、真实云端 LLM API 接入、P1 多任务并发/岗位自动发现/求职看板、移动端、真实个人隐私数据与真实网站提交。
+明确不做：真实企业 ATS 适配（留待 Sprint 05 / 阶段 E）、真实云端 LLM API 接入、P1 多任务并发/岗位自动发现/求职看板、移动端、真实个人隐私数据与真实网站提交、安装包产物。
 
-## 2. 环境预检与开放问题（Gate A 需确认）
-- 已探查：本机 `Node v24.14.0`、`npm 11.9.0` 可用（Electron、Vite、React、TypeScript 具体版本需安装验证后写入 lockfile，不凭空宣称兼容；注意系统存在 `HTTP_PROXY/HTTPS_PROXY`，npm/Electron 下载需确认代理或镜像可用）。
-- 需负责人确认的决策：
-  - **ADR-009（建议）renderer 与本地 API 通信方式**：优先采用 Electron 主进程代理桥（renderer → preload 白名单 IPC → main 进程 `fetch` 本地 API 与 SSE 流式转发 → renderer 事件订阅），renderer 不直接持有会话令牌，也不受 `file://`/`null` Origin 与 CORS 限制；开发期浏览器直连时，由后端 `extra_allowed_origins` 白名单明确允许 Vite 开发源（仅开发模式）。备选：自定义 `app://` 协议同源加载页面并直连。请在 Gate A 确认方案。
-  - 前端页面优先级与范围收窄（是否 8 个页面全做，还是先做工作台/任务/人工审核/审核与简历档案的最小纵切）。
-  - Electron 打包目标（Windows 优先）与是否在 Sprint 04 内产出安装包（vs 仅可运行 `electron .` 开发运行）。
-  - 是否允许新引入前端依赖及其版本锁定；密钥/会话令牌处理边界（模型 API Key 仍只在后端/环境配置，不进入 renderer）。
+## 2. Gate A 决策（已批准）
+1. **ADR-009 通信方式（批准）**：采用 Electron 主进程代理桥。renderer → preload 业务级白名单 IPC → 主进程 `fetch` 本地 API 并把 SSE 流式事件转发给 renderer；会话令牌只在主进程内存，renderer 无法获得令牌，也不直接访问 FastAPI。
+2. **前端依赖（批准）**：引入 Vite、React、TypeScript、Electron 及必要的前端测试/UI 依赖；优先使用成熟维护良好的组件库（选用 Ant Design 并按设计基线定制主题），安装后以精确版本 + `package-lock.json` 锁定。
+3. **运行与打包**：Windows 优先；本轮暂不生成安装包；必须提供一条命令启动完整桌面应用，由主进程自动管理本地后端启动、就绪检测与关闭。另提供本地演示模式命令（`desktop:demo`）在本地 Mock ATS 上演示完整流程，仍走真实后端与真实数据，仅对本次演示放开 loopback URL 并拉起本地模拟站。
+4. **开发顺序调整**：最小 Electron 主进程、Preload 白名单通信桥与认证隔离提前到 Gate B 实现；先不实现 renderer 直连后端再重构；Gate D 完成全面安全加固和测试。
+5. **页面范围**：优先核心页面（求职工作台、投递任务中心、人工介入与投递审核、我的简历、个人档案、AI 记忆）；核心流程稳定后完成企业岗位、投递记录基础页面。
+6. **UI/UX 原则**：专业、简洁的 AI 原生桌面应用设计（参考 Cursor、Claude Desktop 交互理念）；三栏布局（左侧功能导航 / 中间业务工作区 / 右侧 AI 助手与任务协作面板）；注重信息层级、排版、间距、交互反馈及一致性；避免大量无意义卡片、渐变色和装饰性元素；所有正式业务页面必须使用真实后端数据，不得使用硬编码的模拟统计数字冒充实际功能。
+7. **核心验收要求**：用户能够完全通过桌面 GUI 完成简历上传、档案确认、创建投递任务、实时查看 Agent 执行、补充缺失信息、记忆保存、人工审核、模拟提交及结果查询；必须验证 SSE 断线重连与事件去重、重复点击与请求幂等、409 版本冲突处理、审核快照失效处理、提交结果未知时禁止自动重提、IPC 权限及令牌隔离、客户端关闭后的子进程清理、记忆在后续任务中的真实复用。
+
+### 版本基线记录
+- `feat/s03-gate-d` 已以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），并在合并结果上创建附注标签 `v0.3.0-sprint03`。
+- `feat/s04-gate-a` 已合并 `main` 基线（`21132f3`，为 `v0.3.0-sprint03` 后代）；Gate B 分支 `feat/s04-gate-b` 基于该基线创建。
 
 ## 3. Backlog 与依赖
 | ID | 任务 | 依赖 | 验收证据 | 状态 |
 |---|---|---|---|---|
-| S04-01 | Gate A 计划、前端工程骨架（Vite + React + TS）、API 客户端（鉴权/错误/幂等/SSE 重连）与基础布局 | 无 | `npm run build`、类型检查与 API 客户端单元测试通过（含 401/409/SSE 去重） | Todo |
-| S04-02 | 任务中心页面：创建任务、列表/状态筛选/分页、任务详情、start/pause/resume/cancel/retry、SSE 实时时间线 | 01 | Mock 后端或真实本地服务 + Mock ATS 完成创建→等待人工/审核，状态与事件一致 | Todo |
-| S04-03 | 人工介入与审核流页面：待回答请求列表、答案提交（`remember_scope` 显式选择）、审核清单脱敏展示、approve/verify 与状态反馈 | 01, 02 | 经 UI 完成 waiting_human → 回答 → review → 批准 → 成功/核验提示；明确「授权≠提交成功」 | Todo |
-| S04-04 | 我的简历与档案页面：PDF 上传、解析待确认字段确认/修订、档案列表与 PATCH（`expected_revision` 冲突提示） | 01 | 上传合成 PDF→确认→编辑；过期 revision 409 有明确提示且不覆盖 | Todo |
-| S04-05 | AI 记忆、企业/岗位与投递记录页面：记忆搜索/编辑/删除/冲突确认，企业筛选与岗位导入，投递记录展示 | 01 | CRUD 与 409 冲突/删除后不可见等交互正确；页面不展示私密明文 | Todo |
-| S04-06 | Electron 壳与安全边界：main 启停本地 FastAPI（随机端口/令牌）、preload 白名单 IPC、`contextIsolation`/`sandbox`/CSP、禁导航与外部协议、SSE 转发 | 01, 02 | Electron 启动即拉起本地服务；renderer 无 Node 访问；令牌不出现在 DOM/日志/构建产物 | Todo |
-| S04-07 | 前端/Electron 自动化测试与安全回归：组件/逻辑单测、真实后端 + Mock ATS 的 UI E2E、安全断言（webPreferences/CSP/零 canary） | 02-06 | UI E2E 覆盖任务/人工/审核主流程；安全检查全部通过；零真实隐私数据 | Todo |
-| S04-08 | 演示脚本、README、DEVELOPMENT_LOG、SPRINT_04 验收记录与可复现 PowerShell 命令 | 07 | 文档同步；复现命令可重复运行；测试与构建结果留档 | Todo |
+| S04-01 | 前端工程骨架（Vite + React + TS + antd 三栏布局）、统一 API 客户端（经 preload 桥；错误/幂等/SSE 重连去重）、**最小 Electron 主进程 + 后端进程托管/就绪/关闭 + preload 业务级白名单 IPC + 认证隔离**（Gate B 提前项） | 无 | `npm run build`、类型检查与 vitest（401/409/SSE 去重/幂等键）通过；一条命令启动桌面应用并自动拉起/关闭后端 | In Progress |
+| S04-02 | 求职工作台 + 投递任务中心：真实数据概览与待办、创建任务（幂等键/重复投递确认）、列表筛选与分页、任务详情与控制（乐观锁 revision）、SSE 实时时间线（`Last-Event-ID` 重连去重与连接状态）、右侧任务协作面板 | 01 | 真实本地后端 + Mock ATS：创建任务→执行→等待人工/审核，UI 状态与事件与后端一致；409 与断线重连正确 | Todo |
+| S04-03 | 人工介入与投递审核页面：待回答请求列表、答案提交（`remember_scope` 显式选择）、审核清单脱敏展示、approve/verify 与状态反馈（明确「授权≠提交成功」）、审核快照失效提示 | 02 | 经 UI 完成 waiting_human → 回答 → review → 批准 → 待核验/结果提示；快照失效/过期有明确提示 | Todo |
+| S04-04 | 我的简历与个人档案页面：PDF 上传、解析待确认字段确认/修订、档案列表与 PATCH（`expected_revision` 冲突提示） | 02 | 上传合成 PDF→确认→编辑；过期 revision 409 有明确提示且不覆盖 | Todo |
+| S04-05 | AI 记忆、企业岗位与投递记录页面：记忆搜索/编辑/删除/冲突确认，企业筛选与岗位导入，投递记录展示；核心流程稳定后完成企业岗位与投递记录 | 02 | CRUD 与 409 冲突/删除后不可见等交互正确；页面不展示私密明文；记忆跨任务真实复用 | Todo |
+| S04-06 | Electron 全面安全加固（CSP、导航/新窗口/协议拦截、权限限制、构建产物检查；最小壳已在 S04-01 完成） | 01, 02 | `webPreferences` 安全项与 CSP 断言、禁外部导航/新窗口、renderer 无 Node/文件系统访问 | Todo |
+| S04-07 | 自动化测试与安全回归：组件/桥接逻辑单测、真实后端 + Mock ATS 的完整 GUI E2E、IPC 权限/令牌隔离/子进程清理/零 canary 安全断言 | 02-05 | GUI E2E 覆盖完整闭环；安全检查全部通过；零真实隐私数据 | Todo |
+| S04-08 | 演示脚本、README、DEVELOPMENT_LOG、SPRINT_04 验收记录与可复现命令 | 07 | 文档同步；复现命令可重复运行；测试与构建结果留档 | Todo |
 
-## 4. 验收矩阵（拟定）
+## 4. 验收矩阵
 | Case | 验证 | 通过条件 |
 |---|---|---|
-| UI01 | 任务创建与控制 | 经 UI 创建任务，状态/事件与后端一致；非法 revision/409 有明确错误提示 |
-| UI02 | 人工介入与审核 | waiting_human 展示待回答请求，提交答案后任务推进；审核清单展示脱敏字段/附件；批准后状态正确（不误报提交成功） |
-| UI03 | SSE 断线重连 | 模拟断线以 `Last-Event-ID` 重连，事件无重复并补齐；时间线顺序正确 |
-| UI04 | 简历/档案/记忆 | 上传合成 PDF、确认字段、修订；记忆编辑/删除/冲突处理正确且不泄漏私密明文 |
-| SEC-UI01 | Electron 安全 | `sandbox/contextIsolation/no nodeIntegration`、严格 CSP、禁外部导航；renderer 无法访问 Node/文件系统 |
-| SEC-UI02 | 脱敏与令牌 | 临时会话令牌与虚构 canary 不出现在 DOM、前端日志、IPC 载荷或构建产物 |
-| REG-UI01 | 回归 | 后端 `pytest` 全量通过、Sprint 01/02/03 评测无回归 |
+| UI01 | 桌面启动与后端托管 | 一条命令启动 Electron，自动拉起本地后端并健康就绪；关闭客户端后后端 Python 子进程结束、端口释放 |
+| UI02 | 任务创建与控制 | 经 UI 创建任务，重复点击/重试同幂等键只产生 1 个任务；重复投递 409 提示后可确认；start/pause/resume/cancel/retry 状态与后端一致；过期 revision 409 有明确提示并刷新 |
+| UI03 | 实时执行与 SSE 重连 | 任务详情与右侧面板通过 SSE 实时更新；模拟断线后按 `Last-Event-ID` 重连，事件补齐、无重复、顺序正确 |
+| UI04 | 人工介入与审核 | waiting_human 展示待回答请求，提交答案（选择 `remember_scope`）后任务推进并写入记忆；审核清单脱敏展示字段/附件；approve 后提示「授权已接受，结果待核验」而非误报提交成功；审核快照失效有明确提示 |
+| UI05 | 简历/档案/记忆 | 上传合成 PDF→确认/修订字段；过期 revision 409 提示且不覆盖；记忆搜索/编辑/删除/冲突处理正确且不泄漏私密明文；已确认记忆在后续任务真实复用 |
+| UI06 | 模拟提交与结果查询 | 经 GUI 完成审核批准→模拟提交→成功/待核验状态与投递记录一致；结果未知（verifying）禁止自动重提，仅提供核验/查看入口 |
+| SEC-UI01 | Electron 与 IPC 安全 | `sandbox`、`contextIsolation`、`nodeIntegration=false`、严格 CSP、禁外部导航/新窗口；preload 仅业务级白名单方法，无通用 HTTP/IPC 转发；renderer 无 Node/文件系统访问 |
+| SEC-UI02 | 脱敏与令牌 | 会话令牌与虚构 canary 不出现在 DOM、前端日志、IPC 载荷或构建产物；私密明文仅在受控后端解密 |
+| REG-UI01 | 回归 | 后端 `pytest` 全量通过、Sprint 01/02/03 评测无回归；前端构建、类型检查与单测通过 |
 
 ## 5. 实施顺序与评审门
-Gate A（环境预检 + 计划/ADR-009 通信方案批准）→ Gate B（S04-01 ~ S04-02：骨架 + API 客户端 + 任务中心与 SSE）→ Gate C（S04-03 ~ S04-05：人工/审核/档案/记忆/目录页面）→ Gate D（S04-06 ~ S04-08：Electron 安全壳 + E2E/安全测试 + 文档交付）。
+Gate A（已批准：决策落档 + Sprint 03 合并/tag + 基线同步）→ **Gate B（S04-01 + S04-02 + 最小 Electron 主进程/Preload 白名单桥/认证隔离与后端托管）** → Gate C（S04-03 ~ S04-05：人工/审核、简历/档案、记忆/企业岗位/投递记录）→ Gate D（S04-06 ~ S04-08：Electron 安全加固、完整 UI E2E/安全测试、文档与交付验收）。
+
+Gate B 完成后交付：测试报告、一条命令桌面运行方式、实际界面截图、进入 Gate C 前的评审材料。
 
 ## 6. 风险与约束
-1. **代理/二进制下载**：本机设置 `HTTP_PROXY/HTTPS_PROXY`，`npm install` 与 Electron 二进制下载可能受限或超时；需在 Gate B 前验证并锁定可用镜像策略（不修改用户全局配置）。
-2. **版本兼容**：Node `24.14.0` 与 Electron/Vite/React/TypeScript 的兼容性需实测后锁定；禁止凭空声称兼容。
-3. **Electron 安全**：renderer 绝不启用 Node integration；不使用 `loadURL` 加载不可信远程页面；禁止 `shell.openExternal` 任意协议；token 仅由 main/preload 白名单通道持有与转发。
+1. **代理与依赖下载**：环境变量 `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:7892` 指向的代理当前未运行；已实测清空该环境变量后直连 npm 官方源与 GitHub 正常。安装前端依赖仅在命令级清空代理变量（不修改用户全局配置），安装后以 lockfile 锁定版本。
+2. **版本兼容**：Node `24.14.0` 与 Electron/Vite/React/TypeScript/antd 的兼容性以实际安装、构建、类型检查与运行验证为准并写入 lockfile，不凭空宣称兼容。
+3. **Electron 安全**：renderer 绝不启用 Node integration；不使用 `loadURL` 加载不可信远程页面；禁止外部导航、新窗口与任意 `shell.openExternal`；token 仅存在于主进程内存，preload 不暴露通用请求或 IPC 转发。
 4. **真实网站边界**：仍只对接本地 Mock ATS；不访问真实招聘网站、不录入真实个人隐私数据。
-5. **状态诚实**：审核批准仅代表授权接受，UI 不得把 202「已接受授权」误显示为提交成功；`verifying`/未知状态需要明确提示并支持核验入口。
-6. **既有约束**：本地 API 仅 `127.0.0.1`；`/docs` schema 无需令牌的边界继续保持记录；私密数据仅在受控后端解密，前端仅展示脱敏信息。
+5. **状态诚实**：审核批准仅代表授权接受，UI 不得把 202「已接受授权」误显示为提交成功；`verifying`/未知状态需要明确提示并提供核验入口，禁止自动重提。
+6. **既有约束**：本地 API 仅 `127.0.0.1`；`/docs` schema 无需令牌的边界继续保持记录；私密数据仅在受控后端解密，前端仅展示脱敏信息；所有正式页面不得伪造统计或模拟数据。

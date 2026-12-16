@@ -1,5 +1,5 @@
 # Sprint 03 — 本地 REST/SSE 服务、线程隔离单任务 Worker 与 LangGraph 混合 Agent
-状态：全部完成（Gate A/B/C/D 通过，S03-01 ~ S03-08 **Done**；负责人授权 Agent 自审 Gate D 后提交至 `feat/s03-gate-d`，合入 `main` 与标签 `v0.3.0-sprint03` 待负责人明确批准）。负责人：用户（产品/技术验收）；Agent：实施与自测。
+状态：全部完成（Gate A/B/C/D 通过，S03-01 ~ S03-08 **Done**；负责人授权 Agent 自审 Gate D 后提交至 `feat/s03-gate-d`，已按负责人批准以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`）并在合并结果上打附注标签 `v0.3.0-sprint03`）。负责人：用户（产品/技术验收）；Agent：实施与自测。
 
 ## 1. 目标与范围
 在 Sprint 01（浏览器底座）与 Sprint 02（加密私密库/PDF 档案/持续记忆/企业目录/Provider 契约）基础上，落实 `docs/07` 与 `docs/08` 阶段 C 完整能力：

@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已完成验收（`S03-01` ~ `S03-08` **Done**，位于 `feat/s03-gate-d`，合入 `main` 与打标签 `v0.3.0-sprint03` 待负责人明确批准）；已进入 Sprint 04 Gate A 规划（`plans/SPRINT_04.md` Proposed，待负责人批准范围与 ADR-009 通信方案；尚未开始编码）。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 Gate A 已批准（`plans/SPRINT_04.md`），Gate B 实施中（分支 `feat/s04-gate-b`）。
 
 ## 当前迭代
-Sprint 04 / Gate A Planning（分支 `feat/s04-gate-a`，`plans/SPRINT_04.md` Proposed，等待负责人批准）；Sprint 03 全部 **Done**（分支 `feat/s03-gate-d`，等待负责人明确批准后合入 `main` 并打标签 `v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
+Sprint 04 / Gate B（分支 `feat/s04-gate-b`，基于 `v0.3.0-sprint03` 合入后的 `main` 基线）：S04-01（前端骨架 + 统一 API 客户端 + Electron 主进程代理桥/后端托管/认证隔离）+ S04-02（求职工作台 + 投递任务中心 + SSE 时间线）；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -16,12 +16,13 @@ Sprint 04 / Gate A Planning（分支 `feat/s04-gate-a`，`plans/SPRINT_04.md` Pr
 | ADR-006 | 本地 FastAPI 服务强制 `127.0.0.1` + 随机会话令牌（401）+ Host/Origin 校验（403）+ 原生 Starlette `StreamingResponse` SSE | 防止恶意网页跨站访问或 DNS rebinding 劫持本地服务；零额外 SSE 依赖即可精确控制 `Last-Event-ID` 补齐窗口与脱敏检查 | 已批准（Sprint 03 Gate A） |
 | ADR-007 | 线程隔离单任务 Worker 承载 Playwright Sync API + SQLite `BEGIN IMMEDIATE` lease 独占槽 | 彻底解决 ADR-004 同步 Playwright 阻塞 FastAPI 异步事件循环与线程绑定风险，保障并发 `start` 单一领取及安全边界 `pause`/`cancel` | 已批准（Sprint 03 Gate A） |
 | ADR-008 | 引入并锁定 `langgraph` + `langgraph-checkpoint-sqlite` 构建 `08_Agent` 状态图与独立 `checkpoints.sqlite`（方案 B） | 负责人拍板采用官方 LangGraph 生态统一 Agent 编排底座，通过脱敏 `AgentState` + `interrupt()`/`Command` 管理工作流，业务 `action_journal` 始终作为外部副作用事实来源 | 已批准（Sprint 03 Gate A） |
+| ADR-009 | Electron 主进程代理桥：renderer 不持有会话令牌、不直接访问 FastAPI；preload 仅暴露业务级白名单 IPC（禁止任意 HTTP/通用 IPC 转发）；主进程持有令牌并代理 REST 与 SSE 流式事件转发 | 避免 renderer 暴露会话令牌与绕过沙箱直连本地 API，规避 `file://`/`null` Origin 与 CORS 限制；遵循 TDD §2 Electron 安全边界（contextIsolation + sandbox + 禁 Node integration + 严格 CSP） | 已批准（Sprint 04 Gate A） |
 
 ## 已验证运行环境
-- 仓库路径：`D:\网申助手\ApplyAgent`（`feat/s03-gate-d` 已完成 Sprint 03 Gate D 提交，待批准合入 `main` 并打标签 `v0.3.0-sprint03`；当前在分支 `feat/s04-gate-a` 进行 Sprint 04 Gate A 规划）
+- 仓库路径：`D:\网申助手\ApplyAgent`（Sprint 03 已合入 `main` 并打标签 `v0.3.0-sprint03`；Sprint 04 Gate B 在分支 `feat/s04-gate-b` 开发）
 - OS：Windows 11 (`10.0.26200.0`)
 - Python：`3.11.14`（项目独立 `.venv`）
-- Node / npm：`v24.14.0` / `11.9.0`（Sprint 04 前端环境预检可用；Electron/Vite/React/TypeScript 版本待安装验证后锁定）
+- Node / npm：`v24.14.0` / `11.9.0`（前端依赖版本以安装验证后锁定为准；环境变量 `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:7892` 指向的代理未运行，安装依赖时仅在命令级清空代理变量直连官方源，不修改用户全局配置）
 - SQLite：`3.51.1`（已验证 WAL、外键、FTS5 `trigram`、`BEGIN IMMEDIATE`、`backup()`）
 - 锁定核心依赖：`fastapi==0.168.1`、`uvicorn==0.57.0`、`pydantic==2.14.4`、`playwright==1.66.0`（Chromium Headless Shell `160.0.8195.19`）、`cryptography==46.0.7`、`keyring==25.7.0`、`pymupdf==1.28.2`、`langgraph==1.3.3`、`langgraph-checkpoint-sqlite==3.2.0`、`pytest==8.4.2`、`httpx==0.29.0`（完整清单见 `requirements.lock`）
 
@@ -222,3 +223,19 @@ Sprint 04 / Gate A Planning（分支 `feat/s04-gate-a`，`plans/SPRINT_04.md` Pr
   3. Electron 打包目标（Windows 优先）与是否 Sprint 04 内产出安装包。
   4. 是否批准新增前端依赖并锁定版本；模型 API Key 仍仅保留在后端配置，不进入 renderer。
 - **下一步**：等待 Gate A 批准后按 `SPRINT_04.md` 顺序实施（Gate B：S04-01~02；Gate C：S04-03~05；Gate D：S04-06~08）。
+
+### Sprint 04 Gate A 批准与版本基线
+- **日期 / 状态**：2026-12-16 / Gate A **已批准**（负责人明确批示）；Sprint 03 已合入 `main` 并打标签 `v0.3.0-sprint03`。
+- **版本管理**：
+  - `feat/s03-gate-d` 以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），在合并结果上创建附注标签 `v0.3.0-sprint03`（Sprint 03 全量回归 76 passed、评测 12/12 + 15/15 + 14/14）。
+  - `feat/s04-gate-a` 合并 `main` 基线（`21132f3`，已确认包含 `v0.3.0-sprint03`）；Gate B 分支 `feat/s04-gate-b` 自此基线创建。
+- **负责人批准的决策**：
+  1. **ADR-009 通过**：Electron 主进程代理桥；renderer 不持有认证令牌、不直接访问 FastAPI；preload 仅暴露明确的业务级白名单接口，禁止任意 HTTP 请求或通用 IPC 转发。
+  2. **依赖**：批准引入 Vite、React、TypeScript、Electron 及必要的测试/UI 依赖，安装后锁定版本；优先成熟组件库（选定 Ant Design 并定制主题）。
+  3. **运行目标**：Windows 优先；本轮不要求安装包；必须提供一条命令启动完整桌面应用，自动管理本地后端启动、就绪检测与关闭。
+  4. **顺序调整**：最小 Electron 主进程、Preload 通信桥与认证机制提前至 Gate B，避免先做 renderer 直连再重构；Gate D 完成全面安全加固和测试。
+  5. **页面优先级**：先完成求职工作台、投递任务中心、人工介入与投递审核、我的简历、个人档案、AI 记忆；稳定后再做企业岗位、投递记录。
+  6. **UI/UX**：专业简洁的 AI 原生桌面应用（参考 Cursor、Claude Desktop），三栏布局，重信息层级与一致性，避免无意义卡片/渐变/装饰；所有正式业务页面使用真实后端数据，禁止伪造统计。
+  7. **核心验收**：GUI 完成简历上传→档案确认→创建投递任务→实时查看 Agent 执行→补充缺失信息→记忆保存→人工审核→模拟提交→结果查询；验证 SSE 断线重连去重、重复点击幂等、409 版本冲突、审核快照失效、verifying 禁止自动重提、IPC 权限与令牌隔离、关闭后子进程清理、记忆跨任务复用。
+- **文档更新**：`plans/SPRINT_04.md` 状态改为 Gate A 已批准 / Gate B 实施中，同步决策记录、页面优先级、顺序调整与验收矩阵；`plans/SPRINT_03.md` 更新为已合入 `main` 并打标签 `v0.3.0-sprint03`。
+- **下一步**：Gate B 实现 S04-01 + S04-02 + 最小 Electron 主进程/Preload 白名单桥/认证隔离与后端托管，完成后提交测试报告、桌面运行命令、实际界面截图与 Gate C 评审材料。
