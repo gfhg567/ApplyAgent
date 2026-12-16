@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from backend.app.domain.exceptions import ApplyAgentError
+from backend.app.domain.exceptions import ApplyAgentError, RevisionConflictError
 from backend.app.domain.models import SensitivityLevel
 from backend.app.memory.resume_parser import ResumeParseResult, parse_pdf_resume
 from backend.app.persistence.db import SQLiteDatabase
@@ -499,3 +499,157 @@ class ProfileService:
         for ref in vault_refs:
             self._vault.delete_secret(ref)
         return True
+
+    def get_resume_version(self, resume_version_id: str) -> dict[str, Any]:
+        """Return sanitized resume version metadata and pending revisions (07_DB §7)."""
+        with self._db.read_connection() as con:
+            row = con.execute(
+                """
+                SELECT rv.*, a.vault_ref, a.display_name, a.sha256, a.size_bytes
+                FROM resume_versions rv
+                JOIN attachments a ON a.id = rv.attachment_id
+                WHERE rv.id = ?;
+                """,
+                (resume_version_id,),
+            ).fetchone()
+            if row is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message=f"Resume version '{resume_version_id}' not found",
+                )
+            pending_rows = con.execute(
+                """
+                SELECT r.*, f.field_key, f.entity_key
+                FROM profile_revisions r
+                JOIN profile_fields f ON f.id = r.field_id
+                WHERE r.source_ref LIKE ? AND r.status = 'pending'
+                ORDER BY f.entity_key ASC, f.field_key ASC, r.version ASC;
+                """,
+                (f"resume:{resume_version_id}%",),
+            ).fetchall()
+
+        pending_list: list[dict[str, Any]] = []
+        for pr in pending_rows:
+            sens = SensitivityLevel(pr["sensitivity"])
+            masked = (
+                "[SENSITIVE_MASKED]"
+                if sens in (SensitivityLevel.PRIVATE, SensitivityLevel.SECRET)
+                else self._redaction.sanitize_text(pr["value_plain"] or "")
+            )
+            pending_list.append(
+                {
+                    "revision_id": pr["id"],
+                    "field_id": pr["field_id"],
+                    "field_key": pr["field_key"],
+                    "entity_key": pr["entity_key"],
+                    "version": int(pr["version"]),
+                    "masked_value": masked,
+                    "sensitivity": sens.value,
+                    "source_ref": pr["source_ref"],
+                    "status": pr["status"],
+                }
+            )
+        return {
+            "resume_id": row["id"],
+            "attachment_id": row["attachment_id"],
+            "vault_ref": row["vault_ref"],
+            "display_name": row["display_name"],
+            "sha256": row["sha256"],
+            "size_bytes": int(row["size_bytes"]),
+            "parse_status": row["parse_status"],
+            "created_at": row["created_at"],
+            "pending_fields": pending_list,
+        }
+
+    def list_fields(self, *, entity_key: str | None = None) -> list[dict[str, Any]]:
+        """List profile fields with sanitized previews and current version (never returns private plaintext)."""
+        clauses = ["1=1"]
+        params: list[Any] = []
+        if entity_key:
+            clauses.append("f.entity_key = ?")
+            params.append(entity_key)
+        where = " AND ".join(clauses)
+        with self._db.read_connection() as con:
+            rows = con.execute(
+                f"""
+                SELECT f.id AS fid, f.field_key, f.entity_key, f.current_revision_id,
+                       r.version, r.value_plain, r.value_vault_ref, r.sensitivity,
+                       r.status, r.updated_at, r.expires_at
+                FROM profile_fields f
+                LEFT JOIN profile_revisions r ON r.id = f.current_revision_id
+                WHERE {where}
+                ORDER BY f.entity_key ASC, f.field_key ASC;
+                """,
+                params,
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            sens = row["sensitivity"] or "public"
+            if row["current_revision_id"] is None:
+                masked = None
+                ver = 0
+                status = "unconfirmed"
+            elif sens in ("private", "secret") or row["value_vault_ref"]:
+                masked = "[SENSITIVE_MASKED]"
+                ver = int(row["version"])
+                status = row["status"]
+            else:
+                masked = self._redaction.sanitize_text(row["value_plain"] or "")
+                ver = int(row["version"])
+                status = row["status"]
+            out.append(
+                {
+                    "field_id": row["fid"],
+                    "field_key": row["field_key"],
+                    "entity_key": row["entity_key"],
+                    "current_revision_id": row["current_revision_id"],
+                    "version": ver,
+                    "masked_value": masked,
+                    "sensitivity": sens,
+                    "status": status,
+                    "updated_at": row["updated_at"],
+                    "expires_at": row["expires_at"],
+                }
+            )
+        return out
+
+    def update_field_by_id(
+        self,
+        field_id: str,
+        *,
+        value: str,
+        expected_revision: int,
+        sensitivity: SensitivityLevel | None = None,
+        expires_at: str | None = None,
+    ) -> ProfileRevisionRecord:
+        """Update and confirm a profile field by field_id with optimistic expected_revision check (07_DB §7)."""
+        with self._db.read_connection() as con:
+            row = con.execute(
+                """
+                SELECT f.id, f.field_key, f.entity_key, f.current_revision_id,
+                       r.version, r.sensitivity
+                FROM profile_fields f
+                LEFT JOIN profile_revisions r ON r.id = f.current_revision_id
+                WHERE f.id = ?;
+                """,
+                (field_id,),
+            ).fetchone()
+        if row is None:
+            raise ApplyAgentError(
+                code="RESOURCE_NOT_FOUND",
+                safe_message=f"Profile field '{field_id}' not found",
+            )
+        current_ver = int(row["version"]) if row["version"] is not None else 0
+        if current_ver != expected_revision:
+            raise RevisionConflictError(
+                f"Profile field '{field_id}' revision mismatch: expected {expected_revision}, actual {current_ver}"
+            )
+        eff_sens = sensitivity or SensitivityLevel(row["sensitivity"] or "public")
+        return self.upsert_confirmed_field(
+            field_key=row["field_key"],
+            entity_key=row["entity_key"],
+            value=value,
+            sensitivity=eff_sens,
+            source_ref="api:user_edit",
+            expires_at=expires_at,
+        )

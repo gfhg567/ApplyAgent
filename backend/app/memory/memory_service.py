@@ -7,7 +7,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
-from backend.app.domain.exceptions import ApplyAgentError, PolicyDeniedError
+from backend.app.domain.exceptions import (
+    ApplyAgentError,
+    PolicyDeniedError,
+    RevisionConflictError,
+)
 from backend.app.domain.models import SensitivityLevel
 from backend.app.persistence.db import SQLiteDatabase
 from backend.app.policy.redaction import RedactionGuard, sha256_text
@@ -477,3 +481,182 @@ class MemoryService:
         if vault_ref:
             self._vault.delete_secret(vault_ref)
         return True
+
+    def get_memory(self, entry_id: str) -> MemoryEntryRecord:
+        with self._db.read_connection() as con:
+            row = con.execute(
+                "SELECT * FROM memory_entries WHERE id = ?;", (entry_id,)
+            ).fetchone()
+            if row is None or row["status"] == "deleted":
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message=f"Memory entry '{entry_id}' not found",
+                )
+            return self._row_to_entry(row)
+
+    def get_entry_by_source_ref(self, source_ref: str) -> tuple[str, MemoryEntryRecord] | None:
+        """Return decrypted value + entry for the latest non-deleted memory written by source_ref."""
+        with self._db.read_connection() as con:
+            row = con.execute(
+                """
+                SELECT * FROM memory_entries
+                WHERE source_ref = ? AND status != 'deleted'
+                ORDER BY version DESC, updated_at DESC LIMIT 1;
+                """,
+                (source_ref,),
+            ).fetchone()
+        if row is None:
+            return None
+        entry = self._row_to_entry(row)
+        return self._decrypt_entry(entry), entry
+
+    def list_memories(
+        self,
+        *,
+        kind: str | None = None,
+        status: str | None = None,
+        limit: int = 30,
+        cursor: str | None = None,
+    ) -> list[MemoryEntryRecord]:
+        lim = max(1, min(100, limit))
+        clauses: list[str] = ["status != 'deleted'"]
+        params: list[object] = []
+        if kind:
+            clauses.append("kind = ?")
+            params.append(kind)
+        if status:
+            clauses = [c for c in clauses if c != "status != 'deleted'"]
+            clauses.append("status = ?")
+            params.append(status)
+        if cursor:
+            clauses.append("updated_at < ?")
+            params.append(cursor)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(lim)
+        with self._db.read_connection() as con:
+            rows = con.execute(
+                f"SELECT * FROM memory_entries {where} ORDER BY updated_at DESC, id DESC LIMIT ?;",
+                params,
+            ).fetchall()
+        return [self._row_to_entry(r) for r in rows]
+
+    def update_memory(
+        self,
+        entry_id: str,
+        *,
+        expected_revision: int,
+        value: str | None = None,
+        accept_conflict: bool | None = None,
+        expires_at: str | None = None,
+    ) -> MemoryEntryRecord:
+        """Update a memory entry in place (stable resource id) or resolve a conflict (07_DB §7)."""
+        current = self.get_memory(entry_id)
+        if current.version != expected_revision:
+            raise RevisionConflictError(
+                f"Memory entry '{entry_id}' version mismatch: expected {expected_revision}, actual {current.version}"
+            )
+        if accept_conflict is not None:
+            return self.resolve_conflict(entry_id, accept_new=accept_conflict)
+        if value is None:
+            raise ApplyAgentError(
+                code="INVALID_INPUT",
+                safe_message="Either 'value' or 'accept_conflict' must be provided",
+            )
+        source_ref = "api:user_edit"
+        self._validate_write_policy(
+            current.mem_key, source_ref, current.scope_type, current.scope_id
+        )
+        self._cache.clear()
+        now = _iso_now()
+        eff_expires = expires_at if expires_at is not None else current.expires_at
+
+        new_plain: str | None = value
+        new_vault_ref: str | None = None
+        old_vault_ref = current.value_vault_ref
+        if current.sensitivity in (SensitivityLevel.PRIVATE, SensitivityLevel.SECRET):
+            stored = self._vault.store_secret(
+                record_key=f"memory:{current.scope_type}:{current.scope_id}:{current.mem_key}",
+                plaintext=value,
+                sensitivity=current.sensitivity,
+            )
+            new_plain = None
+            new_vault_ref = stored.vault_ref
+
+        with self._db.transaction(immediate=True) as con:
+            row = con.execute(
+                "SELECT * FROM memory_entries WHERE id = ?;", (entry_id,)
+            ).fetchone()
+            if row is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message=f"Memory entry '{entry_id}' not found",
+                )
+            live = self._row_to_entry(row)
+            if live.version != expected_revision:
+                raise RevisionConflictError(
+                    f"Memory entry '{entry_id}' version mismatch: expected {expected_revision}, actual {live.version}"
+                )
+            max_v = con.execute(
+                """
+                SELECT COALESCE(MAX(version), 0) AS m FROM memory_entries
+                WHERE mem_key = ? AND scope_type = ? AND scope_id = ?;
+                """,
+                (live.mem_key, live.scope_type, live.scope_id),
+            ).fetchone()["m"]
+            next_v = max(int(max_v), live.version) + 1
+
+            # If a non-confirmed row is promoted to confirmed, supersede other confirmed rows in scope
+            if live.status != "confirmed":
+                others = con.execute(
+                    """
+                    SELECT id FROM memory_entries
+                    WHERE mem_key = ? AND scope_type = ? AND scope_id = ?
+                      AND status = 'confirmed' AND id != ?;
+                    """,
+                    (live.mem_key, live.scope_type, live.scope_id, entry_id),
+                ).fetchall()
+                for other in others:
+                    con.execute(
+                        "UPDATE memory_entries SET status = 'superseded', updated_at = ? WHERE id = ?;",
+                        (now, other["id"]),
+                    )
+                    con.execute(
+                        "DELETE FROM memory_fts WHERE entry_id = ?;", (other["id"],)
+                    )
+
+            con.execute(
+                """
+                UPDATE memory_entries
+                SET value_plain = ?, value_vault_ref = ?, source_ref = ?, status = 'confirmed',
+                    version = ?, expires_at = ?, updated_at = ?
+                WHERE id = ? AND version = ?;
+                """,
+                (
+                    new_plain,
+                    new_vault_ref,
+                    source_ref,
+                    next_v,
+                    eff_expires,
+                    now,
+                    entry_id,
+                    expected_revision,
+                ),
+            )
+            con.execute("DELETE FROM memory_fts WHERE entry_id = ?;", (entry_id,))
+            if current.sensitivity == SensitivityLevel.PUBLIC and new_plain is not None:
+                con.execute(
+                    "INSERT INTO memory_fts (entry_id, mem_key, searchable_text) VALUES (?, ?, ?);",
+                    (entry_id, live.mem_key, new_plain),
+                )
+            self._invalidate_active_reviews(con)
+            updated_row = con.execute(
+                "SELECT * FROM memory_entries WHERE id = ?;", (entry_id,)
+            ).fetchone()
+            updated = self._row_to_entry(updated_row)
+
+        if old_vault_ref and old_vault_ref != new_vault_ref:
+            try:
+                self._vault.delete_secret(old_vault_ref)
+            except Exception:
+                pass
+        return updated

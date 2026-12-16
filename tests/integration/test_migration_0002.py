@@ -32,9 +32,9 @@ def test_migration_0002_upgrades_from_0001_with_backup_and_fts5_trigram(tmp_path
         application_key="legacy-1",
     )
 
-    # Now run full migrations including 0002 -> should create pre-upgrade backup and apply 0002
+    # Now run full migrations including 0002 -> should create pre-upgrade backup and apply 0002+
     newly = run_migrations(db)
-    assert newly == ["0002_sprint02_vault_profile_memory_registry.sql"]
+    assert "0002_sprint02_vault_profile_memory_registry.sql" in newly
     assert run_migrations(db) == []  # idempotent
 
     backups = list(tmp_path.glob("upgrade.pre_mig_*.sqlite"))

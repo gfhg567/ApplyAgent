@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；进入 Sprint 03 Kickoff & Planning（Gate A）。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已完成验收（`S03-01` ~ `S03-08` **Done**，位于 `feat/s03-gate-d`，合入 `main` 与打标签 `v0.3.0-sprint03` 待负责人明确批准）；准备进入 Sprint 04 Gate A 规划。
 
 ## 当前迭代
-Sprint 03 / Kickoff Planning（Gate A 待批准）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
+Sprint 03 全部 **Done**（分支 `feat/s03-gate-d`，等待负责人明确批准后合入 `main` 并打标签 `v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`；准备进入 Sprint 04 Gate A 规划（`plans/SPRINT_04.md` Proposed）。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -13,13 +13,17 @@ Sprint 03 / Kickoff Planning（Gate A 待批准）；Sprint 01（`v0.1.0-sprint0
 | ADR-003 | CLI 优先，完整业务 API 后续 | 最小纵切，避免提前开发 UI | 已批准（Gate A） |
 | ADR-004 | Sprint 01 采用 Playwright Sync API + 导航/XHR `max_redirects=0` 重定向拦截（multipart 放行原体 + `on("response")` 监测 3xx） | 避免 Windows 事件循环冲突；防止 Chromium 静默跟随服务端 3xx 跨域重定向；规避 CDP `route.fetch()` 丢失 multipart 文件体。**后续风险记录**：接入异步 FastAPI、LangGraph 或 P1 多任务并发时，Playwright Sync API 绑定创建线程且阻塞事件循环，不得在异步协程中直接调用，届时须通过独立专用工作线程/进程隔离或迁移至 Playwright Async API（需在 Windows `ProactorEventLoop` 下重验） | 已阶段性批准（Sprint 01） |
 | ADR-005 | 持续记忆采用精确结构化键优先 + SQLite FTS5 `trigram` 非私密语义检索 | 实测本机 SQLite 3.51.1 `unicode61` 中文子串不可用，内置 `trigram` 支持中文子串且零额外分词依赖 | 已批准（Sprint 02 Gate A） |
+| ADR-006 | 本地 FastAPI 服务强制 `127.0.0.1` + 随机会话令牌（401）+ Host/Origin 校验（403）+ 原生 Starlette `StreamingResponse` SSE | 防止恶意网页跨站访问或 DNS rebinding 劫持本地服务；零额外 SSE 依赖即可精确控制 `Last-Event-ID` 补齐窗口与脱敏检查 | 已批准（Sprint 03 Gate A） |
+| ADR-007 | 线程隔离单任务 Worker 承载 Playwright Sync API + SQLite `BEGIN IMMEDIATE` lease 独占槽 | 彻底解决 ADR-004 同步 Playwright 阻塞 FastAPI 异步事件循环与线程绑定风险，保障并发 `start` 单一领取及安全边界 `pause`/`cancel` | 已批准（Sprint 03 Gate A） |
+| ADR-008 | 引入并锁定 `langgraph` + `langgraph-checkpoint-sqlite` 构建 `08_Agent` 状态图与独立 `checkpoints.sqlite`（方案 B） | 负责人拍板采用官方 LangGraph 生态统一 Agent 编排底座，通过脱敏 `AgentState` + `interrupt()`/`Command` 管理工作流，业务 `action_journal` 始终作为外部副作用事实来源 | 已批准（Sprint 03 Gate A） |
 
 ## 已验证运行环境
-- 仓库路径：`D:\网申助手\ApplyAgent`（当前分支 `feat/s02-gate-d`，基线 `main` `4d26083`，未合并 `main`）
+- 仓库路径：`D:\网申助手\ApplyAgent`（`feat/s03-gate-d` 已完成 Sprint 03 Gate D 提交，待批准合入 `main` 并打标签 `v0.3.0-sprint03`；准备进入 Sprint 04 Gate A）
 - OS：Windows 11 (`10.0.26200.0`)
 - Python：`3.11.14`（项目独立 `.venv`）
+- Node / npm：`v24.14.0` / `11.9.0`（Sprint 04 前端环境预检可用；Electron/Vite/React/TypeScript 版本待安装验证后锁定）
 - SQLite：`3.51.1`（已验证 WAL、外键、FTS5 `trigram`、`BEGIN IMMEDIATE`、`backup()`）
-- 锁定核心依赖：`fastapi==0.168.1`、`uvicorn==0.57.0`、`pydantic==2.14.4`、`playwright==1.66.0`（Chromium Headless Shell `160.0.8195.19`）、`cryptography==46.0.7`、`keyring==25.7.0`、`pymupdf==1.28.2`、`pytest==8.4.2`、`httpx==0.29.0`（完整清单见 `requirements.lock`）
+- 锁定核心依赖：`fastapi==0.168.1`、`uvicorn==0.57.0`、`pydantic==2.14.4`、`playwright==1.66.0`（Chromium Headless Shell `160.0.8195.19`）、`cryptography==46.0.7`、`keyring==25.7.0`、`pymupdf==1.28.2`、`langgraph==1.3.3`、`langgraph-checkpoint-sqlite==3.2.0`、`pytest==8.4.2`、`httpx==0.29.0`（完整清单见 `requirements.lock`）
 
 ## 已知问题与开放项
 1. **ADR-004 同步 Playwright 隔离风险**：后续 Sprint 03 接入异步 FastAPI REST/SSE、LangGraph 或 P1 多任务并发时，必须将浏览器操作隔离在独立工作线程/进程或迁移至 Async API（在 Windows `ProactorEventLoop` 下重验）。
@@ -101,3 +105,105 @@ Sprint 03 / Kickoff Planning（Gate A 待批准）；Sprint 01（`v0.1.0-sprint0
   - 报告敏感信息审计：`eval/reports/` 全部 4 份 JSON/MD 文件 canary 泄漏 = **0**
 - **遗留问题与下一步**：Sprint 02 全部任务（`S02-01` ~ `S02-07` Done，`S02-08` ~ `S02-09` In Review）已完成验收准备；待负责人确认通过后标记 `S02-08`/`S02-09` 为 **Done**、按授权合并 `main`（`v0.2.0-sprint02`）并启动 Sprint 03。
 - **评审结论 / 验收人**：已由项目负责人批准通过 Sprint 02 最终验收，标记 `S02-08`、`S02-09` 为 **Done**，合并至 `main` 并打标签 `v0.2.0-sprint02`，启动 Sprint 03 规划。
+
+### Sprint 03 Gate B（S03-01 ~ S03-03）
+- **日期 / 任务 ID / 状态 / commit**：
+  - 2026-12-16 / `S03-01` / `Done` / `03fb500`
+  - 2026-12-16 / `S03-02` / `Done` / `a3a3317`
+  - 2026-12-16 / `S03-03` / `Done` / `ad707f0`
+  - 2026-12-16 / 迁移测试前向兼容修正 / — / `f0fb2ed`
+- **实际改动与设计依据**：
+  - **`S03-01`（`03fb500`）**：按负责人拍板的 ADR-008 方案 B 安装锁定 `langgraph==1.3.3` 与 `langgraph-checkpoint-sqlite==3.2.0`（与现有 `pydantic==2.14.4` 零冲突）；落盘 `plans/SPRINT_03.md`；新增无损增量迁移 `0003_sprint03_events_and_idempotency.sql`（新增 `tasks.checkpoint_ref`、`task_events` 与 `api_idempotency`）；实现 `backend/app/persistence/checkpoints.py`（`LangGraphCheckpointManager` 封装独立 `checkpoints.sqlite` WAL `SqliteSaver`，实现 `interrupt()`/`Command(resume=...)` 持久化及跨库与业务 `action_journal`/`submission_attempts` 的对账机制，始终以业务库为事实来源）；编写 `tests/integration/test_migration_0003_and_checkpoints.py`。
+  - **`S03-02`（`a3a3317`）**：升级 `TaskStore` 使所有任务创建、状态迁移、动作开始/验证/失败、人工请求/回答、审核就绪/失效、提交意图/核验在**同一 SQLite 事务内**写入单调脱敏 `task_events`（附出站 canary 二次检查）；新增 `backend/app/persistence/idempotency.py`（`IdempotencyStore` 支持同 key 同摘要重放、同 key 异摘要抛 `409 IDEMPOTENCY_CONFLICT` 及过期清理）；新增 `IdempotencyConflictError`、`AuthRequiredError`；编写 `tests/integration/test_events_and_idempotency.py`。
+  - **`S03-03`（`ad707f0`）**：实现线程隔离单任务 Worker `backend/app/tasks/worker.py`（`SingleTaskWorker`，正式解决 ADR-004 风险）：所有 Playwright Sync API 严格在唯一后台工作线程创建/执行/关闭，不阻塞 FastAPI 异步事件循环；`request_start` 通过 SQLite `BEGIN IMMEDIATE` + 乐观锁强制单槽独占（6 线程竞态仅 1 胜出）；安全动作边界响应 `pause`/`cancel`，`submitting`/`verifying` 严格拒普通暂停/取消；启动时自动执行 `RecoveryManager` 与 `LangGraphCheckpointManager` 对账；编写 `tests/integration/test_single_task_worker.py`。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 全量回归（Sprint 01 + Sprint 02 + Sprint 03 Gate B）：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **62 passed, 0 failed, 0 skipped**（耗时 `132.94s`）
+- **遗留问题与下一步**：Gate B 进入 `In Review`，等待负责人验收；批准后标记 `S03-01` ~ `S03-03` 为 `Done`，推进 Gate C（`S03-04` FastAPI 安全底座与 `/api/v1` REST API、`S03-05` 持久化 SSE 断线续传、`S03-06` LangGraph 混合 Agent 状态图）。
+- **评审结论 / 验收人**：已由项目负责人批准通过 Sprint 03 Gate B，标记 `S03-01` ~ `S03-03` 为 **Done**，推进 Gate C。
+
+### Sprint 03 Gate C（S03-04 ~ S03-06）
+- **日期 / 任务 ID / 状态 / commit**：
+  - 2026-12-16 / `S03-04`, `S03-05` / `In Review` / `bbb80b2`
+  - 2026-12-16 / `S03-06` / `In Review` / `a77e7df`
+- **实际改动与设计依据**：
+  - **`S03-04` & `S03-05`（`bbb80b2`）**：实现 `backend/app/api/{schemas,security,runtime,server}.py`（严格遵循 `07_DB` §7–8 与 ADR-006）：强制 loopback 监听、每次启动随机 `session_token`（`401 AUTH_REQUIRED`）、严格 `Host`/`Origin` 中间件防 DNS rebinding 与跨站劫持（`403 POLICY_DENIED`）、统一错误信封（`400/401/403/404/409/413/415/422/503`）、`Idempotency-Key` 回放与 `409` 摘要冲突、全量 `/api/v1` 端点（企业/岗位/PDF 简历/档案修订/附件/记忆 CRUD+FTS5/任务生命周期/人工回答/审核/审批/核验/投递记录）与原生 `StreamingResponse` 持久化 SSE（`Last-Event-ID` 断线续传无重复、`: heartbeat` 心跳、每帧出站 canary 拦截）；编写 `tests/integration/test_api_rest_and_sse.py`。
+  - **`S03-06`（`a77e7df`）**：基于官方 `langgraph==1.3.3` + `SqliteSaver` 实现 `backend/app/agent/{state,graph}.py`（严格遵循 `08_Agent` §3–7 与 ADR-008）：脱敏 `AgentState` 仅存受控引用并经 `assert_state_sanitized()` 二次校验；确定性映射优先，未映射字段委派脱敏 `ContextBuilder` + 可插拔 `BasePlannerProvider`；**关键工程验证与防护**：在 `_node_human` 中依据确定性 `request_key` 判断 `req.status == "pending"` 后才切换 `waiting_human`，有效防止 LangGraph `Command(resume=...)` 从节点开头重放时将已恢复的 `running` 任务误切回 `waiting_human`（实证落实 `08_Agent` §4）；独立 `verify_ready_for_review()` 门禁拦截模型过早 `ready_for_review` 与越权 `submit`；编写 `tests/integration/test_langgraph_hybrid_agent.py`（覆盖 **AGT01 / AGT02**，提供 `make_langgraph_worker_runner` 接入单任务 Worker）。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 全量回归（Sprint 01 + Sprint 02 + Sprint 03 Gate B + Gate C）：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **66 passed, 0 failed, 0 skipped**（耗时 `141.26s`）
+- **遗留问题与下一步**：Gate C 进入 `In Review`，等待负责人验收；批准后将 `S03-04` ~ `S03-06` 标记为 `Done` 并推进 Gate D（`S03-07` API + Worker + LangGraph 全链路集成与跨库对账测试、`S03-08` `eval.run --suite sprint03` 14 案例独立评测、服务启动演示与文档同步）。
+- **评审结论 / 验收人**：项目负责人审阅 Gate C 并确认 4 项评审修复完成（`ff4935f`、`12a07d9`、`812e84c`）后批准进入 Gate D，标记 `S03-04` ~ `S03-06` 为 **Done**。
+
+### Sprint 03 Gate C 评审修复（高/中危 4 项）
+- **日期 / 任务 ID / 状态 / commit**：2026-12-16 / Gate C 评审修复 / 已提交 / `ff4935f`, `12a07d9`, `812e84c`
+- **实际改动与设计依据**：
+  - **`backend/app/agent/graph.py`（崩溃恢复误判 interrupt 修复）**：`run_until_review_or_wait` 仅当 `snapshot.interrupts` 非空时才 `Command(resume=...)`；实测崩溃后的 checkpoint 同样 `snapshot.next` 非空但 `interrupts=()`，旧逻辑会误消费 `interrupt()` 跳过人工门禁，现改为以全新 `initial_agent_state` 重跑（澄清新状态后重新观察）。
+  - **`backend/app/agent/graph.py`（plan rationale canary 防护）**：新增 `_node_plan` 包装调用 `assert_state_sanitized`，所有 plan 更新（含模型生成的 `rationale`）落盘 `checkpoints.sqlite` 前统一 canary 二次校验。
+  - **`backend/app/agent/graph.py`（Worker runner 上下文缓存修复）**：`make_langgraph_worker_runner` 缓存改为 `(ctx, agent)` 并按 `ctx` 身份校验，避免 Worker 终态关闭会话/重试新建 `_LiveBrowserContext` 后复用指向已关闭 Playwright 会话的旧 agent。
+  - **`backend/app/api/server.py` + `backend/app/memory/memory_service.py`（人工回答校验顺序修复）**：`POST /api/v1/tasks/{id}/answers` 在写记忆前校验 request 状态与 `expected_revision`（进程内 `threading.Lock` 串行化「写记忆 + resolve」），避免 409 仍落记忆与并发双写；已 resolved 请求仅相同答案幂等返回 202，不同答案返回 `409 STATE_CONFLICT`（`get_entry_by_source_ref` 按 `source_ref` 比对原答案）。
+  - **回归测试**：新增 `test_langgraph_crashed_run_without_pending_interrupt_reenters_human_gate`、`test_langgraph_plan_rationale_canary_is_rejected_before_checkpoint`、`test_langgraph_worker_runner_end_to_end_wait_review_submit`（AGT04，经 `SingleTaskWorker` 全链路 wait→review→approve→submit），并扩展 `test_api_full_e2e_rest_sse_resume_and_oracle`（过期 revision 409 不落记忆、重复不同答案 409、相同答案幂等单条记忆）。
+- **测试命令、退出码、通过/失败/跳过**：
+  - Gate C 集成测试：`.venv\Scripts\python.exe -m pytest tests/integration/test_api_rest_and_sse.py tests/integration/test_langgraph_hybrid_agent.py -q` → 退出码 `0` → **7 passed**（25.25s）
+  - 全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **69 passed, 0 failed, 0 skipped**（198.35s）
+- **遗留问题与下一步**：低优先级评审建议（SSE 事件 `revision` 字段、`follow=false` 200 条上限、`Last-Event-ID` 非数字回退、Idempotency-Key 并发原子性、`resume_version_id` 存在性校验、PATCH 记忆 id 变化、`/docs` 无需 token 等）记录留待 `S03-07`/`S03-08` 处理；改动尚未提交 commit。
+
+### Sprint 03 Gate D（S03-07 ~ S03-08）
+- **日期 / 任务 ID / 状态 / commit**：2026-12-16 / `S03-07`, `S03-08` / `In Review` / 工作区改动待提交（基于 `812e84c`）
+- **实际改动与设计依据**：
+  - **`S03-07` 全链路集成（`backend/app/api/runtime.py`、`backend/app/agent/graph.py`、`backend/app/persistence/checkpoints.py`、`backend/app/api/server.py`、`backend/app/policy/fixtures.py`）**：
+    - `AppRuntime` 默认将 `make_langgraph_worker_runner` 接入 `SingleTaskWorker`（本地 REST API 执行路径切换为 LangGraph HybridAgent，保留 `custom_runner` 注入能力）；`AppRuntime.start()` 新增 `_restore_task_urls()`，跨进程重启后依据 `jobs.apply_url` 重新注册 `url:task:*`/`url:applications` 批准引用，确保重启恢复可通过 `PolicyGateway` URL 校验。
+    - 浏览器关闭/进程重启恢复：`run_until_review_or_wait` 在存在真实 `interrupt` 且 `navigate_on_start=True`（新浏览器上下文）时先 `update_state({"navigated": False})`；`_node_human` 恢复后按 `navigated` 路由到 `initialize`（新增 human→initialize 条件边）重新导航再感知，随后回读比对已填字段。
+    - **关键安全修复（实测发现）**：LangGraph Agent 此前跳过页面已填字段（草稿/重启恢复场景）直接进入审核，既未回读验证，也未触发私密值解密登记 `RedactionGuard`，导致多步骤审核页 summary 的 `masked_preview` 将明文 canary 写入 `review_snapshots`。现 `_deterministic_plan` 对已填字段返回 `VerifyFieldToolCall`（`field_progress` 为 `verified` 跳过、`failed` 时用确认事实覆盖），并修正 `_node_execute` 的 `verify_field` 语义 `field_key`，兼顾「浏览器关闭后恢复回读比对」与脱敏登记。
+    - checkpoint 对账：`reconcile_with_business_store` 比对 `field_progress` 与已验证 `action_journal` 时排除 `navigate` 操作（导航不是字段验证），使对齐运行正确返回 `resume_checkpoint`，篡改 checkpoint 时返回 `reobserve_from_business_journal`。
+    - `POST /api/v1/tasks` 校验 `resume_version_id` 存在性（无效返回 `404 RESOURCE_NOT_FOUND`）。
+    - 新增 `tests/integration/test_gate_d_fullstack.py`：REC01（API+Worker+LangGraph 浏览器关闭+进程重启恢复、审批提交并 Oracle 核验、零磁盘 canary）、MIG01（损坏迁移停止启动、事务回滚、`business.pre_mig_*.sqlite` 可恢复备份）、CP01（对齐/篡改 checkpoint 对账）。
+  - **`S03-08` 独立评测、服务入口与文档同步**：
+    - 新增 `eval/suites/sprint03.py` 独立 14 案例评测（SEC01、API01、IDEM01、REV01、ANS01、CONC01、SSE01、LEAK01、AUTH01、CRASH01、REC01、CP01、MIG01、AGT01），覆盖 `07_DB` §11 全部验收项；扩展 `eval/run.py --suite sprint03`；生成脱敏 `eval/reports/sprint03_report.{md,json}`（写后 canary 防火墙）。
+    - 新增 `tests/e2e/test_sprint03_eval.py`（独立套件 14/14 与报告零泄漏）与 `tests/e2e/test_sprint03_server_entry.py`（真实 uvicorn 子进程：强制回环、启动打印随机会话令牌、带令牌 `/api/v1/health` 200、无令牌 401；回环请求显式 `trust_env=False` 绕过系统代理）。
+    - 同步 `README.md`（Sprint 03 交付范围、本地 REST/SSE 服务启动与令牌用法、`sprint03` 评测命令、已知约束更新）与 `plans/SPRINT_03.md`（Gate D In Review，Gate A/B/C Done）。
+    - 刷新 `eval/reports/sprint01/02_report.{md,json}` 并新增 `sprint03_report.{md,json}`。
+- **测试命令、退出码、通过/失败/跳过**：
+  - Gate D 集成测试：`.venv\Scripts\python.exe -m pytest tests/integration/test_gate_d_fullstack.py -q` → 退出码 `0` → **3 passed**（13.20s）
+  - 全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **74 passed, 0 failed, 0 skipped**（258.05s）
+  - Sprint 01 独立评测：`.venv\Scripts\python.exe -m eval.run --suite sprint01` → 退出码 `0` → **12 / 12 passed（failed: 0, skipped: 0, not_run: 0）**
+  - Sprint 02 独立评测：`.venv\Scripts\python.exe -m eval.run --suite sprint02` → 退出码 `0` → **15 / 15 passed（failed: 0, skipped: 0, not_run: 0）**
+  - Sprint 03 独立评测：`.venv\Scripts\python.exe -m eval.run --suite sprint03` → 退出码 `0` → **14 / 14 passed（failed: 0, skipped: 0, not_run: 0）**
+  - 报告 canary 审计：sprint01/02/03 全部 JSON/MD 报告敏感泄漏 = **0**（套件写后强制校验）
+- **遗留问题与下一步**：Gate D 进入 `In Review`，待负责人验收；验收通过后标记 `S03-07`/`S03-08` 为 **Done**、按授权合入 `main`（建议标签 `v0.3.0-sprint03`）并启动 Sprint 04 规划。低优先级评审项（SSE 事件 `revision` 字段、`follow=false` 200 条上限、`Last-Event-ID` 非数字回退、Idempotency-Key 并发原子性、PATCH 记忆 id 变化、`/docs` 无需 token 仅暴露 schema）记录于 README §6 约束中待后续处理；本次改动未提交 commit。
+
+### Sprint 03 Gate D 跟进修复（SSE 事件 `revision` 与 Idempotency 并发原子性）
+- **日期 / 任务 ID / 状态 / commit**：2026-12-16 / `S03-07`, `S03-08` 低优先级评审修复 / 工作区改动待提交（基于 `812e84c` + Gate D 未提交改动）
+- **实际改动与设计依据**：
+  - **SSE 事件时刻 `revision`（07_DB §8）**：新增无损增量迁移 `backend/app/persistence/migrations/0004_sprint03_event_revision.sql`（`task_events.revision INTEGER NOT NULL DEFAULT 0`）；`TaskStore._emit_event_in_tx` 在事件写入同一事务内读取任务 `revision` 并落库；`TaskEventRecord` 增加 `revision`（兼容旧行从 payload 回退）；`server._format_sse_frame` 的 data 增加 `"revision"` 字段，实时与 `Last-Event-ID` 重放帧均携带事件时刻版本。
+  - **Idempotency-Key 并发原子性**：`create_company` / `create_task` / `answers` / `approve` 四个幂等入口统一以进程内 `_idem_lock`（`with _idem_lock if idempotency_key else nullcontext()`）包住「lookup → 副作用 → save」；并发同 key 同体请求仅首个执行并保存响应，其余等待后命中 `api_idempotency` 回放同一结果；并发同 key 异体等待后由 lookup 抛 `409 IDEMPOTENCY_CONFLICT`。`answers` 保持锁顺序 `_idem_lock → _answer_lock`，避免死锁。
+  - **回归测试**：`test_events_and_idempotency` 增加事件 `revision` 非递减与末事件等于任务最终 revision 断言；`test_migration_0003_and_checkpoints` 断言 `0004` 应用及 `task_events.revision` 列；`test_api_rest_and_sse` E2E 断言所有 SSE data 含整型 `revision` 且版本与任务最终版本一致，并新增 `test_idempotency_key_concurrent_same_key_creates_exactly_one_task`（4 线程 barrier 并发同 key + 人为扩大副作用窗口，断言 4 个 201 返回同一 task_id 且仅创建 1 条任务）；`eval/suites/sprint03.py` SSE01 增补 `revision` 断言。
+  - README §6 同步更新（SSE 帧 `revision` 说明与单进程单飞锁并发语义边界）。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 针对性测试：`.venv\Scripts\python.exe -m pytest tests/integration/test_api_rest_and_sse.py tests/integration/test_events_and_idempotency.py tests/integration/test_migration_0003_and_checkpoints.py -q` → 退出码 `0` → **7 passed**（11.44s）
+  - Sprint 03 独立评测：`.venv\Scripts\python.exe -m eval.run --suite sprint03` → 退出码 `0` → **14 / 14 passed**（报告已刷新）
+  - 全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **75 passed, 0 failed, 0 skipped**（267.67s）
+- **遗留问题**：其余低优先级项（`follow=false` 200 条上限、`Last-Event-ID` 非数字回退、PATCH 记忆 id 变化、`/docs` 无需 token 仅暴露 schema）保留 README §6 说明待后续处理；按照用户要求，改动暂不提交 commit。
+
+### Sprint 03 Gate D 收尾修复（SSE 全量排空/游标校验、记忆原地 PATCH）
+- **日期 / 任务 ID / 状态 / commit**：2026-12-16 / `S03-05`, `S03-08` 收尾修复 / 工作区改动待提交
+- **实际改动与设计依据**：
+  - **SSE `follow=false` 全量排空**：`server.stream_task_events` 事件循环改为内层循环持续按 200 条批次拉取 `task_events` 直到不足一批；`follow=false` 返回全部历史事件（不再截断于首批 200 条），`follow=true` 也无需等待轮询即可追平积压事件。
+  - **非数字 `Last-Event-ID` 显式拒绝**：请求头非空且不是非负整数时返回统一错误信封 `400 INVALID_INPUT`（不再静默回退到游标 0 全量重放）；查询参数 `last_event_id` 仍受 `ge=0` 校验（非法返回 422）。
+  - **`PATCH /api/v1/memories/{id}` 原地更新保持资源 id 稳定**：`MemoryService.update_memory` 改为在单事务内原地更新原记录（校验 `expected_revision` 与事务内 `version` 乐观锁、`version` 递增、`status=confirmed`、刷新 `source_ref=api:user_edit`；私密/敏感值重新加密入 Vault 并清理旧 secret，公开值删除并重建 FTS5 索引，非 confirmed 行晋升时 supersede 同 scope 其他 confirmed 行；触发待审核快照失效）；`accept_conflict` 分支保持原冲突解决逻辑不变。
+  - **回归测试**：`test_api_rest_and_sse.py` 扩展记忆 CRUD 用例（成功 PATCH 后 id 不变、version+1、FTS5 可检索新值、旧 revision 再改 409），并新增 `test_sse_follow_false_drains_all_batches_and_rejects_invalid_cursor`（追加 205 条事件断言 `follow=false` 一次取回 206 条且 seq 完整，游标中段续传数量/去重正确，非法 `Last-Event-ID` 返回 400）；README §6 同步更新。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 针对性测试（API + 记忆）：`.venv\Scripts\python.exe -m pytest tests/integration/test_api_rest_and_sse.py -q` → 退出码 `0` → **4 passed**（11.79s）；`.venv\Scripts\python.exe -m pytest tests/integration/test_memory_service.py tests/integration/test_vault_profile_memory_e2e.py -q` → 退出码 `0` → **4 passed**（14.23s）
+  - 全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **76 passed, 0 failed, 0 skipped**（276.38s）
+  - Sprint 03 独立评测：`.venv\Scripts\python.exe -m eval.run --suite sprint03` → 退出码 `0` → **14 / 14 passed**（报告已刷新，canary 泄漏 0）
+- **遗留问题**：仅 `/docs` 与 `/openapi.json` 不要求会话令牌（仅暴露接口 schema、无业务数据，且受 Host/Origin 校验；浏览器 Swagger UI 依赖无自定义头的 schema 请求，保留为已记录的可接受边界）。Gate D 仍为 `In Review` 待负责人验收；所有改动按用户要求暂不提交 commit。
+
+### Sprint 03 Gate D 自审记录与验收
+- **日期 / 任务 ID / 状态**：2026-12-16 / `S03-07`, `S03-08` / **Done（负责人授权 Agent 自审后验收）**
+- **自审范围与结论**：
+  - 复核 Gate D 全部代码差异：`AppRuntime` LangGraph runner 接线与 `_restore_task_urls`、浏览器关闭/重启恢复路由（`interrupts` 判定、`navigated` 状态重路由）、已填字段 `verify_field` 回读与脱敏登记、checkpoint 对账排除 `navigate`、`0004` 事件 `revision` 迁移与 SSE 帧、Idempotency-Key 四入口单飞锁、SSE 全量排空与非法游标 400、`PATCH /memories/{id}` 原地更新与 FTS5/Vault 一致性、14 案例评测与报告防火墙。
+  - **自审发现并修复 1 项缺陷**：`PATCH /api/v1/memories/{id}` 改为原地更新后，已删除（`status='deleted'`）的记录仍可被 `get_memory` 读取并可能被 PATCH「复活」。已在 `MemoryService.get_memory` 对 `deleted` 行统一按 `RESOURCE_NOT_FOUND`（404）处理，并新增回归断言（删除后 GET/PATCH 均 404 且返回 `RESOURCE_NOT_FOUND`）。
+  - 其余检查项（锁顺序、SSE 批排空边界、迁移可重入/备份、canary 零泄漏、测试独立性）未发现阻断问题。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 自审修复针对性测试：`.venv\Scripts\python.exe -m pytest tests/integration/test_api_rest_and_sse.py tests/integration/test_memory_service.py -q` → 退出码 `0` → **7 passed**（12.82s）
+  - 自审后全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **76 passed, 0 failed, 0 skipped**（269.54s）
+  - 独立评测基线：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（报告 canary 泄漏 0）
+- **评审结论 / 验收人**：负责人授权 Agent 自审 Gate D；自审缺陷修复且全量测试通过后，标记 `S03-07`、`S03-08` 为 **Done**、Sprint 03 整体验收完成并提交至 `feat/s03-gate-d`（`9ee0bba`、`c5c66b1`、`2333aec`）；合入 `main` 与打标签 `v0.3.0-sprint03` 待负责人明确批准后执行；随后进入 Sprint 04 Gate A 规划（`plans/SPRINT_04.md` 待批准）。

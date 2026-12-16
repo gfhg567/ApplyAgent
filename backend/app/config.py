@@ -13,10 +13,14 @@ class AppConfig(BaseModel):
 
     app_data_dir: Path = Field(default=Path("app-data"))
     db_filename: str = Field(default="business.sqlite")
+    checkpoints_db_filename: str = Field(default="checkpoints.sqlite")
 
-    # Localhost service binding (AGENTS.md §3: loopback only)
+    # Localhost service binding (AGENTS.md §3 / ADR-006: loopback only)
     mock_ats_host: str = Field(default="127.0.0.1")
     mock_ats_port: int = Field(default=18080, ge=0, le=65535)
+    api_host: str = Field(default="127.0.0.1")
+    api_port: int = Field(default=18787, ge=0, le=65535)
+    sse_heartbeat_seconds: float = Field(default=15.0, ge=0.1, le=120.0)
 
     # Browser settings
     headless: bool = Field(default=True)
@@ -44,3 +48,7 @@ class AppConfig(BaseModel):
     @property
     def db_path(self) -> Path:
         return self.app_data_dir / self.db_filename
+
+    @property
+    def checkpoints_db_path(self) -> Path:
+        return self.app_data_dir / self.checkpoints_db_filename

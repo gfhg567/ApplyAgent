@@ -120,6 +120,9 @@ class FixtureValueResolver:
             raise PolicyDeniedError(f"URL ref is not registered/approved: {ref}")
         return self._urls[ref]
 
+    def has_url(self, ref: str) -> bool:
+        return ref in self._urls
+
     def read_attachment_payload(self, ref: str) -> dict[str, object]:
         """Return Playwright FilePayload dict (in-memory bytes, zero temp plaintext files)."""
         att = self.resolve_attachment(ref)

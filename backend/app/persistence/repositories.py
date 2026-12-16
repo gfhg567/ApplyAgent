@@ -51,9 +51,11 @@ class TaskRecord:
     error_code: str | None
     created_at: str
     updated_at: str
+    checkpoint_ref: str | None = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> TaskRecord:
+        keys = row.keys()
         return cls(
             id=row["id"],
             job_ref=row["job_ref"],
@@ -71,6 +73,7 @@ class TaskRecord:
             error_code=row["error_code"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            checkpoint_ref=row["checkpoint_ref"] if "checkpoint_ref" in keys else None,
         )
 
 
@@ -219,8 +222,35 @@ class ApplicationRecordRow:
         )
 
 
+@dataclass(frozen=True)
+class TaskEventRecord:
+    event_id: int
+    task_id: str
+    revision: int
+    type: str
+    payload: dict[str, Any]
+    created_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> TaskEventRecord:
+        payload = json.loads(row["payload_json"])
+        if "revision" in row.keys():
+            revision = int(row["revision"])
+        else:
+            # Backward-compatible fallback for pre-0004 rows
+            revision = int(payload.get("revision") or 0)
+        return cls(
+            event_id=int(row["event_id"]),
+            task_id=row["task_id"],
+            revision=revision,
+            type=row["type"],
+            payload=payload,
+            created_at=row["created_at"],
+        )
+
+
 class TaskStore:
-    """Unified transactional persistence facade for Sprint 01's 6 core tables."""
+    """Unified transactional persistence facade for tasks, journal, reviews, submissions & events."""
 
     def __init__(
         self,
@@ -234,6 +264,42 @@ class TaskStore:
     def _safe_json(self, payload: dict[str, Any]) -> str:
         clean = self._redaction.sanitize_payload(payload)
         return json.dumps(clean, ensure_ascii=False, sort_keys=True)
+
+    def _events_table_ready(self, con: sqlite3.Connection) -> bool:
+        row = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_events';"
+        ).fetchone()
+        return row is not None
+
+    def _emit_event_in_tx(
+        self,
+        con: sqlite3.Connection,
+        *,
+        task_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        created_at: str,
+    ) -> int | None:
+        if not self._events_table_ready(con):
+            return None
+        serialized = self._safe_json(payload)
+        if self._redaction.find_leaks(serialized):
+            raise PolicyDeniedError(
+                "Refusing to persist task_event containing sensitive canary data"
+            )
+        # Capture event-time task revision in the same transaction (07_DB §8 SSE frame field).
+        rev_row = con.execute(
+            "SELECT revision FROM tasks WHERE id = ?;", (task_id,)
+        ).fetchone()
+        task_revision = int(rev_row["revision"]) if rev_row is not None else 0
+        cur = con.execute(
+            """
+            INSERT INTO task_events (task_id, type, payload_json, created_at, revision)
+            VALUES (?, ?, ?, ?, ?);
+            """,
+            (task_id, event_type, serialized, created_at, task_revision),
+        )
+        return int(cur.lastrowid) if cur.lastrowid is not None else None
 
     # --- Tasks & State Machine ---
 
@@ -274,6 +340,18 @@ class TaskStore:
                     now,
                     now,
                 ),
+            )
+            self._emit_event_in_tx(
+                con,
+                task_id=tid,
+                event_type="task.created",
+                payload={
+                    "job_ref": job_ref,
+                    "form_type": form_type,
+                    "state": TaskState.QUEUED.value,
+                    "revision": 0,
+                },
+                created_at=now,
             )
             row = con.execute("SELECT * FROM tasks WHERE id = ?;", (tid,)).fetchone()
             return TaskRecord.from_row(row)
@@ -347,6 +425,18 @@ class TaskStore:
             )
             if cur.rowcount != 1:
                 raise RevisionConflictError("Concurrent revision update during claim")
+            self._emit_event_in_tx(
+                con,
+                task_id=task_id,
+                event_type="task.state_changed",
+                payload={
+                    "from_state": current.state.value,
+                    "to_state": TaskState.RUNNING.value,
+                    "revision": expected_revision + 1,
+                    "lease_owner": lease_owner,
+                },
+                created_at=now_iso,
+            )
             updated = con.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone()
             return TaskRecord.from_row(updated)
 
@@ -396,6 +486,18 @@ class TaskStore:
             )
             if cur.rowcount != 1:
                 raise RevisionConflictError("Concurrent revision update during transition")
+            self._emit_event_in_tx(
+                con,
+                task_id=task_id,
+                event_type="task.state_changed",
+                payload={
+                    "from_state": current.state.value,
+                    "to_state": target_state.value,
+                    "revision": expected_revision + 1,
+                    "error_code": error_code,
+                },
+                created_at=now_iso,
+            )
             updated = con.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone()
             return TaskRecord.from_row(updated)
 
@@ -485,6 +587,19 @@ class TaskStore:
                     now,
                 ),
             )
+            self._emit_event_in_tx(
+                con,
+                task_id=task_id,
+                event_type="action.started",
+                payload={
+                    "journal_id": jid,
+                    "action_key": action_key,
+                    "operation": operation,
+                    "attempt_no": attempt_no,
+                    "observation_id": observation_id,
+                },
+                created_at=now,
+            )
             row = con.execute("SELECT * FROM action_journal WHERE id = ?;", (jid,)).fetchone()
             return ActionJournalRecord.from_row(row)
 
@@ -516,7 +631,21 @@ class TaskStore:
                     code="RESOURCE_NOT_FOUND",
                     safe_message=f"Journal entry '{journal_id}' not found",
                 )
-            return ActionJournalRecord.from_row(row)
+            rec = ActionJournalRecord.from_row(row)
+            self._emit_event_in_tx(
+                con,
+                task_id=rec.task_id,
+                event_type="action.verified" if status == "verified" else "action.failed",
+                payload={
+                    "journal_id": rec.id,
+                    "action_key": rec.action_key,
+                    "operation": rec.operation,
+                    "status": status,
+                    "observation_id": rec.observation_id,
+                },
+                created_at=now,
+            )
+            return rec
 
     def list_journal(self, task_id: str) -> list[ActionJournalRecord]:
         with self._db.read_connection() as con:
@@ -568,6 +697,19 @@ class TaskStore:
                     self._safe_json(question_schema or {}),
                     now,
                 ),
+            )
+            self._emit_event_in_tx(
+                con,
+                task_id=task_id,
+                event_type="human.requested",
+                payload={
+                    "request_id": rid,
+                    "kind": kind,
+                    "field_key": field_key,
+                    "field_label": self._redaction.sanitize_text(field_label),
+                    "required": required,
+                },
+                created_at=now,
             )
             row = con.execute("SELECT * FROM human_requests WHERE id = ?;", (rid,)).fetchone()
             return HumanRequestRecord.from_row(row)
@@ -645,6 +787,29 @@ class TaskStore:
                     """,
                     (TaskState.QUEUED.value, now, task_id, expected_task_revision),
                 )
+                self._emit_event_in_tx(
+                    con,
+                    task_id=task_id,
+                    event_type="task.state_changed",
+                    payload={
+                        "from_state": TaskState.WAITING_HUMAN.value,
+                        "to_state": TaskState.QUEUED.value,
+                        "revision": expected_task_revision + 1,
+                    },
+                    created_at=now,
+                )
+
+            self._emit_event_in_tx(
+                con,
+                task_id=task_id,
+                event_type="human.resolved",
+                payload={
+                    "request_id": request_id,
+                    "field_key": req.field_key,
+                    "remember_scope": remember_scope,
+                },
+                created_at=now,
+            )
 
             updated_req = HumanRequestRecord.from_row(
                 con.execute("SELECT * FROM human_requests WHERE id = ?;", (request_id,)).fetchone()
@@ -688,7 +853,7 @@ class TaskStore:
 
         with self._db.transaction(immediate=True) as con:
             # Invalidate any previously active snapshots for this task
-            con.execute(
+            inv_cur = con.execute(
                 """
                 UPDATE review_snapshots
                 SET status = 'invalid'
@@ -696,6 +861,14 @@ class TaskStore:
                 """,
                 (task_id,),
             )
+            if inv_cur.rowcount > 0:
+                self._emit_event_in_tx(
+                    con,
+                    task_id=task_id,
+                    event_type="review.invalidated",
+                    payload={"reason": "superseded_by_new_review"},
+                    created_at=now_iso,
+                )
             max_rev = con.execute(
                 "SELECT COALESCE(MAX(revision), 0) AS m FROM review_snapshots WHERE task_id = ?;",
                 (task_id,),
@@ -718,6 +891,19 @@ class TaskStore:
                     expires_at,
                     now_iso,
                 ),
+            )
+            self._emit_event_in_tx(
+                con,
+                task_id=task_id,
+                event_type="review.ready",
+                payload={
+                    "review_id": rid,
+                    "review_revision": next_rev,
+                    "target_origin": target_origin,
+                    "digest": digest,
+                    "expires_at": expires_at,
+                },
+                created_at=now_iso,
             )
             row = con.execute("SELECT * FROM review_snapshots WHERE id = ?;", (rid,)).fetchone()
             return ReviewSnapshotRecord.from_row(row)
@@ -787,6 +973,13 @@ class TaskStore:
                     "UPDATE review_snapshots SET status = 'invalid' WHERE id = ?;",
                     (review_id,),
                 )
+                self._emit_event_in_tx(
+                    con,
+                    task_id=task_id,
+                    event_type="review.invalidated",
+                    payload={"review_id": review_id, "reason": "expired"},
+                    created_at=now_iso,
+                )
                 stale_error = "Review snapshot expired; re-review required"
             else:
                 con.execute(
@@ -832,6 +1025,24 @@ class TaskStore:
                 WHERE id = ? AND revision = ?;
                 """,
                 (TaskState.QUEUED.value, now_iso, task_id, expected_task_revision),
+            )
+            self._emit_event_in_tx(
+                con,
+                task_id=task_id,
+                event_type="review.invalidated",
+                payload={"review_id": review_id, "reason": "requeued_for_review"},
+                created_at=now_iso,
+            )
+            self._emit_event_in_tx(
+                con,
+                task_id=task_id,
+                event_type="task.state_changed",
+                payload={
+                    "from_state": task.state.value,
+                    "to_state": TaskState.QUEUED.value,
+                    "revision": expected_task_revision + 1,
+                },
+                created_at=now_iso,
             )
             updated = con.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone()
             return TaskRecord.from_row(updated)
@@ -883,11 +1094,25 @@ class TaskStore:
                     "UPDATE review_snapshots SET status = 'invalid' WHERE id = ?;",
                     (review_id,),
                 )
+                self._emit_event_in_tx(
+                    con,
+                    task_id=task_id,
+                    event_type="review.invalidated",
+                    payload={"review_id": review_id, "reason": "expired"},
+                    created_at=now_iso,
+                )
                 stale_error = "Approved review snapshot has expired"
             elif snap.digest != verified_live_digest:
                 con.execute(
                     "UPDATE review_snapshots SET status = 'invalid' WHERE id = ?;",
                     (review_id,),
+                )
+                self._emit_event_in_tx(
+                    con,
+                    task_id=task_id,
+                    event_type="review.invalidated",
+                    payload={"review_id": review_id, "reason": "digest_changed"},
+                    created_at=now_iso,
                 )
                 stale_error = (
                     "Live page content changed after approval; authorization invalidated"
@@ -928,6 +1153,28 @@ class TaskStore:
                         task_id,
                         expected_task_revision,
                     ),
+                )
+                self._emit_event_in_tx(
+                    con,
+                    task_id=task_id,
+                    event_type="submission.intent",
+                    payload={
+                        "attempt_id": attempt_id,
+                        "review_id": review_id,
+                        "digest": verified_live_digest,
+                    },
+                    created_at=now_iso,
+                )
+                self._emit_event_in_tx(
+                    con,
+                    task_id=task_id,
+                    event_type="task.state_changed",
+                    payload={
+                        "from_state": task.state.value,
+                        "to_state": TaskState.SUBMITTING.value,
+                        "revision": expected_task_revision + 1,
+                    },
+                    created_at=now_iso,
                 )
 
                 attempt = SubmissionAttemptRecord.from_row(
@@ -1007,6 +1254,34 @@ class TaskStore:
                     ),
                 )
 
+            sub_event_type = (
+                "submission.verified"
+                if attempt_status == "verified_success"
+                else ("submission.unknown" if attempt_status == "unknown" else "action.failed")
+            )
+            self._emit_event_in_tx(
+                con,
+                task_id=task_id,
+                event_type=sub_event_type,
+                payload={
+                    "attempt_id": attempt_id,
+                    "status": attempt_status,
+                    "receipt_id": receipt_id,
+                },
+                created_at=now_iso,
+            )
+            self._emit_event_in_tx(
+                con,
+                task_id=task_id,
+                event_type="task.state_changed",
+                payload={
+                    "from_state": task.state.value,
+                    "to_state": target_task_state.value,
+                    "revision": expected_task_revision + 1,
+                },
+                created_at=now_iso,
+            )
+
             attempt = SubmissionAttemptRecord.from_row(
                 con.execute("SELECT * FROM submission_attempts WHERE id = ?;", (attempt_id,)).fetchone()
             )
@@ -1030,3 +1305,146 @@ class TaskStore:
                 (task_id,),
             ).fetchone()
             return ApplicationRecordRow.from_row(row) if row else None
+
+    def list_application_records(
+        self,
+        *,
+        limit: int = 30,
+        cursor: str | None = None,
+    ) -> list[ApplicationRecordRow]:
+        lim = max(1, min(100, limit))
+        with self._db.read_connection() as con:
+            if cursor:
+                rows = con.execute(
+                    """
+                    SELECT * FROM application_records
+                    WHERE submitted_at < ?
+                    ORDER BY submitted_at DESC, id DESC
+                    LIMIT ?;
+                    """,
+                    (cursor, lim),
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    """
+                    SELECT * FROM application_records
+                    ORDER BY submitted_at DESC, id DESC
+                    LIMIT ?;
+                    """,
+                    (lim,),
+                ).fetchall()
+            return [ApplicationRecordRow.from_row(r) for r in rows]
+
+    def list_tasks(
+        self,
+        *,
+        state: str | None = None,
+        limit: int = 30,
+        cursor: str | None = None,
+    ) -> list[TaskRecord]:
+        lim = max(1, min(100, limit))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if state:
+            clauses.append("state = ?")
+            params.append(state)
+        if cursor:
+            clauses.append("created_at < ?")
+            params.append(cursor)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(lim)
+        with self._db.read_connection() as con:
+            rows = con.execute(
+                f"SELECT * FROM tasks {where} ORDER BY created_at DESC, id DESC LIMIT ?;",
+                params,
+            ).fetchall()
+            return [TaskRecord.from_row(r) for r in rows]
+
+    def renew_lease(
+        self,
+        task_id: str,
+        *,
+        lease_owner: str,
+        lease_ttl_s: int = 120,
+    ) -> bool:
+        """Heartbeat renewal for the active worker holding the task lease."""
+        now = _utc_now()
+        lease_until = (now + timedelta(seconds=lease_ttl_s)).isoformat()
+        with self._db.transaction(immediate=True) as con:
+            cur = con.execute(
+                """
+                UPDATE tasks
+                SET lease_until = ?, updated_at = ?
+                WHERE id = ? AND lease_owner = ? AND state IN ('running', 'submitting');
+                """,
+                (lease_until, now.isoformat(), task_id, lease_owner),
+            )
+            return cur.rowcount == 1
+
+    def update_checkpoint_ref(self, task_id: str, checkpoint_ref: str | None) -> None:
+        now_iso = _iso_now()
+        with self._db.transaction(immediate=True) as con:
+            con.execute(
+                "UPDATE tasks SET checkpoint_ref = ?, updated_at = ? WHERE id = ?;",
+                (checkpoint_ref, now_iso, task_id),
+            )
+
+    # --- Transactional Task Events (07_DB §8 SSE Backing Store) ---
+
+    def append_event(
+        self,
+        *,
+        task_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+    ) -> TaskEventRecord:
+        now_iso = _iso_now()
+        with self._db.transaction(immediate=True) as con:
+            eid = self._emit_event_in_tx(
+                con,
+                task_id=task_id,
+                event_type=event_type,
+                payload=payload,
+                created_at=now_iso,
+            )
+            if eid is None:
+                raise ApplyAgentError(
+                    code="MIGRATION_REQUIRED",
+                    safe_message="task_events table is not initialized",
+                )
+            row = con.execute(
+                "SELECT * FROM task_events WHERE event_id = ?;", (eid,)
+            ).fetchone()
+            return TaskEventRecord.from_row(row)
+
+    def list_events(
+        self,
+        task_id: str,
+        *,
+        after_event_id: int = 0,
+        limit: int = 100,
+    ) -> list[TaskEventRecord]:
+        lim = max(1, min(500, limit))
+        with self._db.read_connection() as con:
+            if not self._events_table_ready(con):
+                return []
+            rows = con.execute(
+                """
+                SELECT * FROM task_events
+                WHERE task_id = ? AND event_id > ?
+                ORDER BY event_id ASC
+                LIMIT ?;
+                """,
+                (task_id, after_event_id, lim),
+            ).fetchall()
+            return [TaskEventRecord.from_row(r) for r in rows]
+
+    def get_latest_event_id(self, task_id: str) -> int:
+        with self._db.read_connection() as con:
+            if not self._events_table_ready(con):
+                return 0
+            row = con.execute(
+                "SELECT COALESCE(MAX(event_id), 0) AS max_id FROM task_events WHERE task_id = ?;",
+                (task_id,),
+            ).fetchone()
+            return int(row["max_id"]) if row else 0
