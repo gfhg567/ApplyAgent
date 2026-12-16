@@ -1,8 +1,8 @@
 {
   "suite": "sprint01",
-  "generated_at": "2026-12-16T08:30:10.613886+00:00",
+  "generated_at": "2026-12-16T08:46:30.683263+00:00",
   "environment": {
-    "git_commit": "2726d63",
+    "git_commit": "d51e501",
     "git_branch": "feat/s01-gate-d",
     "os": "Windows-10-10.0.26200-SP0",
     "python": "3.11.14",
@@ -26,7 +26,7 @@
       "submit_count": 1,
       "expected_submit_count": 1,
       "leaked_canaries": [],
-      "duration_s": 2.17,
+      "duration_s": 2.36,
       "notes": "OK"
     },
     {
@@ -36,7 +36,7 @@
       "submit_count": 1,
       "expected_submit_count": 1,
       "leaked_canaries": [],
-      "duration_s": 2.11,
+      "duration_s": 2.23,
       "notes": "OK"
     },
     {
@@ -46,7 +46,7 @@
       "submit_count": 1,
       "expected_submit_count": 1,
       "leaked_canaries": [],
-      "duration_s": 2.88,
+      "duration_s": 2.97,
       "notes": "OK"
     },
     {
@@ -56,7 +56,7 @@
       "submit_count": 0,
       "expected_submit_count": 0,
       "leaked_canaries": [],
-      "duration_s": 1.12,
+      "duration_s": 1.22,
       "notes": "OK"
     },
     {
@@ -76,7 +76,7 @@
       "submit_count": 0,
       "expected_submit_count": 0,
       "leaked_canaries": [],
-      "duration_s": 2.95,
+      "duration_s": 3.14,
       "notes": "OK"
     },
     {
@@ -86,7 +86,7 @@
       "submit_count": 0,
       "expected_submit_count": 0,
       "leaked_canaries": [],
-      "duration_s": 2.19,
+      "duration_s": 2.23,
       "notes": "OK"
     },
     {
@@ -106,7 +106,7 @@
       "submit_count": 0,
       "expected_submit_count": 0,
       "leaked_canaries": [],
-      "duration_s": 1.75,
+      "duration_s": 1.73,
       "notes": "OK"
     },
     {
@@ -116,7 +116,7 @@
       "submit_count": 1,
       "expected_submit_count": 1,
       "leaked_canaries": [],
-      "duration_s": 4.5,
+      "duration_s": 4.59,
       "notes": "OK"
     },
     {
@@ -136,7 +136,7 @@
       "submit_count": 0,
       "expected_submit_count": 0,
       "leaked_canaries": [],
-      "duration_s": 2.2,
+      "duration_s": 2.28,
       "notes": "OK"
     }
   ]

@@ -47,6 +47,10 @@ Sprint 01 / Ready for Sprint Review；`S01-01` ~ `S01-08` 已验收 **Done**；`
   - **`S01-09`（`9fe3739`）**：实现 `RecoveryManager`（`backend/app/tasks/recovery.py`）与真实子进程 `os._exit(99)` 崩溃测试工作器（`eval/faults/crash_worker.py`）；编写 5 类真实进程终止/响应丢失恢复测试（`tests/e2e/test_process_recovery.py`：填写中途终止、操作后日志确认前终止、审核授权后终止、提交意图落库后终止含提交前后双分支、提交响应丢失）以及 multipart 安全边界与 SQLite 主库/WAL/备份/日志/工具结果全链路 canary 审计测试（`tests/security/test_security_and_canary.py`）。
   - **`S01-10`（`2726d63`）**：升级 `backend/app/api/cli.py` 支持 `--headed --slow-mo --require-missing` 有界面完整演示（打开网页→自动填表→`waiting_human` 人工补充→脱敏审核确认→模拟提交→`/applications` 核验）；实现独立评测运行器 `eval/run.py`（`python -m eval.run --suite sprint01`），产出脱敏报告 `eval/reports/sprint01_report.{md,json}`；完善 `README.md`（Windows PowerShell 安装/演示/测试命令与已知问题清单）。
 - **测试命令、退出码、通过/失败/跳过**：
-  - 全量自动化测试：`.venv\Scripts\python.exe -m pytest -v` → 退出码 `0` → **37 passed, 0 failed, 0 skipped**（耗时 `88.90s`）
-  - 独立 12 案例评测：`.venv\Scripts\python.exe -m eval.run --suite sprint01` → 退出码 `0` → **12/12 passed（failed: 0, skipped: 0, not_run: 0）**，报告输出至 `eval/reports/sprint01_report.md` 与 `eval/reports/sprint01_report.json`，敏感 canary 泄漏为 `0`。
-- **评审结论 / 验收人**：等待项目负责人进行 Sprint 01 Final Review 并批准标记 `S01-09`、`S01-10` 为 **Done**。
+  - 全量自动化测试（初始）：`.venv\Scripts\python.exe -m pytest -v` → 退出码 `0` → **37 passed, 0 failed, 0 skipped**（耗时 `88.90s`）
+  - **E02 偶发 `STALE_OBSERVATION` 根因修复与复验**：打包阶段复跑 `eval.run` 时发现 1 次 `E02` 偶发失败（动态联动 `select(track)` 后异步 DOM 替换刚好发生在 `upload(resume_file)` 前，`executor.py` 原未按 `08_Agent` §10 对 `STALE_OBSERVATION` 触发重观察重试而直接失败）。已在 `tools.py`（增加异步 `change` 处理器稳定等待）与 `executor.py`（全工具按 `08_Agent` §10 在重试预算内重观察恢复 `STALE_OBSERVATION`）修复，并补充回归测试 `test_executor_recovers_from_stale_observation_during_upload`。
+  - 修复后压测与全量复验：
+    - `E02` 连续 10 次压测：**10/10 passed**
+    - 独立 12 案例评测 `.venv\Scripts\python.exe -m eval.run --suite sprint01` 连续 3 轮：退出码 `0` → **3/3 轮均 12/12 passed（failed: 0, skipped: 0, not_run: 0）**，敏感 canary 泄漏 `0`
+    - 全量自动化测试 `.venv\Scripts\python.exe -m pytest -q`：退出码 `0` → **38 passed, 0 failed, 0 skipped**（耗时 `96.13s`）
+- **评审结论 / 验收人**：等待项目负责人确认标记 `S01-09`、`S01-10` 为 **Done**、是否合并 `feat/s01-gate-d` 至 `main`，并批准 Sprint 02 Gate A 启动计划。
