@@ -750,6 +750,8 @@ class TaskStore:
     ) -> ReviewSnapshotRecord:
         """Explicit user approval bound to review_id + digest + task revision."""
         now_iso = _iso_now()
+        stale_error: str | None = None
+        updated_snap: ReviewSnapshotRecord | None = None
         with self._db.transaction(immediate=True) as con:
             task_row = con.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone()
             if task_row is None:
@@ -785,14 +787,21 @@ class TaskStore:
                     "UPDATE review_snapshots SET status = 'invalid' WHERE id = ?;",
                     (review_id,),
                 )
-                raise ReviewStaleError("Review snapshot expired; re-review required")
+                stale_error = "Review snapshot expired; re-review required"
+            else:
+                con.execute(
+                    "UPDATE review_snapshots SET status = 'approved', approved_at = ? WHERE id = ?;",
+                    (now_iso, review_id),
+                )
+                updated = con.execute(
+                    "SELECT * FROM review_snapshots WHERE id = ?;", (review_id,)
+                ).fetchone()
+                updated_snap = ReviewSnapshotRecord.from_row(updated)
 
-            con.execute(
-                "UPDATE review_snapshots SET status = 'approved', approved_at = ? WHERE id = ?;",
-                (now_iso, review_id),
-            )
-            updated = con.execute("SELECT * FROM review_snapshots WHERE id = ?;", (review_id,)).fetchone()
-            return ReviewSnapshotRecord.from_row(updated)
+        if stale_error is not None:
+            raise ReviewStaleError(stale_error)
+        assert updated_snap is not None
+        return updated_snap
 
     def invalidate_review_and_requeue(
         self,
@@ -839,6 +848,8 @@ class TaskStore:
         """Atomically consume single-use approval, persist submission intent, and enter submitting."""
         now_iso = _iso_now()
         attempt_id = f"sub-{uuid.uuid4().hex[:12]}"
+        stale_error: str | None = None
+        result_pair: tuple[SubmissionAttemptRecord, TaskRecord] | None = None
         with self._db.transaction(immediate=True) as con:
             task_row = con.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone()
             if task_row is None:
@@ -872,54 +883,67 @@ class TaskStore:
                     "UPDATE review_snapshots SET status = 'invalid' WHERE id = ?;",
                     (review_id,),
                 )
-                raise ReviewStaleError("Approved review snapshot has expired")
-            if snap.digest != verified_live_digest:
+                stale_error = "Approved review snapshot has expired"
+            elif snap.digest != verified_live_digest:
                 con.execute(
                     "UPDATE review_snapshots SET status = 'invalid' WHERE id = ?;",
                     (review_id,),
                 )
-                raise ReviewStaleError(
+                stale_error = (
                     "Live page content changed after approval; authorization invalidated"
                 )
+            else:
+                # Consume single-use approval
+                con.execute(
+                    "UPDATE review_snapshots SET status = 'consumed' WHERE id = ?;",
+                    (review_id,),
+                )
+                # Persist submission intent BEFORE touching external website
+                con.execute(
+                    """
+                    INSERT INTO submission_attempts (
+                        id, task_id, review_id, status, intent_at, result_at, evidence_json
+                    ) VALUES (?, ?, ?, 'intent', ?, NULL, ?);
+                    """,
+                    (
+                        attempt_id,
+                        task_id,
+                        review_id,
+                        now_iso,
+                        self._safe_json({"digest": verified_live_digest}),
+                    ),
+                )
+                # Transition review -> submitting
+                assert_valid_transition(task.state, TaskState.SUBMITTING)
+                con.execute(
+                    """
+                    UPDATE tasks
+                    SET state = ?, revision = revision + 1, lease_owner = ?, updated_at = ?
+                    WHERE id = ? AND revision = ?;
+                    """,
+                    (
+                        TaskState.SUBMITTING.value,
+                        lease_owner,
+                        now_iso,
+                        task_id,
+                        expected_task_revision,
+                    ),
+                )
 
-            # Consume single-use approval
-            con.execute(
-                "UPDATE review_snapshots SET status = 'consumed' WHERE id = ?;",
-                (review_id,),
-            )
-            # Persist submission intent BEFORE touching external website
-            con.execute(
-                """
-                INSERT INTO submission_attempts (
-                    id, task_id, review_id, status, intent_at, result_at, evidence_json
-                ) VALUES (?, ?, ?, 'intent', ?, NULL, ?);
-                """,
-                (
-                    attempt_id,
-                    task_id,
-                    review_id,
-                    now_iso,
-                    self._safe_json({"digest": verified_live_digest}),
-                ),
-            )
-            # Transition review -> submitting
-            assert_valid_transition(task.state, TaskState.SUBMITTING)
-            con.execute(
-                """
-                UPDATE tasks
-                SET state = ?, revision = revision + 1, lease_owner = ?, updated_at = ?
-                WHERE id = ? AND revision = ?;
-                """,
-                (TaskState.SUBMITTING.value, lease_owner, now_iso, task_id, expected_task_revision),
-            )
+                attempt = SubmissionAttemptRecord.from_row(
+                    con.execute(
+                        "SELECT * FROM submission_attempts WHERE id = ?;", (attempt_id,)
+                    ).fetchone()
+                )
+                updated_task = TaskRecord.from_row(
+                    con.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone()
+                )
+                result_pair = (attempt, updated_task)
 
-            attempt = SubmissionAttemptRecord.from_row(
-                con.execute("SELECT * FROM submission_attempts WHERE id = ?;", (attempt_id,)).fetchone()
-            )
-            updated_task = TaskRecord.from_row(
-                con.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone()
-            )
-            return attempt, updated_task
+        if stale_error is not None:
+            raise ReviewStaleError(stale_error)
+        assert result_pair is not None
+        return result_pair
 
     def finalize_submission_attempt(
         self,
