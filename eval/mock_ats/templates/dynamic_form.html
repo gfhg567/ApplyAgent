@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>模拟校招申请表 - 动态 SPA 表单</title>
+</head>
+<body data-page-kind="application_form">
+  <h1>星海科技 2027 校园招聘（动态 SPA 表单）</h1>
+  <form id="dynamic-form" enctype="multipart/form-data">
+    <input type="hidden" id="app_key" name="app_key" value="{{ app_key }}" />
+
+    <div>
+      <label for="full_name">姓名</label>
+      <input id="full_name" name="full_name" type="text" required />
+    </div>
+
+    <div>
+      <label for="phone">手机号</label>
+      <input id="phone" name="phone" type="tel" required data-sensitivity="private" />
+    </div>
+
+    <div>
+      <label for="email">邮箱</label>
+      <input id="email" name="email" type="email" required />
+      <span id="email-error" class="field-error" role="alert"></span>
+    </div>
+
+    <div>
+      <label for="id_number">身份证号</label>
+      <input id="id_number" name="id_number" type="text" required data-sensitivity="secret" />
+    </div>
+
+    <div>
+      <label for="university">毕业院校</label>
+      <input id="university" name="university" type="text" required />
+      <span id="university-error" class="field-error" role="alert"></span>
+    </div>
+
+    <div>
+      <label for="graduation_date">毕业时间</label>
+      <input id="graduation_date" name="graduation_date" type="text" placeholder="YYYY-MM" required />
+      <span id="graduation_date-error" class="field-error" role="alert"></span>
+    </div>
+
+    <div>
+      <label for="track">申请方向</label>
+      <select id="track" name="track" required>
+        <option value="">请选择方向</option>
+        <option value="engineering">研发</option>
+        <option value="algorithm">算法</option>
+        <option value="product">产品</option>
+      </select>
+    </div>
+
+    <!-- Container replaced dynamically when track changes (causes stale element / observation_id!) -->
+    <div id="cascading-container" data-render-version="1">
+      <div>
+        <label for="subtrack">细分岗位</label>
+        <select id="subtrack" name="subtrack" required>
+          <option value="">请先选择申请方向</option>
+        </select>
+      </div>
+      <div>
+        <label for="preferred_city">意向城市</label>
+        <select id="preferred_city" name="preferred_city" required>
+          <option value="">请先选择申请方向</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="extra-edu-section">
+      <button id="add-edu-btn" type="button">添加教育经历</button>
+    </div>
+
+    <div>
+      <label for="resume_file">简历附件</label>
+      <input id="resume_file" name="resume_file" type="file" accept=".pdf" required />
+    </div>
+
+    <div id="form-status" role="status"></div>
+
+    <div>
+      <button id="submit-btn" type="submit" data-submit="true">提交申请</button>
+    </div>
+  </form>
+
+  <script>
+    let renderVersion = 1;
+    const trackSelect = document.getElementById('track');
+    const container = document.getElementById('cascading-container');
+
+    trackSelect.addEventListener('change', async function () {
+      const track = trackSelect.value;
+      const resp = await fetch('/api/mock/options?track=' + encodeURIComponent(track));
+      const data = await resp.json();
+      renderVersion += 1;
+      container.setAttribute('data-render-version', String(renderVersion));
+
+      // Re-create DOM nodes so previous element handles / observations become stale (B01)
+      const subOptions = ['<option value="">请选择细分岗位</option>']
+        .concat((data.subtracks || []).map(v => `<option value="${v}">${v}</option>`)).join('');
+      const cityOptions = ['<option value="">请选择意向城市</option>']
+        .concat((data.cities || []).map(v => `<option value="${v}">${v}</option>`)).join('');
+
+      container.innerHTML = `
+        <div>
+          <label for="subtrack">细分岗位</label>
+          <select id="subtrack" name="subtrack" data-version="${renderVersion}" required>${subOptions}</select>
+        </div>
+        <div>
+          <label for="preferred_city">意向城市</label>
+          <select id="preferred_city" name="preferred_city" data-version="${renderVersion}" required>${cityOptions}</select>
+        </div>
+      `;
+    });
+
+    async function runAsyncValidation() {
+      const email = document.getElementById('email').value;
+      const graduation_date = document.getElementById('graduation_date').value;
+      const resp = await fetch('/api/mock/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, graduation_date })
+      });
+      const data = await resp.json();
+      document.getElementById('email-error').textContent = (data.errors && data.errors.email) || '';
+      document.getElementById('graduation_date-error').textContent = (data.errors && data.errors.graduation_date) || '';
+      return data.valid;
+    }
+
+    document.getElementById('email').addEventListener('blur', runAsyncValidation);
+    document.getElementById('graduation_date').addEventListener('blur', runAsyncValidation);
+
+    document.getElementById('add-edu-btn').addEventListener('click', function () {
+      if (document.getElementById('edu_school_2')) return;
+      const sec = document.getElementById('extra-edu-section');
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = `
+        <div>
+          <label for="edu_school_2">第二教育院校</label>
+          <input id="edu_school_2" name="edu_school_2" type="text" />
+        </div>
+        <div>
+          <label for="edu_major_2">第二教育专业</label>
+          <input id="edu_major_2" name="edu_major_2" type="text" />
+        </div>
+      `;
+      sec.appendChild(wrapper);
+    });
+
+    document.getElementById('dynamic-form').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      const valid = await runAsyncValidation();
+      if (!valid) {
+        document.getElementById('form-status').textContent = '存在校验错误，无法提交';
+        return;
+      }
+      const fd = new FormData(e.target);
+      const resp = await fetch('/forms/dynamic/submit', { method: 'POST', body: fd });
+      if (!resp.ok) {
+        document.getElementById('form-status').textContent = '提交失败';
+        return;
+      }
+      const data = await resp.json();
+      if (data.redirect) {
+        window.location.href = data.redirect;
+      }
+    });
+
+    {% if corrupt_readback %}
+    document.getElementById('university').addEventListener('input', function (e) {
+      e.target.value = 'CORRUPTED_VALUE';
+      document.getElementById('university-error').textContent = '院校名称未能正确保存';
+    });
+    {% endif %}
+  </script>
+</body>
+</html>
