@@ -1,4 +1,4 @@
-# ApplyAgent — 本地优先个人网申助手（Sprint 01 ~ 04 已交付；Sprint 05 Gate A 提案中）
+# ApplyAgent — 本地优先个人网申助手（Sprint 01 ~ 04 已交付；Sprint 05 Gate B 已实现待验收）
 
 > 面向中国大陆校招与实习的本地优先个人 AI 求职助手。核心理念：**一次录入，持续记忆，跨网站复用；用户掌控事实、隐私及最终提交**。
 
@@ -27,7 +27,7 @@
 
 ### 已完成（Sprint 04 Gate B — 本地桌面工作台骨架、Electron 主进程代理桥与投递任务中心）
 - **桌面工程 `apps/desktop/`（Electron 40 + React 18 + TypeScript 5.9 + Vite 7 + Ant Design 5 + TanStack Query 5）**：依赖版本精确锁定于 `package-lock.json`；一条命令启动完整桌面应用，Electron 主进程自动拉起本地 FastAPI（随机回环端口、解析随机会话令牌并仅保存在主进程内存）、`/api/v1/health` 就绪探测，退出时清理后端与 Mock ATS 子进程树。
-- **ADR-009 主进程代理桥与安全边界**：preload 仅暴露 33 个明确的业务级白名单方法（无任意 HTTP/通用 IPC 转发），所有入参在主进程严格校验后映射到固定路由；renderer 通过自定义 `app://applyagent` 协议加载，启用 `contextIsolation + sandbox + 禁用 Node integration + 严格 CSP（connect-src 'none'）+ 禁新窗口/外部导航/权限请求`，不持有会话令牌、不直接访问本地网络。
+- **ADR-009 主进程代理桥与安全边界**：preload 仅暴露明确的业务级白名单方法（Sprint 04 Gate B 为 33 个；Sprint 05 Gate B 新增人工接管 3 个固定通道后为 36 个，无任意 HTTP/通用 IPC 转发），所有入参在主进程严格校验后映射到固定路由；renderer 通过自定义 `app://applyagent` 协议加载，启用 `contextIsolation + sandbox + 禁用 Node integration + 严格 CSP（connect-src 'none'）+ 禁新窗口/外部导航/权限请求`，不持有会话令牌、不直接访问本地网络。
 - **主进程 SSE 转发器**：持有带鉴权的 SSE 连接，支持 `Last-Event-ID` 重连、事件 id 去重、终态探测（任务结束后自动停止重连）、非重试错误立即终止；渲染层共享单个任务事件流并按事件版本驱动查询刷新。
 - **桌面界面（三栏 AI 原生布局）**：左侧功能导航、中间业务工作区、右侧「任务协作」面板（实时事件、待处理请求与状态提示，均可折叠）。已交付**求职工作台**（真实后端数据的待处理事项/指标/准备清单/最近任务与投递）与**投递任务中心**（真实列表筛选、游标分页、创建任务弹窗、本地 Mock ATS 快捷填充、重复投递 409 提示与跳转已有任务、`Idempotency-Key` 重试复用、任务详情、基于乐观锁的控制按钮与 409 刷新提示、SSE 实时事件时间线、人工请求只读视图、脱敏审核快照只读视图）。
 - **后端配套**：新增 `GET /api/v1/resumes` 脱敏简历版本列表（供桌面选择简历版本）；新增 `python -m eval.mock_ats` 独立本地 Mock ATS 入口供桌面演示模式使用。
@@ -45,9 +45,17 @@
 - **自动化与安全回归（S04-07）**：`npm run test:e2e` 扩展真实 Electron 全链路断言：主进程 `webPreferences`、`app://` 协议与响应头（越界路径 403/404、错误 host 403）、renderer 行为探针（CSP 阻止内联脚本与 fetch、`window.open` 拒绝、远程/file/anchor 导航拦截、权限 denied、无 Node 全局且 preload 桥对象冻结）、重复点击幂等（GUI 双击仅创建 1 个任务、同幂等键并发/重放返回同一任务、同 key 异体 409 `IDEMPOTENCY_CONFLICT`）、Mock ATS 响应丢失故障注入（`APPLYAGENT_MOCK_ATS_DROP_RESPONSE_KEYS`：提交已落库但响应丢失 → `verifying`，授权/重提入口消失，等待 2.5s 后仍为 `verifying` 且落库数=1 → 点击「只读核验」→ `succeeded` 且落库数仍为 1 并生成 `verified_success` 投递记录）、DOM/本地存储/cookie、构建产物与运行数据零 canary 审计、主进程日志令牌脱敏审计、子进程清理与端口释放。
 - **文档与交付（S04-08）**：同步 README、DEVELOPMENT_LOG、`plans/SPRINT_04.md` 与 `plans/SPRINT_04_GATE_D_REVIEW.md`；本轮仍不产出安装包（保留后续评估说明）。
 
+### 已完成（Sprint 05 Gate B — 可见浏览器人工登录接管底座，待负责人验收）
+- **可见浏览器与独立持久化 profile（S05-01）**：`AppConfig` 新增 `persistent_browser_profile`（严格小写名称校验，拒绝路径穿越）与 `browser_profiles_dir`（`app-data/browser-profiles/<name>`，已 gitignore，不进仓库/评测/日志）；`BrowserSession` 支持 `launch_persistent_context` 与 headed Chromium（默认仍为 headless + 临时上下文，Mock ATS/既有测试行为不变）；本机模拟登录页可复用持久化 cookie，`clear_browser_profile()` 删除独立 profile 后登录态失效。
+- **登录 / 验证码人工接管闭环（S05-02）**：
+  - 后端：识别 `data-page-kind=login/captcha` 进入 `waiting_human(kind=login/captcha)`；登录/验证码页永不采集输入值的预览或哈希；等待期间保持同一可见上下文存活、允许人工在页面内完成登录（仅此状态解除浏览器级提交拦截并让页面网络事件持续处理），其余自动化阶段保持提交拦截。新增 `POST /api/v1/tasks/{id}/takeover/continue`（不写入任何回答/记忆值，重新观察页面：仍未登录则创建新的待处理请求并保持 `waiting_human`，页面已变化才继续执行）、`POST /api/v1/tasks/{id}/takeover/open`（聚焦/重开可见窗口）、`POST /api/v1/browser-profiles/clear`（关闭对应会话并删除隔离 profile）；`POST /answers` 对 login/captcha 请求一律拒绝（验证码/密码绝不落库）。
+  - 桌面端：新增 3 个白名单 IPC 通道（`ag:tasks.takeoverContinue`、`ag:tasks.takeoverOpen`、`ag:takeover.clearSession`）及严格入参校验；主进程在收到 `human.requested(kind=login/captcha)` 时发系统通知 + 提示音 `shell.beep()` + 任务栏闪烁；人工介入页展示醒目接管卡片（自然语言说明由 AI 助手生成、扫码优先/手动短信提示、不会读取保存密码或验证码）、「打开/聚焦浏览器窗口」「我已完成，请继续」「清除当前站点登录会话」按钮与提示音；`GET /api/v1/tasks/{id}/requests` 继续展示待处理接管请求。
+  - 本地模拟站：`eval/mock_ats` 新增 `/login`、`/captcha`、`/api/mock/login/complete`、`/api/mock/session/status`、`/api/mock/session/grant`（测试夹具）与 `require_login/require_captcha` 门控，用于回归登录 → 验证码 → 恢复的完整闭环。
+  - **SMOKE-R01（仅人工登录 smoke）**：新增 `.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss`：仅以 headed 持久化隔离 profile 打开 BOSS 登录页供用户本人在场扫码或手动输入短信验证码/密码，不自动填写、不点击、不读取页面/验证码/cookie、不提交，用户确认后关闭；不属于自动化 CI，**Gate B 不访问真实 BOSS**。
+
 ### 明确不在当前范围（后续迭代规划）
 - 尚未接入真实外部云端 LLM API 进行真实招聘网站泛化测试（模型契约仅通过本地 Replay 与 `httpx.MockTransport` 离线验证，不虚报真实 LLM 准确率）。
-- 本轮不产出 Windows 安装包/自动更新；Electron 仅以一条命令从本地工程启动。真实企业 ATS 适配、登录接管与验证码人工暂停留待 Sprint 05 / 阶段 E 逐站实测；**Sprint 05 Gate A 提案（待负责人批准）**：以 BOSS 直聘为首个受限试点，仅做可见浏览器人工登录接管（扫码优先、手动短信验证码，禁止接手机自动读码）与岗位信息读取/人工操作停点，不自动打招呼/发送/提交，详见 `plans/SPRINT_05.md`。
+- 本轮不产出 Windows 安装包/自动更新；Electron 仅以一条命令从本地工程启动。真实企业 ATS 适配与 BOSS 直聘最小适配器留待 Sprint 05 Gate C/D：以 BOSS 直聘为首个受限试点（ADR-010 已批准），仅做可见浏览器人工登录接管（扫码优先、手动短信验证码，禁止接手机自动读码）与岗位信息读取/人工操作停点，不自动打招呼/发送/提交，详见 `plans/SPRINT_05.md`。
 - 尚未实现 P1 多任务并发调度/自动岗位发现与真实企业 ATS（北森/Moka/大易等）适配。
 - 严禁在当前测试阶段访问真实招聘网站或录入真实个人隐私资料。
 
@@ -158,7 +166,7 @@ npm --prefix apps\desktop run desktop:demo
 > 7. 新建第二个同类型任务并开始执行 → 直接进入待审核且无人工请求，验证记忆跨任务复用。
 > 8. （可选）在待审核时修改记忆或档案 → 审核快照失效、授权按钮隐藏；或对同一链接再次创建任务验证重复投递提示。
 >
-> 复现 Gate D 自动化验证：`npm --prefix apps/desktop run typecheck` → `build` → `test`（34 项）→ `test:e2e`（真实 Electron + 本地后端 + Mock ATS，摘要写入 `apps/desktop/artifacts/gate-d-e2e-summary.json`）。
+> 复现 Gate D / Gate B 自动化验证：`npm --prefix apps/desktop run typecheck` → `build` → `test`（35 项）→ `test:e2e`（真实 Electron + 本地后端 + Mock ATS，摘要写入 `apps/desktop/artifacts/gate-d-e2e-summary.json`，含 Gate B 登录接管闭环）。Gate B 仅人工登录 smoke（不会自动操作页面，不访问自动化测试）：`.\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss`。
 
 ### 方式零：启动本地 REST/SSE API 服务（Sprint 03）
 

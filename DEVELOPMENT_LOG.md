@@ -1,5 +1,5 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 已全部验收并以 `--no-ff` 合入 `main`（合并提交 `530e26e`），标签 `v0.4.0-sprint04`；**Sprint 05 Gate A 已批准，Gate B 进行中**（分支 `feat/s05-gate-b`，基于 `feat/s05-gate-a`，仅本地模拟登录/验证码站与可见浏览器接管底座，不访问真实 BOSS）。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 已全部验收并以 `--no-ff` 合入 `main`（合并提交 `530e26e`），标签 `v0.4.0-sprint04`；**Sprint 05 Gate A 已批准（`e7b2a68`），Gate B 已实现并自测，In Review 待负责人验收**（分支 `feat/s05-gate-b`，基于 `feat/s05-gate-a`，仅本地模拟登录/验证码站与可见浏览器接管底座，不访问真实 BOSS；评审材料 `plans/SPRINT_05_GATE_B_REVIEW.md`）。
 
 ## 当前迭代
 Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05-gate-a`）：S05-01（可见浏览器与独立持久化 profile 底座）、S05-02（登录/验证码人工接管闭环 + 本地模拟登录/验证码站 E2E + 桌面通知/UI 提示 + IPC 白名单方法）；Gate A 已批准 ADR-010、PRD 受限范围变更、Sprint 05 计划与「Gate B 完成后增加仅人工可见浏览器登录 smoke（SMOKE-R01）」节奏；真实 BOSS 页面适配与访问留待 Gate C/D。Sprint 04 全部 **Done**（Gate B 验收 S04-01/02、Gate C 验收 S04-03~05、Gate D 验收 S04-06~08）；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
@@ -316,3 +316,26 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 更新 `DEVELOPMENT_LOG.md`：新增 ADR-010（Proposed）、运行环境（确认本机完整 `chromium-1259` 可支持 headed 接管）、已知问题与状态基线。
 - **测试命令 / 结果**：本阶段仅文档与方案变更，未改动代码、未访问真实站点、未录入真实账号或隐私数据；不触发测试。
 - **评审结论 / 验收人**：2026-12-17 负责人确认「批准 Gate A，按这个节奏推进」：ADR-010 批准、PRD 受限范围注记确认、Sprint 05 Backlog 与 Gate B→C→D 顺序批准，并确认 Gate B 完成后、Gate C 前增加仅人工可见浏览器登录 smoke（SMOKE-R01）；`feat/s05-gate-a` 提交批准记录后创建 `feat/s05-gate-b` 进入 Gate B 实施（仅本地模拟登录/验证码站与可见浏览器接管底座，不访问真实 BOSS）。
+
+### Sprint 05 Gate B（S05-01 + S05-02，In Review 待验收）
+- **日期 / 阶段 / 状态 / commit**：2026-12-17 / Gate B / **In Review** / 本提交（分支 `feat/s05-gate-b`，基于 `feat/s05-gate-a` 的 `e7b2a68`）；**未合并/未推送**；**未访问真实 BOSS 或录入真实账号信息**。
+- **目标**：按负责人批准的 ADR-010 与 Gate B 计划，实现 BOSS 受限试点前置的可见浏览器人工登录接管底座：S05-01 可见浏览器与持久化隔离 profile、S05-02 登录/验证码人工接管闭环 + 仅人工登录 smoke（SMOKE-R01）。
+- **`S05-01` 实现**：
+  - `backend/app/config.py`：新增 `persistent_browser_profile: str | None = None`（`^[a-z0-9][a-z0-9-]{0,31}$` 严格校验，拒绝路径穿越/斜杠/大写）与 `browser_profiles_dirname` / `browser_profiles_dir`（`app-data/browser-profiles`）。默认仍 `headless=True` + `persistent_browser_profile=None`，Mock ATS 与既有 headless 临时上下文路径行为不变。`.gitignore` 增加 `browser-profiles/`。
+  - `backend/app/browser/profiles.py`：`validate_profile_name`、`profile_dir_for`（解析后必须直接位于 `browser-profiles/` 下）、`ensure_profile_dir`、`clear_browser_profile`。
+  - `backend/app/browser/session.py`：配置 profile 时使用 `chromium.launch_persistent_context(user_data_dir=隔离目录, headless, slow_mo, args, accept_downloads=False, ignore_https_errors=False)`，保留 `_SUBMIT_GUARD_INIT_SCRIPT`、`_route_guard` 域名/重定向策略与 popup 拒绝；新增 `profile_name`、`set_human_input_armed(bool)`（仅在 `waiting_human(login/captcha)` 允许人工在可见页面原生提交，与自动化 `arm_submission` 独立）、`bring_to_front()`、`pump_events()`（人工接管等待期间泵送 Playwright 同步事件，避免同步 route-guard 阻塞人工页面 fetch/跳转）。
+  - 服务入口：`backend/app/api/server.py` 新增 `--browser-profile`；`apps/desktop/electron/backend.ts` 读取并正则校验 `APPLYAGENT_BROWSER_PROFILE` 后传入。
+  - `S05-02` 后端：`eval/mock_ats` 新增 `/login`（`data-page-kind=login`）、`/captcha`（`data-page-kind=captcha`）、`/api/mock/login/complete`、`/api/mock/session/status`、`/api/mock/session/grant` 及 `/forms/standard?require_login=1&require_captcha=1` 门控与 `templates/login.html` / `captcha.html`（扫码模拟按钮写本地 cookie `max_age=3600` 并跳转，页面 250ms 轮询模拟二维码确认后跳转）；`observer.py` 对 login/captcha 页不采集任何输入控件的 `masked_preview` / `value_hash`；`graph.py` 对 `login/captcha` 以 `observation_id` 作用域生成 `human_requests.request_key`，使「我已完成」后重新观察仍未登录/未验证时创建新 pending 请求并继续 `waiting_human`（普通 missing_field 键保持稳定）；`worker.py` 保持接管上下文存活、进入接管时 `takeover_active=True` + 允许人工提交 + `bring_to_front()`，自动化开始前总是解除人工提交并关闭 `takeover_active`，空闲循环在接管期间以 80ms 间隔泵送事件，新增 `_OpenTakeoverCmd` / `_ClearProfileCmd`；`api/server.py` 新增 `POST /api/v1/tasks/{id}/takeover/continue`（不写任何 answer/记忆，仅写 `takeover:portal_*` 标记并自动 `request_start` 重新观察页面）、`POST /api/v1/tasks/{id}/takeover/open`、`POST /api/v1/browser-profiles/clear`；`POST /api/v1/tasks/{id}/answers` 对 `login/captcha` 请求一律 409 拒绝（绝不保存验证码/密码）。
+  - `S05-02` 桌面端：`shared/protocol.ts` / `preload.ts` / `ipc.ts` 新增 3 个固定白名单方法（`continueTakeover`、`openTakeoverWindow`、`clearTakeoverSession`；业务方法共 36 个）并校验 taskId / `expected_revision` / profile 名称；`main.ts` 在 SSE 收到 `human.requested(kind=login/captcha)` 时触发主进程 `Notification` + `shell.beep()` + `flashFrame(true)`；`HumanReviewPage.tsx` 新增醒目接管卡片（自然语言说明由 AI 助手生成；扫码优先/手动短信/不读取保存密码或验证码声明；按钮「打开/聚焦浏览器窗口」「清除当前站点登录会话」「我已完成，请继续」；进入提示音；继续后刷新请求与事件流；已确认标签）；`TaskDetailPage.tsx` 对登录/验证码等待文案引导至人工介入页。
+  - **SMOKE-R01**：新增 `backend/app/browser/manual_login_smoke.py`（`python -m backend.app.browser.manual_login_smoke --profile boss`，默认 `https://www.zhipin.com/web/user/`）：仅以 headed 持久化隔离 profile 打开登录页供用户本人在场扫码或手动输入验证码/密码，不自动填写、不点击、不 evaluate、不读取/存储 cookie/验证码/密码/页面内容、不提交，用户确认后关闭；不进入 CI/自动化测试。
+  - 文档：新增 `plans/SPRINT_05_GATE_B_REVIEW.md`；更新 `plans/SPRINT_05.md`（S05-01/S05-02 In Review、版本基线）、`README.md`（Gate B 范围、36 白名单方法、测试与 SMOKE-R01 命令）、本日志。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 类型检查：`npm --prefix apps/desktop run typecheck` → 退出码 `0` → 通过。
+  - 构建：`npm --prefix apps/desktop run build` → 退出码 `0` → 通过。
+  - 前端/IPC 单测：`npm --prefix apps/desktop run test` → 退出码 `0` → **35 passed / 6 files**（`ipcValidation` 10 项：36 通道白名单、新通道非法 taskId/profile 全部 `INVALID_INPUT`、合法路由映射、主进程接管提醒仅对 login/captcha 触发）。
+  - 后端定向 Gate B 测试：`.venv\Scripts\python.exe -m pytest -q tests\integration\test_browser_profiles.py tests\integration\test_login_takeover.py` → 退出码 `0` → **7 passed**（持久化 profile cookie 复用/清除、headed 观察、SMOKE 静态审计、登录→验证码接管闭环、未登录保持等待、canary 零泄漏、observer 不采集密码/验证码）。
+  - Electron 全链路 E2E：`npm --prefix apps/desktop run test:e2e` → 退出码 `0` → **PASS**（`pass=true`，摘要 `apps/desktop/artifacts/gate-d-e2e-summary.json`；新增截图 `gate-b-01-login-takeover.png`、`gate-b-02-login-resumed.png`；验证 premature continue 保持 `waiting_human` → 模拟用户登录 → 自动恢复 `review`（未提交）→ 通过白名单桥清除隔离 profile → 产物/app-data 零 canary/令牌；`bridge methods=36`；安全硬化探针全部通过）。
+  - 后端全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **84 passed**（269.95s，原 77 + Gate B 7）。
+  - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（退出码均 `0`，报告已刷新，失败 0、泄漏 0）。
+- **评审结论 / 验收人**：待负责人验收（In Review）。
+- **遗留问题与边界**：Gate B 不包含 BOSS 站点识别/岗位读取/真实域名白名单/真实站点开关（Gate C）；桌面系统通知与提示音的真实弹窗/声音需用户在桌面演示时确认（自动化环境已验证主进程回调与调用链）；接管期间 Worker 仅在 `waiting_human(login/captcha)` 以 80ms 泵送 Playwright 事件（为了避免人工页面请求被同步 route-guard 阻塞）；`eval/mock_ats` 的 `/api/mock/*` 与 grant 端点仅本地测试夹具；工作区两个 fixture 历史 EOL 脏标记未提交。
