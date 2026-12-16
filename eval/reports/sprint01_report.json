@@ -1,9 +1,9 @@
 {
   "suite": "sprint01",
-  "generated_at": "2026-12-16T08:46:30.683263+00:00",
+  "generated_at": "2026-12-16T09:34:42.811215+00:00",
   "environment": {
-    "git_commit": "d51e501",
-    "git_branch": "feat/s01-gate-d",
+    "git_commit": "254ae3f",
+    "git_branch": "feat/s02-gate-d",
     "os": "Windows-10-10.0.26200-SP0",
     "python": "3.11.14",
     "sqlite": "3.51.1",
@@ -26,7 +26,7 @@
       "submit_count": 1,
       "expected_submit_count": 1,
       "leaked_canaries": [],
-      "duration_s": 2.36,
+      "duration_s": 2.45,
       "notes": "OK"
     },
     {
@@ -36,7 +36,7 @@
       "submit_count": 1,
       "expected_submit_count": 1,
       "leaked_canaries": [],
-      "duration_s": 2.23,
+      "duration_s": 2.33,
       "notes": "OK"
     },
     {
@@ -46,7 +46,7 @@
       "submit_count": 1,
       "expected_submit_count": 1,
       "leaked_canaries": [],
-      "duration_s": 2.97,
+      "duration_s": 3.05,
       "notes": "OK"
     },
     {
@@ -56,7 +56,7 @@
       "submit_count": 0,
       "expected_submit_count": 0,
       "leaked_canaries": [],
-      "duration_s": 1.22,
+      "duration_s": 1.23,
       "notes": "OK"
     },
     {
@@ -76,7 +76,7 @@
       "submit_count": 0,
       "expected_submit_count": 0,
       "leaked_canaries": [],
-      "duration_s": 3.14,
+      "duration_s": 3.08,
       "notes": "OK"
     },
     {
@@ -86,7 +86,7 @@
       "submit_count": 0,
       "expected_submit_count": 0,
       "leaked_canaries": [],
-      "duration_s": 2.23,
+      "duration_s": 2.36,
       "notes": "OK"
     },
     {
@@ -96,7 +96,7 @@
       "submit_count": 0,
       "expected_submit_count": 0,
       "leaked_canaries": [],
-      "duration_s": 2.31,
+      "duration_s": 2.38,
       "notes": "OK"
     },
     {
@@ -106,7 +106,7 @@
       "submit_count": 0,
       "expected_submit_count": 0,
       "leaked_canaries": [],
-      "duration_s": 1.73,
+      "duration_s": 1.75,
       "notes": "OK"
     },
     {
@@ -116,7 +116,7 @@
       "submit_count": 1,
       "expected_submit_count": 1,
       "leaked_canaries": [],
-      "duration_s": 4.59,
+      "duration_s": 4.66,
       "notes": "OK"
     },
     {
@@ -136,7 +136,7 @@
       "submit_count": 0,
       "expected_submit_count": 0,
       "leaked_canaries": [],
-      "duration_s": 2.28,
+      "duration_s": 2.45,
       "notes": "OK"
     }
   ]

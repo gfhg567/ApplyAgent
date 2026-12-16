@@ -542,9 +542,19 @@ def run_sprint01_suite(report_dir: Path | None = None) -> dict[str, object]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="ApplyAgent Independent Evaluation Runner")
-    parser.add_argument("--suite", choices=["sprint01"], default="sprint01")
+    parser.add_argument(
+        "--suite",
+        choices=["sprint01", "sprint02"],
+        default="sprint01",
+        help="选择评测套件：sprint01（12案例底座）或 sprint02（15案例私密库/记忆/目录/契约）",
+    )
     args = parser.parse_args()
-    payload = run_sprint01_suite()
+    if args.suite == "sprint02":
+        from eval.suites.sprint02 import run_sprint02_suite
+
+        payload = run_sprint02_suite()
+    else:
+        payload = run_sprint01_suite()
     summary = payload["summary"]
     print(json.dumps(payload["summary"], ensure_ascii=False, indent=2))
     print(f"Reports written to: {payload['report_files']}")
