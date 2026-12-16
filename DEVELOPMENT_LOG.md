@@ -74,9 +74,9 @@ Sprint 02 / In Progress（`feat/s02-gate-c`，待 Gate C 验收）；Sprint 01�
 
 ### Sprint 02 Gate C（S02-05 ~ S02-07）
 - **日期 / 任务 ID / 状态 / commit**：
-  - 2026-12-16 / `S02-06` / `In Review` / `4695404`
-  - 2026-12-16 / `S02-05` / `In Review` / `9380eac`
-  - 2026-12-16 / `S02-07` / `In Review` / `199fcf3`
+  - 2026-12-16 / `S02-06` / `Done` / `4695404`
+  - 2026-12-16 / `S02-05` / `Done` / `9380eac`
+  - 2026-12-16 / `S02-07` / `Done` / `199fcf3`
 - **实际改动与设计依据**：
   - **`S02-06`（`4695404`）**：实现 `backend/app/registry/service.py`（`CompanyRegistryService`、`normalize_apply_url` 仅剥离追踪参数并保留岗位标识查询参数、`build_canonical_job_key` 区分同企不同岗与同企不同批次、回环/私网链接默认拦截、导入重复岗位时基于 `application_records` 与活跃 `tasks` 产出 `DUPLICATE_APPLICATION` 预警），编写 `tests/integration/test_registry_and_dedup.py`（覆盖 **C01 / C02**）。
   - **`S02-05`（`9380eac`）**：实现 `backend/app/memory/resolver.py`（`VaultProfileMemoryResolver` 与 `build_live_field_map`，按 `task_only → job_scope → confirmed profile → global profile memory` 解析实况数据），接入 `DeterministicTaskExecutor` 与 `PolicyGateway`；**关键工程发现与修复**：Chromium 对 `<input type="file">` 延迟读取，若解密临时文件随后被删会导致 `FormData` 上传缺失；现改为 `read_attachment_payload()` 直接将加密附件解密到内存并传入 Playwright `FilePayload`（`{name, mimeType, buffer}`），既彻底消除磁盘明文临时文件风险，又确保真实上传 SHA-256 100% 匹配。编写 `tests/integration/test_vault_profile_memory_e2e.py`，完整验证「PyMuPDF 解析合成 PDF → Vault 加密存储 → 档案 v2 修订 → 岗位 A `waiting_human` 确认长期记忆 → 岗位 B 零提问自动复用 + `job_scope` 城市隔离 → 独立 Oracle 核验与磁盘/WAL/Vault 零 canary 泄漏」。
@@ -84,4 +84,4 @@ Sprint 02 / In Progress（`feat/s02-gate-c`，待 Gate C 验收）；Sprint 01�
 - **测试命令、退出码、通过/失败/跳过**：
   - 全量回归（Sprint 01 + Sprint 02 Gate B + Gate C）：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **53 passed, 0 failed, 0 skipped**（耗时 `105.27s`）
 - **遗留问题与下一步**：Gate C 已进入 `In Review`，等待负责人验收；批准后将 `S02-05` ~ `S02-07` 标记为 `Done` 并推进 Gate D（`S02-08` Sprint 02 全量评测套件与安全回归、`S02-09` `eval.run --suite sprint02` + Sprint 02 有界面 CLI 演示与文档同步）。
-- **评审结论 / 验收人**：待负责人评审。
+- **评审结论 / 验收人**：已由项目负责人批准通过 Sprint 02 Gate C，标记 `S02-05` ~ `S02-07` 为 **Done**，推进 Gate D。
