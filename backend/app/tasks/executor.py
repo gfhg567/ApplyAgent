@@ -374,6 +374,16 @@ class DeterministicTaskExecutor:
                             used_attachments.append(default_ref)
                         progressed = True
                         break
+                    if res.code == "STALE_OBSERVATION":
+                        failure_counts[f"stale:{field_key}"] = (
+                            failure_counts.get(f"stale:{field_key}", 0) + 1
+                        )
+                        if (
+                            failure_counts[f"stale:{field_key}"]
+                            <= self._config.max_same_failure_retries
+                        ):
+                            progressed = True
+                            break
                     failed = self._store.transition_state(
                         task.id,
                         expected_revision=task.revision,
@@ -479,6 +489,8 @@ class DeterministicTaskExecutor:
                             clear_lease=True,
                         )
                         return ExecutionOutcome(task=failed)
+                    if res.code == "STALE_OBSERVATION":
+                        progressed = True
                     break
 
                 # Standard text / textarea fill
@@ -526,6 +538,8 @@ class DeterministicTaskExecutor:
                         clear_lease=True,
                     )
                     return ExecutionOutcome(task=failed)
+                if res.code == "STALE_OBSERVATION":
+                    progressed = True
                 break
 
             if progressed:

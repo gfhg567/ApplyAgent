@@ -178,3 +178,59 @@ def test_b02_executor_stops_on_corrupt_readback_without_entering_review(
         assert oracle.verify_zero_side_effects(case_id="B02-EXEC").passed is True
     finally:
         session.close()
+
+
+def test_executor_recovers_from_stale_observation_during_upload(
+    mock_ats_server: MockATSServer, tmp_path: Path
+) -> None:
+    """08_Agent §10: STALE_OBSERVATION during tool execution must trigger re-observe, not fail task."""
+    (
+        cfg,
+        db,
+        store,
+        resolver,
+        redaction,
+        policy,
+        oracle,
+        session,
+        observer,
+        tools,
+        review_mgr,
+        executor,
+    ) = _make_gate_c_stack(mock_ats_server, tmp_path)
+
+    try:
+        # Inject one synthetic DOM mutation right before the first upload() call
+        orig_upload = tools.upload
+        mutated_once = {"done": False}
+
+        def _upload_with_async_dom_shift(args):
+            if not mutated_once["done"]:
+                mutated_once["done"] = True
+                session.page.evaluate(
+                    "() => { const b = document.getElementById('add-edu-btn'); if (b) b.click(); }"
+                )
+            return orig_upload(args)
+
+        tools.upload = _upload_with_async_dom_shift  # type: ignore[method-assign]
+
+        task = store.create_task(
+            job_ref="job:stale-recover",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:dynamic",
+            allowed_origin=mock_ats_server.base_url,
+            form_type="dynamic",
+            application_key="dyn-default",
+        )
+        outcome = executor.run_until_review_or_wait(task.id)
+        assert outcome.task.state == TaskState.REVIEW
+        assert outcome.review_snapshot is not None
+
+        upload_journal = [
+            j for j in store.list_journal(task.id) if j.action_key == "upload:resume_file"
+        ]
+        assert len(upload_journal) == 2
+        assert upload_journal[0].evidence.get("code") == "STALE_OBSERVATION"
+        assert upload_journal[1].status == "verified"
+    finally:
+        session.close()

@@ -230,8 +230,9 @@ class BrowserTools:
 
             try:
                 locator.select_option(value=raw_opt_value)
-                # Wait briefly for any cascading SPA options fetch to complete
+                # Allow async change handlers (e.g., cascading SPA fetches) to initiate & settle
                 try:
+                    self._session.page.wait_for_timeout(80)
                     self._session.page.wait_for_load_state("networkidle", timeout=2000)
                 except PlaywrightError:
                     pass
