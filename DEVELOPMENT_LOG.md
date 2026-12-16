@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 Gate A 已批准，Gate B 已通过负责人验收（S04-01、S04-02 **Done**，`feat/s04-gate-b`），Gate C 已通过负责人验收（S04-03 ~ S04-05 **Done**，`feat/s04-gate-c`），**Gate D 已完成并处于 In Review**（分支 `feat/s04-gate-d`，S04-06 ~ S04-08，评审材料 `plans/SPRINT_04_GATE_D_REVIEW.md`）。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 已全部验收并以 `--no-ff` 合入 `main`（合并提交见 `plans/SPRINT_05.md` 基线记录），标签 `v0.4.0-sprint04`；**Sprint 05 Gate A 提案中**（分支 `feat/s05-gate-a`，BOSS 直聘受限试点方案与 ADR-010 待负责人批准）。
 
 ## 当前迭代
-Sprint 04 / Gate D **In Review**（分支 `feat/s04-gate-d`，基于 `feat/s04-gate-c` 的 `a808cf9`）：S04-06（Electron 全面安全加固与 IPC 入参校验单测）、S04-07（自动化与安全回归：verifying 故障注入 GUI E2E、重复点击幂等、主进程安全断言、canary/令牌零泄漏审计、子进程清理与多窗口边界）、S04-08（演示脚本、文档与交付验收）已实现并自测通过；Gate C S04-03 ~ S04-05 已验收 **Done**；Gate B S04-01/S04-02 已验收 **Done**；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
+Sprint 05 / Gate A **Proposed**（分支 `feat/s05-gate-a`，基于 `v0.4.0-sprint04`）：提案为「BOSS 直聘受限试点 — 可见浏览器人工接管登录/验证码 + 岗位信息读取/人工操作停点，不自动打招呼/发送/提交、不接手机自动读验证码」；Gate A 决策（ADR-010、PRD 受限范围变更、Sprint 05 Backlog 与评审门）落档待负责人批准，批准前不进入实现。Sprint 04 全部 **Done**（Gate B 验收 S04-01/02、Gate C 验收 S04-03~05、Gate D 验收 S04-06~08）；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -303,5 +303,5 @@ Sprint 04 / Gate D **In Review**（分支 `feat/s04-gate-d`，基于 `feat/s04-g
   - 后端定向测试（Mock ATS/提交）：`.venv\Scripts\python.exe -m pytest -q tests\e2e\test_mock_ats_entry.py tests\integration\test_mock_ats_and_oracle.py tests\integration\test_review_and_submission.py` → 退出码 `0` → **9 passed**（30.68s）。
   - 后端全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **77 passed**（260.65s）。
   - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（退出码均 `0`，报告已刷新，敏感泄漏 0）。
-- **评审结论 / 验收人**：待负责人验收 Gate D（`S04-06`、`S04-07`、`S04-08` 当前 In Review，未合并 `main`、未推送）。
+- **评审结论 / 验收人**：2026-12-17 负责人确认「按推荐方案，先收口 Gate D 再开 Gate A」；`S04-06`、`S04-07`、`S04-08` 标记 **Done**；`feat/s04-gate-d` 以 `--no-ff` 合入 `main` 并打附注标签 `v0.4.0-sprint04`（未推送远程）。
 - **遗留问题与边界**：本轮不产出安装包/签名/自动更新（需独立评审 Python 运行时与 Chromium 分发等工程问题）；`%2e%2e` 由 Chromium 先归一化（404 不越界，协议处理器直接入参仍 403 有单测）；工作区两个 fixture 文件历史 EOL 脏标记未纳入提交。

@@ -1,5 +1,5 @@
 # Sprint 04 — 本地桌面工作台（Electron 主进程代理桥 + React + TypeScript）
-状态：Gate A 已批准；Gate B 已通过负责人验收（S04-01、S04-02 **Done**，分支 `feat/s04-gate-b` + 评审材料 `plans/SPRINT_04_GATE_B_REVIEW.md`）；Gate C 已通过负责人验收（S04-03 ~ S04-05 **Done**，分支 `feat/s04-gate-c` + 评审材料 `plans/SPRINT_04_GATE_C_REVIEW.md`）；**Gate D 已完成并处于 In Review**（分支 `feat/s04-gate-d`，S04-06 ~ S04-08，评审材料 `plans/SPRINT_04_GATE_D_REVIEW.md`，待负责人验收后决定 Sprint 04 合入与标签）。负责人：用户（产品/技术验收）；Agent：实施与自测。
+状态：**全部完成**（Gate A 已批准；Gate B / Gate C / Gate D 均已通过负责人验收，S04-01 ~ S04-08 **Done**；负责人于 2026-12-17 确认「按推荐方案，先收口 Gate D 再开 Gate A」，分支 `feat/s04-gate-d` 以 `--no-ff` 合入 `main` 并打附注标签 `v0.4.0-sprint04`，评审材料 `plans/SPRINT_04_GATE_D_REVIEW.md`）。负责人：用户（产品/技术验收）；Agent：实施与自测。
 
 ## 1. 目标与范围
 在 Sprint 01（浏览器底座）、Sprint 02（私密库/PDF 档案/持续记忆/目录/Provider 契约）与 Sprint 03（本地 REST/SSE 服务、线程隔离 Worker、LangGraph 混合 Agent）基础上，落实 `docs/06` 阶段 D 与 `docs/03` §4 的本地工作台：
@@ -33,9 +33,9 @@
 | S04-03 | 人工介入与投递审核页面：待回答请求列表、答案提交（`remember_scope` 显式选择）、审核清单脱敏展示、approve/verify 与状态反馈（明确「授权≠提交成功」）、审核快照失效提示 | 02 | 经 UI 完成 waiting_human → 回答 → review → 批准 → 待核验/结果提示；快照失效/过期有明确提示 | Done |
 | S04-04 | 我的简历与个人档案页面：PDF 上传、解析待确认字段确认/修订、档案列表与 PATCH（`expected_revision` 冲突提示） | 02 | 上传合成 PDF→确认→编辑；过期 revision 409 有明确提示且不覆盖 | Done |
 | S04-05 | AI 记忆、企业岗位与投递记录页面：记忆搜索/编辑/删除/冲突确认，企业筛选与岗位导入，投递记录展示；核心流程稳定后完成企业岗位与投递记录 | 02 | CRUD 与 409 冲突/删除后不可见等交互正确；页面不展示私密明文；记忆跨任务真实复用 | Done |
-| S04-06 | Electron 全面安全加固（CSP、导航/新窗口/协议拦截、权限限制、构建产物检查；最小壳已在 S04-01 完成） | 01, 02 | `webPreferences` 安全项与 CSP 断言、禁外部导航/新窗口、renderer 无 Node/文件系统访问 | In Review |
-| S04-07 | 自动化测试与安全回归：组件/桥接逻辑单测、真实后端 + Mock ATS 的完整 GUI E2E、IPC 权限/令牌隔离/子进程清理/零 canary 安全断言 | 02-05 | GUI E2E 覆盖完整闭环；安全检查全部通过；零真实隐私数据 | In Review |
-| S04-08 | 演示脚本、README、DEVELOPMENT_LOG、SPRINT_04 验收记录与可复现命令 | 07 | 文档同步；复现命令可重复运行；测试与构建结果留档 | In Review |
+| S04-06 | Electron 全面安全加固（CSP、导航/新窗口/协议拦截、权限限制、构建产物检查；最小壳已在 S04-01 完成） | 01, 02 | `webPreferences` 安全项与 CSP 断言、禁外部导航/新窗口、renderer 无 Node/文件系统访问 | Done |
+| S04-07 | 自动化测试与安全回归：组件/桥接逻辑单测、真实后端 + Mock ATS 的完整 GUI E2E、IPC 权限/令牌隔离/子进程清理/零 canary 安全断言 | 02-05 | GUI E2E 覆盖完整闭环；安全检查全部通过；零真实隐私数据 | Done |
+| S04-08 | 演示脚本、README、DEVELOPMENT_LOG、SPRINT_04 验收记录与可复现命令 | 07 | 文档同步；复现命令可重复运行；测试与构建结果留档 | Done |
 
 ## 4. 验收矩阵
 | Case | 验证 | 通过条件 |
@@ -77,8 +77,9 @@ Gate B 完成后交付：测试报告、一条命令桌面运行方式、实际�
 - **测试与截图证据**：`npm --prefix apps/desktop run typecheck`、`build`、`test`（vitest 17 passed）、`test:e2e`（全链路 GUI 闭环 PASS）及后端全量回归/三套评测见 `plans/SPRINT_04_GATE_C_REVIEW.md`；截图位于 `apps/desktop/artifacts/screenshots/`，摘要 `apps/desktop/artifacts/gate-c-e2e-summary.json`。
 - **未完成边界（Gate D 范围）**：真实故障注入（响应丢失→verifying→只读核验且不自动重提）的 GUI E2E、Electron 全面安全加固与安全断言扩展、演示脚本/安装包相关评估及最终文档验收。
 
-## 9. Gate D 交付记录（In Review）
+## 9. Gate D 交付记录（Done / 已验收）
 - **日期 / 分支**：2026-12-17 / `feat/s04-gate-d`（基于 `feat/s04-gate-c` 的 Gate C 验收提交 `a808cf9`）。
+- **负责人验收**：2026-12-17 负责人确认「按推荐方案，先收口 Gate D 再开 Gate A」；S04-06 ~ S04-08 标记 **Done**，Gate D 通过验收；`feat/s04-gate-d` 以 `--no-ff` 合入 `main` 并打附注标签 `v0.4.0-sprint04`；随后以 `feat/s05-gate-a` 开启 Sprint 05 Gate A。
 - **交付范围**：S04-06（Electron 安全加固：`electron/security.ts` 协议路径/导航/renderer 请求白名单/CSP 与安全头/webPreferences 统一策略；`web-contents-created` 全局拒绝新窗口/外部导航/重定向/webview；会话层拒绝权限与全部非本地请求；devTools 默认关闭；IPC 越界/超大/恶意入参校验加固与 17 项新增单测）、S04-07（Mock ATS 按键响应丢失故障注入；真实 Electron E2E 扩展主进程 webPreferences/协议与 CSP 头/行为探针/重复点击幂等/verifying 只读核验不自动重提/DOM+存储+构建产物+运行数据+主进程日志零 canary 与令牌脱敏审计/多窗口边界/子进程清理；全量后端回归与三套评测）、S04-08（README 演示脚本与安全边界、DEVELOPMENT_LOG、SPRINT_04 与 `plans/SPRINT_04_GATE_D_REVIEW.md`；刷新评测报告）。
 - **测试证据**：`npm --prefix apps/desktop run typecheck`、`build`、`test`（34 passed / 6 files）、`test:e2e`（PASS，`apps/desktop/artifacts/gate-d-e2e-summary.json`，新增截图 `gate-d-01-verifying.png`、`gate-d-02-verify-succeeded.png`、`gate-d-03-tasks-idempotency.png`）；后端 `pytest -q` 77 passed；独立评测 Sprint 01/02/03 = 12/12、15/15、14/14。详见 `plans/SPRINT_04_GATE_D_REVIEW.md`。
 - **边界**：本轮仍不产出安装包；真实 ATS 适配留待 Sprint 05 / 阶段 E。
