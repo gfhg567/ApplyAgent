@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import threading
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -280,6 +281,8 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.runtime = runtime
+    # Serializes human-answer validation + memory write + request resolution within this process.
+    _answer_lock = threading.Lock()
 
     app.add_middleware(
         LocalSecurityMiddleware,
@@ -764,43 +767,70 @@ def create_app(
             if cached is not None:
                 return JSONResponse(status_code=cached.status_code, content=cached.response_body)
 
-        task = runtime.store.get_task(task_id)
-        all_reqs = runtime.store.list_human_requests(task_id)
-        target_req = next((r for r in all_reqs if r.id == req.request_id), None)
-        if target_req is None:
-            raise ApplyAgentError(
-                code="RESOURCE_NOT_FOUND",
-                safe_message=f"Human request '{req.request_id}' not found",
-            )
+        source_ref = f"human_answer:{task_id}:{req.request_id}"
 
-        answer_ref = f"live:{target_req.field_key}"
-        # Idempotent duplicate answer guard (07_DB §11): do NOT write a second memory if already resolved!
-        if target_req.status != "resolved":
-            scope_id = (
-                "global"
-                if req.remember_scope == "profile"
-                else (task.job_ref if req.remember_scope == "job_scope" else task_id)
-            )
-            runtime.memory.write_memory(
-                mem_key=target_req.field_key,
-                kind="private" if req.sensitivity.value != "public" else "preference",
-                value=req.answer,
-                scope_type=req.remember_scope,
-                scope_id=scope_id,
-                source_ref=f"human_answer:{task_id}:{req.request_id}",
-                sensitivity=req.sensitivity,
-                confirm=True,
-                allow_overwrite=True,
-                expires_at=req.expires_at,
-            )
+        with _answer_lock:
+            task = runtime.store.get_task(task_id)
+            all_reqs = runtime.store.list_human_requests(task_id)
+            target_req = next((r for r in all_reqs if r.id == req.request_id), None)
+            if target_req is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message=f"Human request '{req.request_id}' not found",
+                )
 
-        resolved_req, updated_task = runtime.store.resolve_human_request(
-            task_id=task_id,
-            request_id=req.request_id,
-            answer_ref=answer_ref,
-            remember_scope=req.remember_scope,
-            expected_task_revision=req.expected_revision,
-        )
+            answer_ref = f"live:{target_req.field_key}"
+
+            if target_req.status == "resolved":
+                # Idempotent duplicate answer guard (07_DB §11): no second memory write; only the
+                # exact same answer is accepted as a replay, a different answer is a 409 conflict.
+                prior = runtime.memory.get_entry_by_source_ref(source_ref)
+                if prior is not None and prior[0] != req.answer:
+                    raise InvalidStateTransitionError(
+                        f"Human request '{req.request_id}' was already resolved with a different answer"
+                    )
+                resolved_req, updated_task = runtime.store.resolve_human_request(
+                    task_id=task_id,
+                    request_id=req.request_id,
+                    answer_ref=answer_ref,
+                    remember_scope=target_req.remember_scope or req.remember_scope,
+                    expected_task_revision=req.expected_revision,
+                )
+            else:
+                if target_req.status != "pending":
+                    raise InvalidStateTransitionError(
+                        f"Human request '{req.request_id}' is not pending (status={target_req.status})"
+                    )
+                # Validate optimistic revision BEFORE any memory side effect (07_DB §7/§9).
+                if task.revision != req.expected_revision:
+                    raise RevisionConflictError(
+                        f"Expected revision {req.expected_revision}, got {task.revision}"
+                    )
+                scope_id = (
+                    "global"
+                    if req.remember_scope == "profile"
+                    else (task.job_ref if req.remember_scope == "job_scope" else task_id)
+                )
+                runtime.memory.write_memory(
+                    mem_key=target_req.field_key,
+                    kind="private" if req.sensitivity.value != "public" else "preference",
+                    value=req.answer,
+                    scope_type=req.remember_scope,
+                    scope_id=scope_id,
+                    source_ref=source_ref,
+                    sensitivity=req.sensitivity,
+                    confirm=True,
+                    allow_overwrite=True,
+                    expires_at=req.expires_at,
+                )
+                resolved_req, updated_task = runtime.store.resolve_human_request(
+                    task_id=task_id,
+                    request_id=req.request_id,
+                    answer_ref=answer_ref,
+                    remember_scope=req.remember_scope,
+                    expected_task_revision=req.expected_revision,
+                )
+
         body = {
             "request_id": resolved_req.id,
             "request_status": resolved_req.status,

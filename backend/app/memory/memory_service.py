@@ -494,6 +494,22 @@ class MemoryService:
                 )
             return self._row_to_entry(row)
 
+    def get_entry_by_source_ref(self, source_ref: str) -> tuple[str, MemoryEntryRecord] | None:
+        """Return decrypted value + entry for the latest non-deleted memory written by source_ref."""
+        with self._db.read_connection() as con:
+            row = con.execute(
+                """
+                SELECT * FROM memory_entries
+                WHERE source_ref = ? AND status != 'deleted'
+                ORDER BY version DESC, updated_at DESC LIMIT 1;
+                """,
+                (source_ref,),
+            ).fetchone()
+        if row is None:
+            return None
+        entry = self._row_to_entry(row)
+        return self._decrypt_entry(entry), entry
+
     def list_memories(
         self,
         *,

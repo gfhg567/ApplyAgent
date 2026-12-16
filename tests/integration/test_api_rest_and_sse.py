@@ -341,6 +341,25 @@ def test_api_full_e2e_rest_sse_resume_and_oracle(
             "remember_scope": "profile",
             "expected_revision": t_wait["revision"],
         }
+        # Stale revision must 409 BEFORE any memory write or request resolution
+        r_ans_stale = client.post(
+            f"/api/v1/tasks/{task_id}/answers",
+            headers=headers,
+            json={**ans_body, "expected_revision": t_wait["revision"] + 5},
+        )
+        assert r_ans_stale.status_code == 409
+        assert r_ans_stale.json()["error"]["code"] == "VERSION_CONFLICT"
+        assert (
+            len(
+                client.get(
+                    f"/api/v1/tasks/{task_id}/requests", headers=headers
+                ).json()["items"]
+            )
+            == 1
+        )
+        mems_after_stale = client.get("/api/v1/memories", headers=headers).json()["items"]
+        assert not any(m["mem_key"] == "available_date" for m in mems_after_stale)
+
         r_ans1 = client.post(
             f"/api/v1/tasks/{task_id}/answers",
             headers={**headers, "Idempotency-Key": "ans-1"},
@@ -354,6 +373,27 @@ def test_api_full_e2e_rest_sse_resume_and_oracle(
         )
         assert r_ans2.status_code == 202
         assert r_ans2.json() == r_ans1.json()
+        # Duplicate answer without Idempotency-Key: exact same answer -> idempotent 202,
+        # a different answer on an already-resolved request -> 409 STATE_CONFLICT.
+        r_ans_dup_same = client.post(
+            f"/api/v1/tasks/{task_id}/answers",
+            headers=headers,
+            json=ans_body,
+        )
+        assert r_ans_dup_same.status_code == 202
+        r_ans_dup_diff = client.post(
+            f"/api/v1/tasks/{task_id}/answers",
+            headers=headers,
+            json={**ans_body, "answer": "2028-01-01"},
+        )
+        assert r_ans_dup_diff.status_code == 409
+        assert r_ans_dup_diff.json()["error"]["code"] == "STATE_CONFLICT"
+        avail_mems = [
+            m
+            for m in client.get("/api/v1/memories", headers=headers).json()["items"]
+            if m["mem_key"] == "available_date"
+        ]
+        assert len(avail_mems) == 1
 
         # 6. Start again -> reaches review
         rev_after_ans = r_ans1.json()["revision"]
