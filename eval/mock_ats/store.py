@@ -35,6 +35,7 @@ class FaultConfig:
     """In-process fault controls operated exclusively by test/eval fixtures."""
 
     drop_next_submit_response: bool = False
+    drop_response_delay_s: float = 2.0
     corrupt_readback_field: str | None = None
     fail_next_submit_http_500_without_saving: bool = False
 

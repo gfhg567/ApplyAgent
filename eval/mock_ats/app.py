@@ -108,7 +108,7 @@ def create_mock_ats_app(store: MockATSStore | None = None) -> FastAPI:
 
         # Fault injection: submission persisted server-side, but response dropped/timed out (R02)
         if ats_store.consume_drop_response_fault():
-            await asyncio.sleep(30)
+            await asyncio.sleep(ats_store.faults.drop_response_delay_s)
             return JSONResponse({"status": "timeout"}, status_code=504)
 
         return RedirectResponse(url=f"/receipt/{sub.receipt_id}", status_code=303)
@@ -200,7 +200,7 @@ def create_mock_ats_app(store: MockATSStore | None = None) -> FastAPI:
         )
 
         if ats_store.consume_drop_response_fault():
-            await asyncio.sleep(30)
+            await asyncio.sleep(ats_store.faults.drop_response_delay_s)
             return JSONResponse({"status": "timeout"}, status_code=504)
 
         return JSONResponse(
@@ -296,7 +296,7 @@ def create_mock_ats_app(store: MockATSStore | None = None) -> FastAPI:
         )
 
         if ats_store.consume_drop_response_fault():
-            await asyncio.sleep(30)
+            await asyncio.sleep(ats_store.faults.drop_response_delay_s)
             return JSONResponse({"status": "timeout"}, status_code=504)
 
         return RedirectResponse(url=f"/receipt/{sub.receipt_id}", status_code=303)
