@@ -1,0 +1,533 @@
+/**
+ * Whitelisted business-level IPC handlers (ADR-009).
+ *
+ * Every channel maps to one fixed backend route; there is no generic proxy handler.
+ * All renderer-provided arguments are validated before touching the backend.
+ */
+
+import type { BrowserWindow, IpcMain } from 'electron';
+import {
+  IPC,
+  type ApiResult,
+  type AppEnvironment,
+  type TaskSummary,
+} from '../shared/protocol';
+import type { BackendClient } from './backendClient';
+import { TaskEventStreamManager } from './streamManager';
+import * as V from './validation';
+
+export interface IpcDeps {
+  ipcMain: IpcMain;
+  client: BackendClient;
+  env: AppEnvironment;
+  maxUploadBytes: number;
+  getWindow: () => BrowserWindow | null;
+}
+
+export interface IpcRegistration {
+  streams: TaskEventStreamManager;
+  dispose(): void;
+}
+
+function fail<T>(code: string, message: string): ApiResult<T> {
+  return {
+    ok: false,
+    status: 0,
+    error: { code, message, retryable: false, trace_id: 'bridge' },
+  };
+}
+
+async function wrap<T>(fn: () => Promise<ApiResult<T>>): Promise<ApiResult<T>> {
+  try {
+    return await fn();
+  } catch (exc) {
+    if (exc instanceof V.BridgeValidationError) {
+      return fail<T>('INVALID_INPUT', exc.message);
+    }
+    void exc;
+    return fail<T>('BRIDGE_ERROR', '本地桥接调用失败');
+  }
+}
+
+function pathId(id: string): string {
+  return encodeURIComponent(id);
+}
+
+function parseLimit(raw: unknown, max = 100): number | undefined {
+  return V.optionalInt(raw, 'limit', { min: 1, max });
+}
+
+function parseExpectedRevision(raw: unknown): number {
+  const rec = V.assertRecord(raw, 'control input');
+  return V.assertInt(rec.expected_revision, 'expected_revision', { min: 0 });
+}
+
+function parseTaskCreate(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'task input');
+  const out: Record<string, unknown> = {
+    apply_url: V.assertString(r.apply_url, 'apply_url', { min: 8, max: 2048 }),
+    company_name: V.optionalString(r.company_name, 'company_name', { max: 200 }) ?? '未知企业',
+    title: V.optionalString(r.title, 'title', { max: 200 }) ?? '校招岗位',
+    form_type: V.optionalEnum(r.form_type, 'form_type', V.FORM_TYPES) ?? 'standard',
+    confirm_duplicate: r.confirm_duplicate === true,
+  };
+  if (r.resume_version_id !== undefined && r.resume_version_id !== null) {
+    out.resume_version_id = V.assertId(r.resume_version_id, 'resume_version_id');
+  }
+  const appKey = V.optionalString(r.application_key, 'application_key', { max: 120 });
+  if (appKey) out.application_key = appKey;
+  if (r.company_id !== undefined && r.company_id !== null) {
+    out.company_id = V.assertId(r.company_id, 'company_id');
+  }
+  const externalId = V.optionalString(r.external_id, 'external_id', { max: 120 });
+  if (externalId) out.external_id = externalId;
+  const batch = V.optionalString(r.batch_name, 'batch_name', { max: 120 });
+  if (batch) out.batch_name = batch;
+  return out;
+}
+
+function parseHumanAnswer(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'answer input');
+  const out: Record<string, unknown> = {
+    request_id: V.assertString(r.request_id, 'request_id', { max: 120 }),
+    answer: V.assertString(r.answer, 'answer', { min: 1, max: 4000 }),
+    remember_scope: V.optionalEnum(r.remember_scope, 'remember_scope', V.REMEMBER_SCOPES) ?? 'task_only',
+    sensitivity: V.optionalEnum(r.sensitivity, 'sensitivity', V.SENSITIVITY_LEVELS) ?? 'public',
+    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', { min: 0 }),
+  };
+  const expiresAt = V.optionalString(r.expires_at, 'expires_at', { max: 40 });
+  if (expiresAt) out.expires_at = expiresAt;
+  return out;
+}
+
+function parseApproveInput(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'approve input');
+  return {
+    review_id: V.assertString(r.review_id, 'review_id', { max: 120 }),
+    digest: V.assertString(r.digest, 'digest', { min: 8, max: 128 }),
+    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', { min: 0 }),
+  };
+}
+
+function parseProfilePatch(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'profile patch');
+  const out: Record<string, unknown> = {
+    value: V.assertString(r.value, 'value', { min: 1, max: 4000 }),
+    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', { min: 0 }),
+  };
+  const sens = V.optionalEnum(r.sensitivity, 'sensitivity', V.SENSITIVITY_LEVELS);
+  if (sens) out.sensitivity = sens;
+  const expiresAt = V.optionalString(r.expires_at, 'expires_at', { max: 40 });
+  if (expiresAt) out.expires_at = expiresAt;
+  return out;
+}
+
+function parseMemoryCreate(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'memory input');
+  const out: Record<string, unknown> = {
+    mem_key: V.assertString(r.mem_key, 'mem_key', { min: 1, max: 120 }),
+    kind: V.optionalEnum(r.kind, 'kind', V.MEMORY_KINDS) ?? 'preference',
+    value: V.assertString(r.value, 'value', { min: 1, max: 4000 }),
+    scope_type: V.optionalEnum(r.scope_type, 'scope_type', V.REMEMBER_SCOPES) ?? 'profile',
+    scope_id: V.optionalString(r.scope_id, 'scope_id', { max: 120 }) ?? 'global',
+    sensitivity: V.optionalEnum(r.sensitivity, 'sensitivity', V.SENSITIVITY_LEVELS) ?? 'public',
+  };
+  const expiresAt = V.optionalString(r.expires_at, 'expires_at', { max: 40 });
+  if (expiresAt) out.expires_at = expiresAt;
+  return out;
+}
+
+function parseMemoryPatch(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'memory patch');
+  const out: Record<string, unknown> = {
+    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', { min: 1 }),
+  };
+  const value = V.optionalString(r.value, 'value', { min: 1, max: 4000 });
+  if (value !== undefined) out.value = value;
+  if (r.accept_conflict !== undefined && r.accept_conflict !== null) {
+    out.accept_conflict = V.assertBoolean(r.accept_conflict, 'accept_conflict');
+  }
+  if (r.expires_at === null) {
+    out.expires_at = null;
+  } else {
+    const expiresAt = V.optionalString(r.expires_at, 'expires_at', { max: 40 });
+    if (expiresAt !== undefined) out.expires_at = expiresAt;
+  }
+  return out;
+}
+
+function parseUploadResume(raw: unknown): FormData {
+  const r = V.assertRecord(raw, 'resume upload');
+  const fileName = V.assertFileName(r.fileName);
+  const mimeType = V.assertString(r.mimeType, 'mimeType', { max: 100 });
+  if (mimeType !== 'application/pdf') {
+    throw new V.BridgeValidationError('只支持 PDF 简历上传');
+  }
+  const bytes = V.assertBytes(r.bytes, 5 * 1024 * 1024);
+  const form = new FormData();
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  form.append('file', new Blob([copy.buffer], { type: mimeType }), fileName);
+  return form;
+}
+
+export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
+  const { ipcMain, client } = deps;
+  const handled: string[] = [];
+
+  const send = (channel: string, payload: unknown): void => {
+    const win = deps.getWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(channel, payload);
+    }
+  };
+
+  const streams = new TaskEventStreamManager({
+    client: { openStream: (path, opts) => client.openStream(path, opts) },
+    onFrame: (subscriptionId, frame) => send(IPC.eventsFrame, { subscriptionId, frame }),
+    onStatus: (status) => send(IPC.eventsStatus, status),
+    probeTerminalState: async (taskId) => {
+      const res = await client.request<TaskSummary>('GET', `/api/v1/tasks/${pathId(taskId)}`);
+      return (
+        res.ok && ['succeeded', 'failed', 'cancelled'].includes(res.data.state)
+      );
+    },
+  });
+
+  const handle = (
+    channel: string,
+    listener: (event: unknown, ...args: unknown[]) => unknown,
+  ): void => {
+    ipcMain.handle(channel, listener);
+    handled.push(channel);
+  };
+
+  // --- Environment & health ---
+
+  handle(IPC.env, () => deps.env);
+  handle(IPC.health, () => wrap(() => client.request('GET', '/api/v1/health')));
+
+  // --- Companies & jobs ---
+
+  handle(IPC.companiesList, (_e, raw) =>
+    wrap(() => {
+      const query: Record<string, unknown> = {};
+      if (raw !== undefined && raw !== null) {
+        const r = V.assertRecord(raw, 'params');
+        const q = V.optionalString(r.q, 'q', { max: 120 });
+        if (q) query.q = q;
+        const category = V.optionalString(r.category, 'category', { max: 64 });
+        if (category) query.category = category;
+        const industry = V.optionalString(r.industry, 'industry', { max: 100 });
+        if (industry) query.industry = industry;
+        const validity = V.optionalString(r.validity_status, 'validity_status', { max: 32 });
+        if (validity) query.validity_status = validity;
+        const limit = parseLimit(r.limit);
+        if (limit !== undefined) query.limit = limit;
+        const cursor = V.optionalString(r.cursor, 'cursor', { max: 200 });
+        if (cursor) query.cursor = cursor;
+      }
+      return client.request('GET', '/api/v1/companies', { query });
+    }),
+  );
+
+  handle(IPC.companiesCreate, (_e, raw) =>
+    wrap(() => {
+      const r = V.assertRecord(raw, 'company input');
+      const body: Record<string, unknown> = {
+        name: V.assertString(r.name, 'name', { min: 1, max: 200 }),
+        category: V.assertString(r.category, 'category', { min: 1, max: 64 }),
+        industry: V.assertString(r.industry, 'industry', { min: 1, max: 100 }),
+        career_url: V.assertString(r.career_url, 'career_url', { min: 8, max: 1024 }),
+        source: V.optionalString(r.source, 'source', { max: 100 }) ?? 'desktop',
+      };
+      const group = V.optionalString(r.group_name, 'group_name', { max: 200 });
+      if (group) body.group_name = group;
+      const ats = V.optionalString(r.ats_hint, 'ats_hint', { max: 64 });
+      if (ats) body.ats_hint = ats;
+      return client.request('POST', '/api/v1/companies', { body });
+    }),
+  );
+
+  handle(IPC.jobsList, (_e, raw) =>
+    wrap(() => {
+      const query: Record<string, unknown> = {};
+      if (raw !== undefined && raw !== null) {
+        const r = V.assertRecord(raw, 'params');
+        if (r.company_id !== undefined && r.company_id !== null) {
+          query.company_id = V.assertId(r.company_id, 'company_id');
+        }
+        const limit = parseLimit(r.limit);
+        if (limit !== undefined) query.limit = limit;
+        const cursor = V.optionalString(r.cursor, 'cursor', { max: 200 });
+        if (cursor) query.cursor = cursor;
+      }
+      return client.request('GET', '/api/v1/jobs', { query });
+    }),
+  );
+
+  handle(IPC.jobsImport, (_e, raw) =>
+    wrap(() => {
+      const r = V.assertRecord(raw, 'job import');
+      const body: Record<string, unknown> = {
+        company_name: V.assertString(r.company_name, 'company_name', { min: 1, max: 200 }),
+        title: V.assertString(r.title, 'title', { min: 1, max: 200 }),
+        apply_url: V.assertString(r.apply_url, 'apply_url', { min: 8, max: 2048 }),
+        source: V.optionalString(r.source, 'source', { max: 64 }) ?? 'desktop',
+      };
+      if (r.company_id !== undefined && r.company_id !== null) {
+        body.company_id = V.assertId(r.company_id, 'company_id');
+      }
+      for (const key of ['external_id', 'batch_name', 'location'] as const) {
+        const val = V.optionalString(r[key], key, { max: 120 });
+        if (val) body[key] = val;
+      }
+      return client.request('POST', '/api/v1/jobs', { body });
+    }),
+  );
+
+  // --- Resumes & profile ---
+
+  handle(IPC.resumesList, (_e, raw) =>
+    wrap(() => {
+      const limit = parseLimit(raw);
+      return client.request('GET', '/api/v1/resumes', {
+        query: limit !== undefined ? { limit } : {},
+      });
+    }),
+  );
+
+  handle(IPC.resumesUpload, (_e, raw) =>
+    wrap(() => {
+      const formData = parseUploadResume(raw);
+      return client.request('POST', '/api/v1/resumes', { formData, timeoutMs: 60000 });
+    }),
+  );
+
+  handle(IPC.resumesGet, (_e, rawId) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'resumeId');
+      return client.request('GET', `/api/v1/resumes/${pathId(id)}`);
+    }),
+  );
+
+  handle(IPC.profileConfirmRevision, (_e, rawId) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'revisionId');
+      return client.request('POST', '/api/v1/profile/revisions/confirm', {
+        body: { revision_id: id },
+      });
+    }),
+  );
+
+  handle(IPC.profileListFields, (_e, rawScope) =>
+    wrap(() => {
+      const scope = V.optionalString(rawScope, 'scope', { max: 64 });
+      return client.request('GET', '/api/v1/profile/fields', {
+        query: scope ? { scope } : {},
+      });
+    }),
+  );
+
+  handle(IPC.profilePatchField, (_e, rawId, rawInput) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'fieldId');
+      return client.request('PATCH', `/api/v1/profile/fields/${pathId(id)}`, {
+        body: parseProfilePatch(rawInput),
+      });
+    }),
+  );
+
+  // --- Memories ---
+
+  handle(IPC.memoriesList, (_e, raw) =>
+    wrap(() => {
+      const query: Record<string, unknown> = {};
+      if (raw !== undefined && raw !== null) {
+        const r = V.assertRecord(raw, 'params');
+        const kind = V.optionalEnum(r.kind, 'kind', V.MEMORY_KINDS);
+        if (kind) query.kind = kind;
+        const status = V.optionalString(r.status, 'status', { max: 32 });
+        if (status) query.status = status;
+        const q = V.optionalString(r.q, 'q', { max: 200 });
+        if (q) query.q = q;
+        const limit = parseLimit(r.limit);
+        if (limit !== undefined) query.limit = limit;
+        const cursor = V.optionalString(r.cursor, 'cursor', { max: 200 });
+        if (cursor) query.cursor = cursor;
+      }
+      return client.request('GET', '/api/v1/memories', { query });
+    }),
+  );
+
+  handle(IPC.memoriesCreate, (_e, raw) =>
+    wrap(() => client.request('POST', '/api/v1/memories', { body: parseMemoryCreate(raw) })),
+  );
+
+  handle(IPC.memoriesGet, (_e, rawId) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'memoryId');
+      return client.request('GET', `/api/v1/memories/${pathId(id)}`);
+    }),
+  );
+
+  handle(IPC.memoriesPatch, (_e, rawId, rawInput) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'memoryId');
+      return client.request('PATCH', `/api/v1/memories/${pathId(id)}`, {
+        body: parseMemoryPatch(rawInput),
+      });
+    }),
+  );
+
+  handle(IPC.memoriesDelete, (_e, rawId) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'memoryId');
+      return client.request('DELETE', `/api/v1/memories/${pathId(id)}`);
+    }),
+  );
+
+  // --- Tasks ---
+
+  handle(IPC.tasksCreate, (_e, rawInput, rawKey) =>
+    wrap(() => {
+      const body = parseTaskCreate(rawInput);
+      const idempotencyKey = V.assertIdempotencyKey(rawKey);
+      return client.request('POST', '/api/v1/tasks', { body, idempotencyKey });
+    }),
+  );
+
+  handle(IPC.tasksList, (_e, raw) =>
+    wrap(() => {
+      const query: Record<string, unknown> = {};
+      if (raw !== undefined && raw !== null) {
+        const r = V.assertRecord(raw, 'params');
+        const state = V.optionalEnum(r.state, 'state', V.TASK_STATES);
+        if (state) query.state = state;
+        const limit = parseLimit(r.limit);
+        if (limit !== undefined) query.limit = limit;
+        const cursor = V.optionalString(r.cursor, 'cursor', { max: 200 });
+        if (cursor) query.cursor = cursor;
+      }
+      return client.request('GET', '/api/v1/tasks', { query });
+    }),
+  );
+
+  handle(IPC.tasksGet, (_e, rawId) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'taskId');
+      return client.request('GET', `/api/v1/tasks/${pathId(id)}`);
+    }),
+  );
+
+  for (const [channel, action] of [
+    [IPC.tasksStart, 'start'],
+    [IPC.tasksPause, 'pause'],
+    [IPC.tasksResume, 'resume'],
+    [IPC.tasksCancel, 'cancel'],
+    [IPC.tasksRetry, 'retry'],
+    [IPC.tasksVerify, 'verify'],
+  ] as const) {
+    handle(channel, (_e, rawId, rawInput) =>
+      wrap(() => {
+        const id = V.assertId(rawId, 'taskId');
+        const expected = parseExpectedRevision(rawInput);
+        return client.request('POST', `/api/v1/tasks/${pathId(id)}/${action}`, {
+          body: { expected_revision: expected },
+        });
+      }),
+    );
+  }
+
+  handle(IPC.tasksListRequests, (_e, rawId, rawStatus) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'taskId');
+      const status = V.optionalEnum(rawStatus, 'status', V.REQUEST_STATUSES);
+      return client.request('GET', `/api/v1/tasks/${pathId(id)}/requests`, {
+        query: status ? { status } : {},
+      });
+    }),
+  );
+
+  handle(IPC.tasksAnswer, (_e, rawId, rawInput, rawKey) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'taskId');
+      const body = parseHumanAnswer(rawInput);
+      const idempotencyKey = V.assertIdempotencyKey(rawKey);
+      return client.request('POST', `/api/v1/tasks/${pathId(id)}/answers`, {
+        body,
+        idempotencyKey,
+      });
+    }),
+  );
+
+  handle(IPC.tasksGetReview, (_e, rawId) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'taskId');
+      return client.request('GET', `/api/v1/tasks/${pathId(id)}/review`);
+    }),
+  );
+
+  handle(IPC.tasksApprove, (_e, rawId, rawInput, rawKey) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'taskId');
+      const body = parseApproveInput(rawInput);
+      const idempotencyKey = V.assertIdempotencyKey(rawKey);
+      return client.request('POST', `/api/v1/tasks/${pathId(id)}/approve`, {
+        body,
+        idempotencyKey,
+      });
+    }),
+  );
+
+  handle(IPC.applicationsList, (_e, raw) =>
+    wrap(() => {
+      const query: Record<string, unknown> = {};
+      if (raw !== undefined && raw !== null) {
+        const r = V.assertRecord(raw, 'params');
+        const limit = parseLimit(r.limit);
+        if (limit !== undefined) query.limit = limit;
+        const cursor = V.optionalString(r.cursor, 'cursor', { max: 200 });
+        if (cursor) query.cursor = cursor;
+      }
+      return client.request('GET', '/api/v1/applications', { query });
+    }),
+  );
+
+  // --- SSE subscriptions ---
+
+  handle(IPC.eventsSubscribe, (_e, raw) =>
+    wrap(async () => {
+      const r = V.assertRecord(raw, 'subscription');
+      const taskId = V.assertId(r.taskId, 'taskId');
+      const subscriptionId = V.assertSubscriptionId(r.subscriptionId);
+      let lastEventId: number | null = null;
+      if (r.lastEventId !== undefined && r.lastEventId !== null) {
+        lastEventId = V.assertInt(r.lastEventId, 'lastEventId', { min: 0 });
+      }
+      streams.subscribe(taskId, subscriptionId, lastEventId);
+      return { ok: true, status: 200, data: { subscriptionId } };
+    }),
+  );
+
+  handle(IPC.eventsUnsubscribe, (_e, raw) => {
+    try {
+      const r = V.assertRecord(raw, 'unsubscribe');
+      const subscriptionId = V.assertSubscriptionId(r.subscriptionId);
+      streams.unsubscribe(subscriptionId);
+    } catch {
+      // Unsubscribe must always be safe/idempotent.
+    }
+    return { ok: true, status: 200, data: {} };
+  });
+
+  return {
+    streams,
+    dispose: () => {
+      streams.closeAll();
+      for (const channel of handled) {
+        ipcMain.removeHandler(channel);
+      }
+    },
+  };
+}
