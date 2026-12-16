@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 进行中（Gate A、Gate B 已验收 Done；Gate C 已完成自测，待负责人验收评审）。
+状态：Sprint 01 进行中（Gate A、Gate B、Gate C 已验收 Done；正在实施 Gate D）。
 
 ## 当前迭代
-Sprint 01 / In Progress；Gate A 已批准；Gate B（`S01-01` ~ `S01-05`）审查修复后已标记 **Done**；Gate C（`S01-06` ~ `S01-08`）已进入 **In Review**，等待负责人验收后推进 Gate D。
+Sprint 01 / In Progress；Gate A/B/C（`S01-01` ~ `S01-08`）已验收 **Done**；当前进入 Gate D（`S01-09`、`S01-10`）。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -43,9 +43,9 @@ Sprint 01 / In Progress；Gate A 已批准；Gate B（`S01-01` ~ `S01-05`）审�
 
 ### Gate C（S01-06 ~ S01-08）
 - **日期 / 任务 ID / 状态 / commit**：
-  - 2026-12-16 / `S01-06` / `In Review` / `a2e2146`, `81b5f37`
-  - 2026-12-16 / `S01-07` / `In Review` / `795ac30`
-  - 2026-12-16 / `S01-08` / `In Review` / `f2ab8d2`
+  - 2026-12-16 / `S01-06` / `Done` / `a2e2146`, `81b5f37`
+  - 2026-12-16 / `S01-07` / `Done` / `795ac30`
+  - 2026-12-16 / `S01-08` / `Done` / `f2ab8d2`
 - **实际改动与设计依据**：
   - `S01-06`：实现严格遵循 `07_DB` §6 的 10 态任务状态机（`backend/app/domain/state_machine.py`）；实现 SQLite 连接管理（WAL、外键、`BEGIN IMMEDIATE`、`backup()`）、可重复版本化迁移器与 6 张核心表迁移脚本（`tasks`/`action_journal`/`human_requests`/`review_snapshots`/`submission_attempts`/`application_records`）；实现 `TaskStore`（单任务执行槽领取、乐观锁 `revision`、先 intent 后 outcome 的脱敏 journal、幂等 `human_requests`、原子消费审核并写 `submission_attempts(intent)`）。
   - `S01-07`：实现无 LLM 的确定性执行器 `DeterministicTaskExecutor`（仅基于 `PageObservation` 语义字典映射，优先复用当前任务已确认人工回答再查虚构档案，绝不猜测缺失必填项而是持久化 `human_requests` 进入 `waiting_human` 并释放租约；确认回答后经 `waiting_human -> queued -> running` 恢复继续；覆盖 **H01** 与执行器级 **B02**）。
@@ -57,4 +57,4 @@ Sprint 01 / In Progress；Gate A 已批准；Gate B（`S01-01` ~ `S01-05`）审�
 - **失败复现、风险及遗留问题**：
   - 实测中发现并修复 3 项实现缺陷：① `consume_review_and_record_submission_intent` 在事务内直接抛 `ReviewStaleError` 导致 `status='invalid'` 更新被回滚，已调整为先提交失效状态再抛异常；② `cli.py` 对 `standard` 表单生成了 `sta-default` 而非 `std-default`，触发了提交回执核验保护并进入 `verifying`，已修正映射表；③ 提交响应丢失故障下 `IsolatedSubmitter` 改用 `no_wait_after=True` 与超时直返 `unknown`，`check_applications_page` 兼容导航中断重试，避免测试等待 30s。
   - 遗留：`S01-09`（完整进程重启恢复 `R01`、提交响应丢失与崩溃恢复 `R02`、独立安全测试套件 `S01`/`S02`）与 `S01-10`（`python -m eval.run --suite sprint01` 独立评测报告与完整 `README.md`）留待 Gate D 实施。
-- **评审结论 / 验收人**：待项目负责人验收 Gate C（当前状态：`In Review`）。
+- **评审结论 / 验收人**：已由项目负责人验收通过 Gate C，标记为 **Done**，批准进入 Gate D。
