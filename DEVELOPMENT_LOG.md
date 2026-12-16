@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已完成验收（`S03-01` ~ `S03-08` **Done**，位于 `feat/s03-gate-d`，合入 `main` 与打标签 `v0.3.0-sprint03` 待负责人明确批准）；准备进入 Sprint 04 Gate A 规划。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已完成验收（`S03-01` ~ `S03-08` **Done**，位于 `feat/s03-gate-d`，合入 `main` 与打标签 `v0.3.0-sprint03` 待负责人明确批准）；已进入 Sprint 04 Gate A 规划（`plans/SPRINT_04.md` Proposed，待负责人批准范围与 ADR-009 通信方案；尚未开始编码）。
 
 ## 当前迭代
-Sprint 03 全部 **Done**（分支 `feat/s03-gate-d`，等待负责人明确批准后合入 `main` 并打标签 `v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`；准备进入 Sprint 04 Gate A 规划（`plans/SPRINT_04.md` Proposed）。
+Sprint 04 / Gate A Planning（分支 `feat/s04-gate-a`，`plans/SPRINT_04.md` Proposed，等待负责人批准）；Sprint 03 全部 **Done**（分支 `feat/s03-gate-d`，等待负责人明确批准后合入 `main` 并打标签 `v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -18,7 +18,7 @@ Sprint 03 全部 **Done**（分支 `feat/s03-gate-d`，等待负责人明确批�
 | ADR-008 | 引入并锁定 `langgraph` + `langgraph-checkpoint-sqlite` 构建 `08_Agent` 状态图与独立 `checkpoints.sqlite`（方案 B） | 负责人拍板采用官方 LangGraph 生态统一 Agent 编排底座，通过脱敏 `AgentState` + `interrupt()`/`Command` 管理工作流，业务 `action_journal` 始终作为外部副作用事实来源 | 已批准（Sprint 03 Gate A） |
 
 ## 已验证运行环境
-- 仓库路径：`D:\网申助手\ApplyAgent`（`feat/s03-gate-d` 已完成 Sprint 03 Gate D 提交，待批准合入 `main` 并打标签 `v0.3.0-sprint03`；准备进入 Sprint 04 Gate A）
+- 仓库路径：`D:\网申助手\ApplyAgent`（`feat/s03-gate-d` 已完成 Sprint 03 Gate D 提交，待批准合入 `main` 并打标签 `v0.3.0-sprint03`；当前在分支 `feat/s04-gate-a` 进行 Sprint 04 Gate A 规划）
 - OS：Windows 11 (`10.0.26200.0`)
 - Python：`3.11.14`（项目独立 `.venv`）
 - Node / npm：`v24.14.0` / `11.9.0`（Sprint 04 前端环境预检可用；Electron/Vite/React/TypeScript 版本待安装验证后锁定）
@@ -207,3 +207,18 @@ Sprint 03 全部 **Done**（分支 `feat/s03-gate-d`，等待负责人明确批�
   - 自审后全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **76 passed, 0 failed, 0 skipped**（269.54s）
   - 独立评测基线：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（报告 canary 泄漏 0）
 - **评审结论 / 验收人**：负责人授权 Agent 自审 Gate D；自审缺陷修复且全量测试通过后，标记 `S03-07`、`S03-08` 为 **Done**、Sprint 03 整体验收完成并提交至 `feat/s03-gate-d`（`9ee0bba`、`c5c66b1`、`2333aec`）；合入 `main` 与打标签 `v0.3.0-sprint03` 待负责人明确批准后执行；随后进入 Sprint 04 Gate A 规划（`plans/SPRINT_04.md` 待批准）。
+
+### Sprint 04 Kickoff & Planning（Gate A，Proposed 待批准）
+- **日期 / 状态**：2026-12-16 / Proposed（尚未开始编码；分支 `feat/s04-gate-a`）
+- **交付物**：`plans/SPRINT_04.md`（本地桌面工作台 React + Electron 与既有 REST/SSE 服务对接），范围：
+  - React + TypeScript（Vite，遵循 `docs/06` §10 `apps/desktop/` 布局）工作台：统一 API 客户端（鉴权/错误信封/Idempotency-Key/乐观锁/cursor 分页/SSE `Last-Event-ID` 重连去重）、任务中心与事件时间线、人工介入与审核流、简历/档案、AI 记忆、企业/岗位/投递记录、设置/隐私提示。
+  - Electron 壳安全边界：main 进程启停本地 FastAPI、随机会话令牌经白名单 preload IPC 提供；`contextIsolation` + `sandbox` + 禁用 Node integration + 严格 CSP + 禁止外部导航/新窗口；renderer 不接触模型密钥与 Node 能力。
+  - 前端/Electron 自动化测试（真实后端 + Mock ATS 的 UI E2E、安全断言、零 canary/令牌泄漏）与文档/演示同步。
+  - 明确不做：真实 ATS 适配（Sprint 05 / 阶段 E）、真实云端 LLM API、P1 多任务并发/自动岗位发现、真实个人隐私数据与真实网站提交。
+- **验证现状**：已预检本机 `Node v24.14.0` / `npm 11.9.0` 可用；Electron/Vite/React/TypeScript 版本待安装验证后锁定（注意系统代理可能影响二进制下载）。Sprint 01/02/03 后端全量回归 76 passed、独立评测 12/12 + 15/15 + 14/14 保持通过。
+- **待负责人 Gate A 决策**：
+  1. ADR-009（建议）：renderer 与本地 API 通信采用 Electron 主进程代理桥（renderer → preload 白名单 IPC → main `fetch` 本地 API 与 SSE 转发），renderer 不直接持有会话令牌并规避 `file://`/`null` Origin/CORS；开发期浏览器直连需显式 `extra_allowed_origins` 白名单（仅开发）。请确认或选择备选方案。
+  2. 页面优先级与范围收窄：8 页全做 vs 工作台/任务/人工审核/简历档案最小纵切优先。
+  3. Electron 打包目标（Windows 优先）与是否 Sprint 04 内产出安装包。
+  4. 是否批准新增前端依赖并锁定版本；模型 API Key 仍仅保留在后端配置，不进入 renderer。
+- **下一步**：等待 Gate A 批准后按 `SPRINT_04.md` 顺序实施（Gate B：S04-01~02；Gate C：S04-03~05；Gate D：S04-06~08）。
