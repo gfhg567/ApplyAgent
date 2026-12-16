@@ -1,4 +1,4 @@
-# ApplyAgent — 本地优先个人网申助手（Sprint 01 + Sprint 02 + Sprint 03 + Sprint 04 Gate B/C）
+# ApplyAgent — 本地优先个人网申助手（Sprint 01 + Sprint 02 + Sprint 03 + Sprint 04 Gate B/C/D）
 
 > 面向中国大陆校招与实习的本地优先个人 AI 求职助手。核心理念：**一次录入，持续记忆，跨网站复用；用户掌控事实、隐私及最终提交**。
 
@@ -40,9 +40,14 @@
 - **企业岗位与投递记录**：企业目录搜索/类别/行业/有效性筛选、新增企业、查看该企业岗位；岗位列表按企业过滤与手动导入岗位；投递记录结果筛选、回执与脱敏凭证展开、跳转对应任务。
 - **全链路 GUI E2E（`npm run test:e2e`）**：真实 Electron + 本地 FastAPI + Mock ATS 完成「上传合成 PDF 简历→全部确认→档案修订含 409 版本冲突→创建多步任务→Agent 执行等待人工（28 条事件）→人工回答选择长期保存并自动续跑→审核清单→勾选授权→提交成功→投递记录→记忆 FTS 检索/CRUD/冲突处理→第二任务直接进入待审核且 0 人工请求（记忆真实复用）→审核快照失效提示→取消任务→企业岗位→重复投递拦截」，并断言页面 DOM 零 canary、CSP/IPC/子进程清理与布局无溢出。
 
+### 已完成（Sprint 04 Gate D — Electron 安全加固、自动化与安全回归、交付验收）
+- **Electron 安全加固（S04-06）**：新增 `electron/security.ts` 统一策略；`app://applyagent` 协议仅允许 GET、精确 host、拒绝编码点/反斜杠/NUL/隐藏段与目录穿越，并以 `realpath` 校验真实文件位于构建目录内；响应附带严格 CSP 与 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Cross-Origin-Opener-Policy: same-origin`、`Cross-Origin-Resource-Policy: same-origin`；所有 WebContents 统一拒绝新窗口、外部/文件/跨域导航与重定向、禁止 webview 挂载；会话层拒绝全部权限请求/检查/设备权限，并通过 `webRequest.onBeforeRequest` 阻止 renderer 发起任何 `http(s)/ws(s)/file` 请求；`webPreferences` 保持 `sandbox + contextIsolation + nodeIntegration=false + webSecurity=true`，默认关闭 devTools（仅未打包构建且显式 `APPLYAGENT_DEVTOOLS=1` 时开启），禁用 `navigateOnDragDrop / experimentalFeatures / plugins / enableWebSQL`；IPC 边界补充 revision 上限、空 patch、严格布尔、非法文件名、上传字节上限与 SSE 游标上限校验，并新增安全策略与 IPC 恶意/越界/超大入参单测。
+- **自动化与安全回归（S04-07）**：`npm run test:e2e` 扩展真实 Electron 全链路断言：主进程 `webPreferences`、`app://` 协议与响应头（越界路径 403/404、错误 host 403）、renderer 行为探针（CSP 阻止内联脚本与 fetch、`window.open` 拒绝、远程/file/anchor 导航拦截、权限 denied、无 Node 全局且 preload 桥对象冻结）、重复点击幂等（GUI 双击仅创建 1 个任务、同幂等键并发/重放返回同一任务、同 key 异体 409 `IDEMPOTENCY_CONFLICT`）、Mock ATS 响应丢失故障注入（`APPLYAGENT_MOCK_ATS_DROP_RESPONSE_KEYS`：提交已落库但响应丢失 → `verifying`，授权/重提入口消失，等待 2.5s 后仍为 `verifying` 且落库数=1 → 点击「只读核验」→ `succeeded` 且落库数仍为 1 并生成 `verified_success` 投递记录）、DOM/本地存储/cookie、构建产物与运行数据零 canary 审计、主进程日志令牌脱敏审计、子进程清理与端口释放。
+- **文档与交付（S04-08）**：同步 README、DEVELOPMENT_LOG、`plans/SPRINT_04.md` 与 `plans/SPRINT_04_GATE_D_REVIEW.md`；本轮仍不产出安装包（保留后续评估说明）。
+
 ### 明确不在当前范围（后续迭代规划）
 - 尚未接入真实外部云端 LLM API 进行真实招聘网站泛化测试（模型契约仅通过本地 Replay 与 `httpx.MockTransport` 离线验证，不虚报真实 LLM 准确率）。
-- 真实「提交响应丢失 → verifying 待核验」故障注入的 GUI 端到端断言、Electron 全面安全加固与安装包将在 Sprint 04 Gate D / 后续交付；本轮不产出安装包。
+- 本轮不产出 Windows 安装包/自动更新；Electron 仅以一条命令从本地工程启动。真实企业 ATS 适配、登录接管与验证码人工暂停留待 Sprint 05 / 阶段 E 逐站实测。
 - 尚未实现 P1 多任务并发调度/自动岗位发现与真实企业 ATS（北森/Moka/大易等）适配。
 - 严禁在当前测试阶段访问真实招聘网站或录入真实个人隐私资料。
 
@@ -61,7 +66,8 @@ ApplyAgent/
 │   ├── SPRINT_03.md                     # Sprint 03 计划与验收状态
 │   ├── SPRINT_04.md                     # Sprint 04 计划、决策与验收矩阵
 │   ├── SPRINT_04_GATE_B_REVIEW.md       # Sprint 04 Gate B 评审材料（测试报告/截图/待评审项）
-│   └── SPRINT_04_GATE_C_REVIEW.md       # Sprint 04 Gate C 评审材料（全链路 GUI 闭环/测试报告/截图）
+│   ├── SPRINT_04_GATE_C_REVIEW.md       # Sprint 04 Gate C 评审材料（全链路 GUI 闭环/测试报告/截图）
+│   └── SPRINT_04_GATE_D_REVIEW.md       # Sprint 04 Gate D 评审材料（安全加固/故障注入/幂等/审计/测试报告）
 ├── apps/desktop/                        # Sprint 04 桌面工作台（Electron 主进程代理桥 + React + TS）
 │   ├── electron/                        # main / preload（白名单 IPC）/ backend 进程托管 / SSE 管理器 / 校验
 │   ├── shared/                          # 主进程与渲染层共享协议类型、SSE 增量解析器
@@ -126,7 +132,7 @@ npm --prefix apps\desktop install
 
 ## 4. 桌面应用、本地 REST/SSE 服务与可视化 CLI 演示
 
-### 方式零之前：启动桌面应用（Sprint 04 Gate C，推荐体验完整工作台）
+### 方式零之前：启动桌面应用（Sprint 04 Gate D，推荐体验完整工作台）
 
 ```powershell
 Set-Location D:\网申助手\ApplyAgent
@@ -139,6 +145,20 @@ npm --prefix apps\desktop run desktop:demo
 ```
 
 > 说明：桌面端通过 Electron 主进程代理桥访问本地后端，渲染层不持有令牌、不直接访问网络；在 `desktop:demo` 模式下，创建任务弹窗会显示本地 Mock ATS 地址与「标准表单 / 动态联动表单 / 多步草稿表单」快捷填充按钮（仍写入真实后端并走真实 Agent 执行）。完整体验路径：我的简历上传并确认 → 个人档案修订 → 创建多步任务并开始执行 → 人工介入与审核补充信息（选择长期保存）→ 核对脱敏审核清单并勾选确认授权 → 查看提交结果与投递记录 → 在 AI 记忆查看复用记录并创建第二个任务验证不再重复询问。**桌面端依赖已锁定在 `apps/desktop/package-lock.json`；如本机 `HTTP_PROXY/HTTPS_PROXY` 指向未运行的代理，安装依赖时请仅在命令级清空代理变量（不要改全局配置）。**
+>
+> **安全边界（Gate D 加固）**：renderer 由 `app://applyagent` 协议加载并带严格 CSP（`script-src 'self'`、`connect-src 'none'`、`frame-src 'none'`、`frame-ancestors 'none'`），主进程拒绝新窗口、外部/文件导航、权限请求与非 `app://` 请求；devTools 默认关闭（仅未打包构建设置 `APPLYAGENT_DEVTOOLS=1` 时才开启）。演示故障注入仅用于本地 E2E：`APPLYAGENT_MOCK_ATS_DROP_RESPONSE_KEYS=<draft_id>` 会让 Mock ATS 在提交落库后丢弃响应，用于验证 `verifying` 只读核验且绝不自动重提。
+>
+> **演示脚本（`desktop:demo` 本地 Mock ATS，全程不访问真实招聘网站）**：
+> 1. 「我的简历」上传合成 PDF 简历 → 核对解析字段 → 点击「全部确认」。
+> 2. 「个人档案」确认真实字段脱敏展示 → 修订任意公开字段验证版本递增（可另开会话触发 409 版本冲突提示）。
+> 3. 「投递任务中心」→「新建投递任务」→ 点击「多步草稿表单」→ 选择刚上传的简历版本 → 创建并「开始执行」。
+> 4. 任务进入「待人工」后打开「人工介入与投递审核」→ 填写 `available_date` → 选择「长期保存」→ 提交回答并自动续跑。
+> 5. 在脱敏审核清单核对字段/附件/摘要 → 勾选「我已核对以上申请信息」→「确认授权提交」→ 等待提交结果核验成功。
+> 6. 「投递记录」查看 `verified_success` 与回执；「AI 记忆」检索刚保存的 `available_date`，体验新建/编辑/删除与同键冲突「保留旧值」。
+> 7. 新建第二个同类型任务并开始执行 → 直接进入待审核且无人工请求，验证记忆跨任务复用。
+> 8. （可选）在待审核时修改记忆或档案 → 审核快照失效、授权按钮隐藏；或对同一链接再次创建任务验证重复投递提示。
+>
+> 复现 Gate D 自动化验证：`npm --prefix apps/desktop run typecheck` → `build` → `test`（34 项）→ `test:e2e`（真实 Electron + 本地后端 + Mock ATS，摘要写入 `apps/desktop/artifacts/gate-d-e2e-summary.json`）。
 
 ### 方式零：启动本地 REST/SSE API 服务（Sprint 03）
 
@@ -205,7 +225,7 @@ Set-Location D:\网申助手\ApplyAgent
 # 5. 桌面端类型检查、单元测试与真实 Electron 端到端验证（需要可交互 Windows 桌面会话）
 npm --prefix apps\desktop run typecheck
 npm --prefix apps\desktop run test
-npm --prefix apps\desktop run test:e2e   # 产出 apps/desktop/artifacts/screenshots/*.png 与 gate-c-e2e-summary.json
+npm --prefix apps\desktop run test:e2e   # 产出 apps/desktop/artifacts/screenshots/*.png 与 gate-d-e2e-summary.json
 
 # 若本机代理环境变量指向未运行的代理，执行 npm 前请在本终端临时清空（不修改全局配置）：
 # $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""
@@ -221,5 +241,5 @@ npm --prefix apps\desktop run test:e2e   # 产出 apps/desktop/artifacts/screens
 6. **本地服务单用户边界**：API 服务强制 `127.0.0.1` + 随机会话令牌 + Host/Origin 校验，不面向公网暴露；Idempotency-Key 在单进程内通过单飞锁串行化「lookup → 副作用 → save」，并发同 key 同体请求仅执行一次并回放同一结果、同 key 异体返回 409（适用于当前单进程本地服务；未来多进程部署需引入数据库唯一约束预留或分布式锁）；`PATCH /api/v1/memories/{id}` 原地更新并保持资源 id 稳定、version 递增且刷新 FTS5；`/docs` 与 `/openapi.json` 仅暴露接口 schema（无业务数据），同样受 Host/Origin 校验保护。
 7. **桌面端通信与令牌隔离（ADR-009）**：renderer 不持有会话令牌、不直接访问 FastAPI；preload 只暴露业务级白名单方法，新增接口必须同步扩展 `shared/protocol.ts`、`electron/ipc.ts`（含严格参数校验）与 `electron/preload.ts`；renderer 由自定义 `app://applyagent` 协议加载并受 `connect-src 'none'` 等严格 CSP 约束，因此不能在普通浏览器中运行（仅由 Electron 启动）。`npm --prefix apps/desktop run test:e2e` 需要可交互 Windows 桌面会话并写入 Electron/Chromium 本地缓存，受限沙箱环境需在普通终端运行。
 8. **桌面端依赖与环境**：前端依赖精确锁定在 `apps/desktop/package-lock.json`（Node `v24.14.0` / npm `11.9.0` 已验证；`vitest` 因 4.x 在当前环境无法运行已锁定为 `3.2.7`）；系统环境变量指向未运行的 `127.0.0.1:7892` 代理，仅影响 `npm install` 下载，命令级清空代理即可直连官方源；Electron 主进程调用本地后端时强制忽略代理。
-9. **Gate C 桌面端页面范围**：全部业务页面（求职工作台、投递任务中心、任务详情、人工介入与投递审核、我的简历、个人档案、AI 记忆、企业岗位、投递记录）均已接入真实后端数据，无占位页；人工回答提交后由前端自动调用 `start` 让任务继续执行（后端 API 语义仍保持回答后回到 `queued` 状态，便于独立控制）；提交结果待核验（`verifying`）的只读核验 UI 已实现，真实故障注入（响应丢失→待核验→核验成功且不自动重提）的 GUI 端到端断言与 Electron 全面安全加固在 Gate D 完成；本轮不产出安装包。
+9. **Gate D 桌面端范围与安全**：全部业务页面（求职工作台、投递任务中心、任务详情、人工介入与投递审核、我的简历、个人档案、AI 记忆、企业岗位、投递记录）均已接入真实后端数据，无占位页；人工回答提交后由前端自动调用 `start` 让任务继续执行（后端 API 语义仍保持回答后回到 `queued` 状态，便于独立控制）；`verifying` 只读核验与「绝不自动重提」已由 Mock ATS 响应丢失故障注入的真实 Electron E2E 覆盖；Electron 安全加固与 IPC 入参校验单测已落地。本轮不产出安装包，打包签名/自动更新与真实 ATS 适配留待后续迭代另行评审。
 10. **桌面配套接口**：`GET /api/v1/resumes` 返回脱敏简历版本元数据（供创建任务选择简历版本），不含私密字段明文。
