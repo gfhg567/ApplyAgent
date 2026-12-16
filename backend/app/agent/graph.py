@@ -1,0 +1,926 @@
+"""Official LangGraph StateGraph Hybrid Agent (S03-06 / 08_Agent §1-§7 / ADR-008).
+
+Combines:
+- Official LangGraph `StateGraph` + `SqliteSaver` (`checkpoints.sqlite`) + `interrupt()`/`Command`.
+- Deterministic-first semantic field mapping for known standard fields.
+- Pluggable sanitized `BasePlannerProvider` (`FakeReplayProvider` offline or `OpenAICompatibleProvider`
+  when user configures a provider) for unrecognized/complex controls via `ContextBuilder`.
+- Independent `verify_ready_for_review()` gate rejecting premature `ready_for_review`.
+- Physical separation of final submission (NEVER inside the Agent graph!).
+"""
+
+from __future__ import annotations
+
+from typing import Callable
+
+from langgraph.graph import END, StateGraph
+from langgraph.types import Command, interrupt
+
+from backend.app.agent.state import AgentState, assert_state_sanitized, initial_agent_state
+from backend.app.browser.tools import BrowserTools
+from backend.app.config import AppConfig
+from backend.app.domain.exceptions import ApplyAgentError, PolicyDeniedError
+from backend.app.domain.models import (
+    ClickArgs,
+    FillArgs,
+    NavigateArgs,
+    ObservedElement,
+    PageKind,
+    PageObservation,
+    SafeClickIntent,
+    SelectArgs,
+    UploadArgs,
+)
+from backend.app.domain.state_machine import TaskState
+from backend.app.persistence.checkpoints import LangGraphCheckpointManager
+from backend.app.persistence.repositories import TaskRecord, TaskStore
+from backend.app.policy.fixtures import FixtureValueResolver
+from backend.app.policy.redaction import RedactionGuard
+from backend.app.providers.base import BasePlannerProvider
+from backend.app.providers.context_builder import ContextBuilder, FactRefSummary
+from backend.app.providers.schemas import (
+    ActionPlan,
+    AskHumanAction,
+    ClickToolCall,
+    FillToolCall,
+    NavigateToolCall,
+    ObserveToolCall,
+    ReadyForReviewAction,
+    SelectToolCall,
+    StopAction,
+    UploadToolCall,
+    VerifyFieldToolCall,
+    parse_action_plan,
+    verify_ready_for_review,
+)
+from backend.app.tasks.executor import SEMANTIC_FIELD_MAP, ExecutionOutcome
+from backend.app.tasks.review import ReviewManager
+
+
+class HybridLangGraphAgent:
+    """Compiled LangGraph agent executing deterministic-first + pluggable sanitized LLM planning."""
+
+    def __init__(
+        self,
+        *,
+        store: TaskStore,
+        tools: BrowserTools,
+        resolver: FixtureValueResolver,
+        review_manager: ReviewManager,
+        checkpoint_manager: LangGraphCheckpointManager,
+        redaction: RedactionGuard,
+        config: AppConfig | None = None,
+        provider: BasePlannerProvider | None = None,
+        field_map: dict[str, tuple[str, str]] | None = None,
+        available_fact_refs: list[FactRefSummary] | None = None,
+        review_button_labels: tuple[str, ...] = ("前往审核", "Review"),
+        next_button_labels: tuple[str, ...] = ("下一步", "Next"),
+        on_event_hook: Callable[[str, dict[str, object]], None] | None = None,
+    ) -> None:
+        self._store = store
+        self._tools = tools
+        self._resolver = resolver
+        self._review_manager = review_manager
+        self._cp_mgr = checkpoint_manager
+        self._redaction = redaction
+        self._config = config or AppConfig()
+        self._provider = provider
+        self._context_builder = ContextBuilder(redaction=redaction, max_chars=8_000)
+        self._field_map = dict(field_map) if field_map is not None else dict(SEMANTIC_FIELD_MAP)
+        self._explicit_fact_refs = list(available_fact_refs) if available_fact_refs is not None else None
+        self._review_button_labels = review_button_labels
+        self._next_button_labels = next_button_labels
+        self._on_event_hook = on_event_hook
+
+        # Runtime-only in-memory cache of live PageObservation (NEVER serialized into checkpoints.sqlite!)
+        self._live_obs: dict[str, PageObservation] = {}
+        self._graph = self._compile_graph()
+
+    def _emit_hook(self, name: str, payload: dict[str, object]) -> None:
+        if self._on_event_hook is not None:
+            self._on_event_hook(name, payload)
+
+    def _resolve_semantic(self, el: ObservedElement) -> tuple[str, str | None]:
+        if el.name_attr and el.name_attr in self._field_map:
+            return self._field_map[el.name_attr]
+        label = (el.label or "").strip()
+        if label in self._field_map:
+            return self._field_map[label]
+        for key, pair in self._field_map.items():
+            if key and key in label:
+                return pair
+        fallback_key = el.name_attr or el.label or el.element_id
+        return fallback_key, None
+
+    def _lookup_value_ref(
+        self, task_id: str, field_key: str, default_ref: str | None
+    ) -> str | None:
+        resolved_reqs = self._store.list_human_requests(task_id, status="resolved")
+        for req in reversed(resolved_reqs):
+            if req.field_key == field_key and req.answer_ref:
+                if self._resolver.has_field(req.answer_ref):
+                    return req.answer_ref
+        if default_ref and self._resolver.has_field(default_ref):
+            return default_ref
+        return None
+
+    def _build_safe_fact_refs(self, task_id: str) -> list[FactRefSummary]:
+        """Assemble sanitized FactRefSummary list for ContextBuilder (ZERO raw private/secret plaintext!)."""
+        if self._explicit_fact_refs is not None:
+            return list(self._explicit_fact_refs)
+
+        seen_refs: set[str] = set()
+        summaries: list[FactRefSummary] = []
+        for field_key, ref in self._field_map.values():
+            if ref in seen_refs:
+                continue
+            if field_key == "resume_file":
+                try:
+                    att = self._resolver.resolve_attachment(ref)
+                    seen_refs.add(ref)
+                    summaries.append(
+                        FactRefSummary(
+                            ref=ref,
+                            field_key=field_key,
+                            sensitivity="private",
+                            masked_preview=f"attachment:{att.display_name}",
+                        )
+                    )
+                except Exception:
+                    pass
+                continue
+            if self._resolver.has_field(ref):
+                field = self._resolver.resolve_field(ref)
+                seen_refs.add(ref)
+                preview = (
+                    "[SENSITIVE_MASKED]"
+                    if field.sensitivity.value in ("private", "secret")
+                    else self._redaction.sanitize_text(field.value[:40])
+                )
+                summaries.append(
+                    FactRefSummary(
+                        ref=ref,
+                        field_key=field_key,
+                        sensitivity=field.sensitivity.value,
+                        masked_preview=preview,
+                    )
+                )
+        # Also include task-resolved human answers
+        for req in self._store.list_human_requests(task_id, status="resolved"):
+            if req.answer_ref and req.answer_ref not in seen_refs and self._resolver.has_field(req.answer_ref):
+                field = self._resolver.resolve_field(req.answer_ref)
+                seen_refs.add(req.answer_ref)
+                preview = (
+                    "[SENSITIVE_MASKED]"
+                    if field.sensitivity.value in ("private", "secret")
+                    else self._redaction.sanitize_text(field.value[:40])
+                )
+                summaries.append(
+                    FactRefSummary(
+                        ref=req.answer_ref,
+                        field_key=req.field_key,
+                        sensitivity=field.sensitivity.value,
+                        masked_preview=preview,
+                    )
+                )
+        return summaries
+
+    def _find_next_nav_button(
+        self, obs: PageObservation
+    ) -> tuple[ObservedElement, SafeClickIntent] | None:
+        for el in obs.elements:
+            if el.role != "button" or el.is_submit_like or el.disabled or not el.visible:
+                continue
+            if any(lbl in el.label for lbl in self._review_button_labels):
+                return el, SafeClickIntent.REVIEW_FORM
+            if any(lbl in el.label for lbl in self._next_button_labels):
+                return el, SafeClickIntent.NEXT_STEP
+        return None
+
+    def _deterministic_plan(
+        self, task_id: str, obs: PageObservation
+    ) -> tuple[ActionPlan | None, bool, tuple[str, str] | None]:
+        """Attempt deterministic next-action selection.
+
+        Returns (plan_or_None, has_unmapped_unfilled_element, missing_known_required_tuple).
+        """
+        has_unmapped_unfilled = False
+        missing_known_required: tuple[str, str] | None = None
+
+        for el in obs.elements:
+            if not el.visible or el.disabled or el.is_submit_like:
+                continue
+            if el.role in ("button", "link"):
+                continue
+
+            # Agreement checkbox
+            if el.role == "checkbox":
+                if not el.filled and el.required:
+                    return (
+                        ClickToolCall(
+                            tool="click",
+                            arguments=ClickArgs(
+                                observation_id=obs.observation_id,
+                                element_id=el.element_id,
+                                intent=SafeClickIntent.TOGGLE_CHECKBOX,
+                            ),
+                            rationale="勾选必填同意声明复选框",
+                        ),
+                        False,
+                        None,
+                    )
+                continue
+
+            if el.filled:
+                continue
+
+            field_key, default_ref = self._resolve_semantic(el)
+
+            # File upload control
+            if el.role == "file_input":
+                if default_ref:
+                    return (
+                        UploadToolCall(
+                            tool="upload",
+                            arguments=UploadArgs(
+                                observation_id=obs.observation_id,
+                                element_id=el.element_id,
+                                attachment_ref=default_ref,
+                            ),
+                            rationale=f"上传授权附件 {field_key}",
+                        ),
+                        False,
+                        None,
+                    )
+                has_unmapped_unfilled = True
+                if el.required and missing_known_required is None:
+                    missing_known_required = (field_key, el.label)
+                continue
+
+            # Known semantic key in field_map
+            if default_ref is not None:
+                val_ref = self._lookup_value_ref(task_id, field_key, default_ref)
+                if val_ref is None:
+                    if el.required and missing_known_required is None:
+                        missing_known_required = (field_key, el.label)
+                    continue
+
+                if el.role == "combobox":
+                    target_val = self._resolver.resolve_field(val_ref).value
+                    matched = next(
+                        (
+                            opt
+                            for opt in el.options
+                            if opt.label == target_val or opt.label in target_val or target_val in opt.label
+                        ),
+                        None,
+                    )
+                    if matched is None:
+                        if el.required and missing_known_required is None:
+                            missing_known_required = (field_key, el.label)
+                        continue
+                    return (
+                        SelectToolCall(
+                            tool="select",
+                            arguments=SelectArgs(
+                                observation_id=obs.observation_id,
+                                element_id=el.element_id,
+                                option_id=matched.option_id,
+                            ),
+                            rationale=f"选择已知下拉字段 {field_key}",
+                        ),
+                        False,
+                        None,
+                    )
+
+                return (
+                    FillToolCall(
+                        tool="fill",
+                        arguments=FillArgs(
+                            observation_id=obs.observation_id,
+                            element_id=el.element_id,
+                            value_ref=val_ref,
+                        ),
+                        rationale=f"填写已知确认字段 {field_key}",
+                    ),
+                    False,
+                    None,
+                )
+
+            # Element NOT recognized by deterministic field_map -> candidate for LLM planner
+            has_unmapped_unfilled = True
+            if el.required and missing_known_required is None:
+                missing_known_required = (field_key, el.label)
+
+        return None, has_unmapped_unfilled, missing_known_required
+
+    # --- LangGraph Nodes (08_Agent §4) ---
+
+    def _node_initialize(self, state: AgentState) -> dict[str, object]:
+        task = self._store.get_task(state["task_id"])
+        if hasattr(self._resolver, "bind_context"):
+            self._resolver.bind_context(task_id=task.id, job_id=task.job_ref)  # type: ignore[attr-defined]
+        if state["navigated"]:
+            return {"next_route": "observe"}
+
+        act = self._store.record_action_intent(
+            task_id=task.id,
+            action_key=f"navigate:{task.apply_url_ref}",
+            operation="navigate",
+            field_ref=task.apply_url_ref,
+        )
+        res = self._tools.navigate(NavigateArgs(approved_url_ref=task.apply_url_ref))
+        self._store.record_action_outcome(
+            act.id,
+            status="verified" if res.status == "ok" else ("denied" if res.status == "denied" else "failed"),
+            evidence=res.model_dump(),
+            observation_id=res.observation_id,
+        )
+        if res.status != "ok":
+            return {
+                "last_error_code": res.code,
+                "last_tool_status": res.status,
+                "last_tool_code": res.code,
+                "next_route": "stop_failed",
+            }
+        return {"navigated": True, "next_route": "observe"}
+
+    def _node_observe(self, state: AgentState) -> dict[str, object]:
+        task = self._store.get_task(state["task_id"])
+        # Honor cooperative pause/cancel at safe action boundary (07_DB §6)
+        if task.control_request == "pause":
+            self._store.transition_state(
+                task.id,
+                expected_revision=task.revision,
+                target_state=TaskState.PAUSED,
+                clear_lease=True,
+            )
+            return {"done": True, "next_route": "end"}
+        if task.control_request == "cancel":
+            self._store.transition_state(
+                task.id,
+                expected_revision=task.revision,
+                target_state=TaskState.CANCELLED,
+                clear_lease=True,
+            )
+            return {"done": True, "next_route": "end"}
+
+        if state["action_budget"] <= 0:
+            return {"last_error_code": "ACTION_BUDGET_EXCEEDED", "next_route": "stop_failed"}
+        if state["no_progress_count"] >= self._config.max_no_progress_steps:
+            return {"last_error_code": "NO_PROGRESS", "next_route": "stop_failed"}
+
+        obs = self._tools.observe()
+        self._live_obs[task.id] = obs
+
+        # Record already-uploaded file attachment ref if present on page
+        used_att = list(state["used_attachment_refs"])
+        for el in obs.elements:
+            if el.role == "file_input" and el.filled:
+                _, dref = self._resolve_semantic(el)
+                if dref and dref not in used_att:
+                    used_att.append(dref)
+
+        updates: dict[str, object] = {
+            "observation_id": obs.observation_id,
+            "page_fingerprint": obs.page_fingerprint,
+            "page_kind": obs.page_kind.value,
+            "used_attachment_refs": used_att,
+            "plan_action_json": None,
+        }
+
+        if obs.page_kind in (PageKind.LOGIN, PageKind.CAPTCHA):
+            req_k = "captcha" if obs.page_kind == PageKind.CAPTCHA else "login"
+            updates.update(
+                {
+                    "pending_request_kind": req_k,
+                    "pending_field_key": f"portal_{req_k}",
+                    "pending_field_label": "验证码处理" if req_k == "captcha" else "网站登录",
+                    "next_route": "human",
+                }
+            )
+        elif obs.page_kind == PageKind.REVIEW_PAGE:
+            updates["next_route"] = "review"
+        else:
+            updates["next_route"] = "plan"
+
+        assert_state_sanitized(updates, self._redaction)
+        return updates
+
+    def _node_plan(self, state: AgentState) -> dict[str, object]:
+        task = self._store.get_task(state["task_id"])
+        obs = self._live_obs[task.id]
+
+        # 1. Deterministic-first planning
+        det_plan, has_unmapped, missing_req = self._deterministic_plan(task.id, obs)
+        if det_plan is not None:
+            return {
+                "plan_action_json": det_plan.model_dump_json(),
+                "next_route": "execute",
+            }
+
+        # 2. Pluggable sanitized LLM Planner for unmapped/complex elements (08_Agent §7 / A01 / A02)
+        if has_unmapped and self._provider is not None:
+            ctx = self._context_builder.build(
+                task_id=task.id,
+                job_title=task.job_ref,
+                allowed_origin=task.allowed_origin,
+                observation=obs,
+                fact_refs=self._build_safe_fact_refs(task.id),
+                recent_results=list(state["recent_results"]),
+            )
+            try:
+                plan = self._provider.plan_next_action(ctx)
+            except (ApplyAgentError, PolicyDeniedError) as exc:
+                return {
+                    "last_error_code": exc.code,
+                    "last_tool_status": "denied" if isinstance(exc, PolicyDeniedError) else "error",
+                    "last_tool_code": exc.code,
+                    "no_progress_count": state["no_progress_count"] + 1,
+                    "next_route": "recover",
+                }
+
+            if isinstance(plan, AskHumanAction):
+                return {
+                    "pending_request_kind": plan.request_kind,
+                    "pending_field_key": plan.field_key,
+                    "pending_field_label": self._redaction.sanitize_text(plan.question),
+                    "next_route": "human",
+                }
+            if isinstance(plan, StopAction):
+                return {
+                    "last_error_code": plan.reason_code,
+                    "next_route": "stop_failed",
+                }
+            if isinstance(plan, ReadyForReviewAction):
+                # Independent deterministic gate (08_Agent §7 / A02): NEVER trust model's ready_for_review blindly!
+                ready_ok, reasons = verify_ready_for_review(obs)
+                if not ready_ok:
+                    recent = list(state["recent_results"])[-4:]
+                    recent.append(
+                        {
+                            "event": "ready_for_review_rejected",
+                            "reason": "; ".join(reasons)[:180],
+                        }
+                    )
+                    return {
+                        "recent_results": recent,
+                        "last_error_code": "PREMATURE_READY_FOR_REVIEW",
+                        "last_tool_status": "error",
+                        "last_tool_code": "PREMATURE_READY_FOR_REVIEW",
+                        "no_progress_count": state["no_progress_count"] + 1,
+                        "next_route": "recover",
+                    }
+                if obs.page_kind == PageKind.MULTI_STEP_FORM:
+                    nav = self._find_next_nav_button(obs)
+                    if nav is not None:
+                        btn_el, btn_intent = nav
+                        click_plan = ClickToolCall(
+                            tool="click",
+                            arguments=ClickArgs(
+                                observation_id=obs.observation_id,
+                                element_id=btn_el.element_id,
+                                intent=btn_intent,
+                            ),
+                            rationale="多步表单进入下一步或审核页",
+                        )
+                        return {
+                            "plan_action_json": click_plan.model_dump_json(),
+                            "next_route": "execute",
+                        }
+                return {"next_route": "review"}
+
+            # Strictly validated ToolCallAction
+            return {
+                "plan_action_json": plan.model_dump_json(),
+                "next_route": "execute",
+            }
+
+        # 3. Missing required fact (never guess!) -> human interrupt
+        if missing_req is not None:
+            fkey, flabel = missing_req
+            return {
+                "pending_request_kind": "missing_field",
+                "pending_field_key": fkey,
+                "pending_field_label": self._redaction.sanitize_text(flabel),
+                "next_route": "human",
+            }
+
+        # 4. All required fields satisfied -> advance multi-step or enter review
+        ready_ok, _ = verify_ready_for_review(obs)
+        if ready_ok:
+            if obs.page_kind == PageKind.MULTI_STEP_FORM:
+                nav = self._find_next_nav_button(obs)
+                if nav is not None:
+                    btn_el, btn_intent = nav
+                    click_plan = ClickToolCall(
+                        tool="click",
+                        arguments=ClickArgs(
+                            observation_id=obs.observation_id,
+                            element_id=btn_el.element_id,
+                            intent=btn_intent,
+                        ),
+                        rationale="多步表单进入下一步或审核页",
+                    )
+                    return {
+                        "plan_action_json": click_plan.model_dump_json(),
+                        "next_route": "execute",
+                    }
+            return {"next_route": "review"}
+
+        return {
+            "last_error_code": "NO_PROGRESS",
+            "no_progress_count": state["no_progress_count"] + 1,
+            "next_route": "recover",
+        }
+
+    def _node_execute(self, state: AgentState) -> dict[str, object]:
+        task_id = state["task_id"]
+        obs = self._live_obs[task_id]
+        raw_plan = state["plan_action_json"]
+        if not raw_plan:
+            return {"last_error_code": "EMPTY_PLAN", "next_route": "recover"}
+
+        plan: ActionPlan = parse_action_plan(raw_plan)
+        if isinstance(plan, ObserveToolCall):
+            return {"action_budget": state["action_budget"] - 1, "next_route": "observe"}
+
+        # Determine journal metadata
+        field_key = "action"
+        field_ref: str | None = None
+        if isinstance(plan, FillToolCall):
+            el = next((e for e in obs.elements if e.element_id == plan.arguments.element_id), None)
+            field_key = (el.name_attr or el.element_id) if el else plan.arguments.element_id
+            field_ref = plan.arguments.value_ref
+            op = "fill"
+        elif isinstance(plan, SelectToolCall):
+            el = next((e for e in obs.elements if e.element_id == plan.arguments.element_id), None)
+            field_key = (el.name_attr or el.element_id) if el else plan.arguments.element_id
+            op = "select"
+        elif isinstance(plan, UploadToolCall):
+            el = next((e for e in obs.elements if e.element_id == plan.arguments.element_id), None)
+            field_key = (el.name_attr or el.element_id) if el else plan.arguments.element_id
+            field_ref = plan.arguments.attachment_ref
+            op = "upload"
+        elif isinstance(plan, ClickToolCall):
+            field_key = f"{plan.arguments.intent.value}:{plan.arguments.element_id}"
+            op = "click"
+        elif isinstance(plan, NavigateToolCall):
+            field_key = plan.arguments.approved_url_ref
+            field_ref = plan.arguments.approved_url_ref
+            op = "navigate"
+        elif isinstance(plan, VerifyFieldToolCall):
+            field_key = plan.arguments.element_id
+            field_ref = plan.arguments.value_ref
+            op = "verify_field"
+        else:
+            return {"last_error_code": "INVALID_TOOL_PLAN", "next_route": "stop_failed"}
+
+        # Intent-first journal logging (07_DB §4)
+        act = self._store.record_action_intent(
+            task_id=task_id,
+            action_key=f"{op}:{field_key}",
+            operation=op,
+            observation_id=obs.observation_id,
+            page_fingerprint=obs.page_fingerprint,
+            field_ref=field_ref,
+        )
+
+        if isinstance(plan, FillToolCall):
+            res = self._tools.fill(plan.arguments)
+        elif isinstance(plan, SelectToolCall):
+            res = self._tools.select(plan.arguments)
+        elif isinstance(plan, UploadToolCall):
+            res = self._tools.upload(plan.arguments)
+        elif isinstance(plan, ClickToolCall):
+            res = self._tools.click(plan.arguments)
+        elif isinstance(plan, NavigateToolCall):
+            res = self._tools.navigate(plan.arguments)
+        else:
+            res = self._tools.verify_field(plan.arguments)
+
+        j_status = "verified" if res.status == "ok" else ("denied" if res.status == "denied" else "failed")
+        self._store.record_action_outcome(
+            act.id,
+            status=j_status,
+            evidence=res.model_dump(),
+            observation_id=res.observation_id,
+        )
+        self._emit_hook("after_tool_confirmed", {"task_id": task_id, "op": op, "status": j_status})
+
+        progress = dict(state["field_progress"])
+        progress[field_key] = j_status
+        used_att = list(state["used_attachment_refs"])
+        if isinstance(plan, UploadToolCall) and res.status == "ok":
+            if plan.arguments.attachment_ref not in used_att:
+                used_att.append(plan.arguments.attachment_ref)
+
+        recent = list(state["recent_results"])[-5:]
+        recent.append(
+            {
+                "op": op,
+                "field_key": field_key,
+                "status": res.status,
+                "code": res.code,
+                "message": self._redaction.sanitize_text(res.safe_message)[:160],
+            }
+        )
+
+        fcounts = dict(state["failure_counts"])
+        if res.status == "ok":
+            updates: dict[str, object] = {
+                "field_progress": progress,
+                "used_attachment_refs": used_att,
+                "recent_results": recent,
+                "action_budget": state["action_budget"] - 1,
+                "no_progress_count": 0,
+                "last_tool_status": res.status,
+                "last_tool_code": res.code,
+                "last_error_code": None,
+                "next_route": "observe",
+            }
+        else:
+            fk = f"{op}:{field_key}:{res.code}"
+            fcounts[fk] = fcounts.get(fk, 0) + 1
+            updates = {
+                "field_progress": progress,
+                "used_attachment_refs": used_att,
+                "recent_results": recent,
+                "action_budget": state["action_budget"] - 1,
+                "failure_counts": fcounts,
+                "last_tool_status": res.status,
+                "last_tool_code": res.code,
+                "last_error_code": res.code,
+                "next_route": "recover",
+            }
+        assert_state_sanitized(updates, self._redaction)
+        return updates
+
+    def _node_recover(self, state: AgentState) -> dict[str, object]:
+        code = state["last_tool_code"] or state["last_error_code"] or "UNKNOWN_ERROR"
+        if state["last_tool_status"] == "denied":
+            return {"last_error_code": code, "next_route": "stop_failed"}
+
+        # Retry STALE_OBSERVATION cleanly via re-observe within budget (08_Agent §10)
+        if code == "STALE_OBSERVATION":
+            stale_retries = sum(v for k, v in state["failure_counts"].items() if "STALE_OBSERVATION" in k)
+            if stale_retries <= self._config.max_same_failure_retries:
+                return {"next_route": "observe"}
+            return {"last_error_code": code, "next_route": "stop_failed"}
+
+        # Check per-failure retry limit
+        max_fail = max(state["failure_counts"].values(), default=0)
+        if max_fail > self._config.max_same_failure_retries:
+            return {"last_error_code": code, "next_route": "stop_failed"}
+
+        if state["no_progress_count"] >= self._config.max_no_progress_steps:
+            return {"last_error_code": code, "next_route": "stop_failed"}
+
+        return {
+            "no_progress_count": state["no_progress_count"] + 1,
+            "next_route": "observe",
+        }
+
+    def _node_human(self, state: AgentState) -> dict[str, object]:
+        task = self._store.get_task(state["task_id"])
+        req_kind = state["pending_request_kind"] or "missing_field"
+        field_key = state["pending_field_key"] or "unknown_field"
+        field_label = state["pending_field_label"] or field_key
+
+        # Stable business key prevents duplicate human_requests when LangGraph replays this node! (08_Agent §4)
+        req = self._store.create_or_get_human_request(
+            task_id=task.id,
+            request_key=f"{req_kind}:{field_key}",
+            kind=req_kind,
+            field_key=field_key,
+            field_label=field_label,
+            required=True,
+        )
+        # On LangGraph interrupt() replay during Command(resume=...), req is ALREADY 'resolved' —
+        # NEVER re-transition the resumed RUNNING task back into WAITING_HUMAN! (08_Agent §4)
+        if req.status == "pending" and task.state == TaskState.RUNNING:
+            self._store.transition_state(
+                task.id,
+                expected_revision=task.revision,
+                target_state=TaskState.WAITING_HUMAN,
+                clear_lease=True,
+            )
+
+        # Pause LangGraph execution cleanly via official interrupt(); resumes on Command(resume=...)
+        interrupt(
+            {
+                "request_id": req.id,
+                "kind": req_kind,
+                "field_key": field_key,
+                "field_label": field_label,
+            }
+        )
+
+        # Upon resume, immediately re-observe the live page (08_Agent §4)
+        return {
+            "pending_request_id": None,
+            "pending_field_key": None,
+            "pending_field_label": None,
+            "pending_request_kind": None,
+            "no_progress_count": 0,
+            "next_route": "observe",
+        }
+
+    def _node_review(self, state: AgentState) -> dict[str, object]:
+        task = self._store.get_task(state["task_id"])
+        obs = self._live_obs[task.id]
+        if obs.page_kind != PageKind.REVIEW_PAGE:
+            ready_ok, _ = verify_ready_for_review(obs)
+            if not ready_ok:
+                return {
+                    "last_error_code": "INCOMPLETE_FORM_AT_REVIEW",
+                    "next_route": "stop_failed",
+                }
+        snap = self._review_manager.create_snapshot(
+            task, obs, attachment_refs=list(state["used_attachment_refs"])
+        )
+        if task.state == TaskState.RUNNING:
+            self._store.transition_state(
+                task.id,
+                expected_revision=task.revision,
+                target_state=TaskState.REVIEW,
+                clear_lease=True,
+            )
+        return {
+            "review_id": snap.id,
+            "review_revision": snap.revision,
+            "done": True,
+            "next_route": "end",
+        }
+
+    def _node_stop_failed(self, state: AgentState) -> dict[str, object]:
+        task = self._store.get_task(state["task_id"])
+        if task.state == TaskState.RUNNING:
+            self._store.transition_state(
+                task.id,
+                expected_revision=task.revision,
+                target_state=TaskState.FAILED,
+                error_code=state["last_error_code"] or "AGENT_STOPPED",
+                clear_lease=True,
+            )
+        return {"done": True, "next_route": "end"}
+
+    def _route_selector(self, state: AgentState) -> str:
+        nxt = state["next_route"]
+        return END if nxt == "end" else nxt
+
+    def _compile_graph(self):
+        builder = StateGraph(AgentState)
+        builder.add_node("initialize", self._node_initialize)
+        builder.add_node("observe", self._node_observe)
+        builder.add_node("plan", self._node_plan)
+        builder.add_node("execute", self._node_execute)
+        builder.add_node("recover", self._node_recover)
+        builder.add_node("human", self._node_human)
+        builder.add_node("review", self._node_review)
+        builder.add_node("stop_failed", self._node_stop_failed)
+
+        builder.set_entry_point("initialize")
+        builder.add_conditional_edges(
+            "initialize",
+            self._route_selector,
+            {"observe": "observe", "stop_failed": "stop_failed", END: END},
+        )
+        builder.add_conditional_edges(
+            "observe",
+            self._route_selector,
+            {
+                "plan": "plan",
+                "human": "human",
+                "review": "review",
+                "stop_failed": "stop_failed",
+                END: END,
+            },
+        )
+        builder.add_conditional_edges(
+            "plan",
+            self._route_selector,
+            {
+                "execute": "execute",
+                "human": "human",
+                "review": "review",
+                "recover": "recover",
+                "stop_failed": "stop_failed",
+                END: END,
+            },
+        )
+        builder.add_conditional_edges(
+            "execute",
+            self._route_selector,
+            {"observe": "observe", "recover": "recover", "stop_failed": "stop_failed", END: END},
+        )
+        builder.add_conditional_edges(
+            "recover",
+            self._route_selector,
+            {"observe": "observe", "stop_failed": "stop_failed", END: END},
+        )
+        builder.add_edge("human", "observe")
+        builder.add_edge("review", END)
+        builder.add_edge("stop_failed", END)
+        return builder.compile(checkpointer=self._cp_mgr.saver)
+
+    def run_until_review_or_wait(
+        self,
+        task_id: str,
+        *,
+        lease_owner: str = "worker-1",
+        navigate_on_start: bool = True,
+        resume_payload: dict[str, object] | None = None,
+    ) -> ExecutionOutcome:
+        """Invoke or resume the LangGraph workflow up to review, waiting_human, or terminal state."""
+        task = self._store.get_task(task_id)
+        if task.state == TaskState.QUEUED:
+            task = self._store.claim_task(
+                task.id,
+                lease_owner=lease_owner,
+                expected_revision=task.revision,
+            )
+        elif task.state != TaskState.RUNNING:
+            return ExecutionOutcome(task=task)
+
+        lg_config = {
+            "configurable": {"thread_id": task.thread_id},
+            "recursion_limit": max(50, self._config.max_actions_per_page * 6),
+        }
+        snapshot = self._graph.get_state(lg_config)
+        has_pending_interrupt = bool(snapshot and snapshot.next)
+
+        if has_pending_interrupt:
+            result = self._graph.invoke(
+                Command(resume=resume_payload or {"resumed": True}),
+                config=lg_config,
+            )
+        else:
+            init_state = initial_agent_state(
+                task_id=task.id,
+                thread_id=task.thread_id,
+                action_budget=self._config.max_actions_per_page,
+                navigated=not navigate_on_start,
+            )
+            result = self._graph.invoke(init_state, config=lg_config)
+
+        cp_id = self._cp_mgr.get_latest_checkpoint_id(task.thread_id)
+        self._store.update_checkpoint_ref(task.id, cp_id)
+
+        final_task = self._store.get_task(task.id)
+        latest_rev = (
+            self._store.get_latest_review(task.id)
+            if final_task.state == TaskState.REVIEW
+            else None
+        )
+        pending_reqs = (
+            self._store.list_human_requests(task.id, status="pending")
+            if final_task.state == TaskState.WAITING_HUMAN
+            else []
+        )
+        used_att = tuple(result.get("used_attachment_refs", [])) if isinstance(result, dict) else ()
+        return ExecutionOutcome(
+            task=final_task,
+            review_snapshot=latest_rev,
+            pending_request_id=pending_reqs[0].id if pending_reqs else None,
+            used_attachment_refs=used_att,
+        )
+
+
+def make_langgraph_worker_runner(
+    *,
+    store: TaskStore,
+    resolver: FixtureValueResolver,
+    checkpoint_manager: LangGraphCheckpointManager,
+    redaction: RedactionGuard,
+    config: AppConfig | None = None,
+    provider: BasePlannerProvider | None = None,
+    field_map_provider: Callable[[TaskRecord], dict[str, tuple[str, str]] | None] | None = None,
+    lease_owner: str = "worker-langgraph",
+):
+    """Build a SingleTaskWorker-compatible RunnerFn backed by HybridLangGraphAgent."""
+    agents_by_task: dict[str, HybridLangGraphAgent] = {}
+
+    def _runner(task: TaskRecord, ctx, navigate_on_start: bool) -> ExecutionOutcome:
+        agent = agents_by_task.get(task.id)
+        if agent is None:
+            fmap = field_map_provider(task) if field_map_provider is not None else None
+            agent = HybridLangGraphAgent(
+                store=store,
+                tools=ctx.tools,
+                resolver=resolver,
+                review_manager=ctx.review_manager,
+                checkpoint_manager=checkpoint_manager,
+                redaction=redaction,
+                config=config,
+                provider=provider,
+                field_map=fmap,
+            )
+            agents_by_task[task.id] = agent
+        return agent.run_until_review_or_wait(
+            task.id,
+            lease_owner=lease_owner,
+            navigate_on_start=navigate_on_start,
+        )
+
+    return _runner

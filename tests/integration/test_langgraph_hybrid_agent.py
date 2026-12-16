@@ -1,0 +1,325 @@
+"""Integration tests for S03-06: Official LangGraph Hybrid Agent StateGraph (AGT01, AGT02)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from backend.app.agent.graph import HybridLangGraphAgent
+from backend.app.browser.observer import PageObserver
+from backend.app.browser.session import BrowserSession
+from backend.app.browser.submitter import IsolatedSubmitter
+from backend.app.browser.tools import BrowserTools
+from backend.app.config import AppConfig
+from backend.app.domain.state_machine import TaskState
+from backend.app.persistence.checkpoints import LangGraphCheckpointManager
+from backend.app.persistence.db import SQLiteDatabase
+from backend.app.persistence.migrator import run_migrations
+from backend.app.persistence.repositories import TaskStore
+from backend.app.policy.gateway import PolicyGateway
+from backend.app.providers.base import FakeReplayProvider
+from backend.app.tasks.executor import SEMANTIC_FIELD_MAP
+from backend.app.tasks.review import ReviewManager
+from backend.app.tasks.submission import SubmissionController
+from eval.fixtures.synthetic_data import build_synthetic_resolver, expected_resume_sha256
+from eval.mock_ats.server import MockATSServer
+from eval.oracles.sprint01_oracle import Sprint01Oracle
+
+
+def test_langgraph_hybrid_agent_unmapped_field_llm_plan_and_human_interrupt_resume(
+    mock_ats_server: MockATSServer, tmp_path: Path
+) -> None:
+    """AGT01: Deterministic-first + FakeReplayProvider for unmapped field + LangGraph interrupt/Command resume."""
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "app-data",
+        headless=True,
+        browser_timeout_ms=8_000,
+        navigation_timeout_ms=10_000,
+        bypass_proxy_for_loopback=True,
+    )
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url=mock_ats_server.base_url, files_dir=tmp_path / "files"
+    )
+    resolver.register_url(
+        "url:ms_lg",
+        f"{mock_ats_server.base_url}/forms/multistep?step=1&draft_id=lg-hybrid-1&require_available_date=1",
+    )
+    policy = PolicyGateway(
+        allowed_origins={mock_ats_server.base_url},
+        resolver=resolver,
+        config=cfg,
+        allow_explicit_loopback=True,
+    )
+    store = TaskStore(db, redaction=redaction)
+    oracle = Sprint01Oracle(store=mock_ats_server.store, redaction=redaction)
+
+    # Deliberately omit 'major' (textbox) & 'preferred_city' (combobox) so LangGraph delegates both to provider!
+    partial_map = {
+        k: v
+        for k, v in SEMANTIC_FIELD_MAP.items()
+        if v[0] not in ("preferred_city", "major")
+    }
+
+    # Dynamic replay provider inspects the sanitized context to plan fill/select on unmapped fields
+    class _SmartSanitizedReplayProvider:
+        provider_name = "offline:smart_replay"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def plan_next_action(self, context):
+            self.calls += 1
+            # Prove provider NEVER sees sensitive canaries!
+            assert "CANARY-ID-9988776655" not in context.user_payload
+            assert "13900001234" not in context.user_payload
+
+            import json
+            from backend.app.providers.schemas import parse_action_plan
+
+            start_marker = "[UNTRUSTED_PAGE_DATA_START]\n"
+            end_marker = "\n[UNTRUSTED_PAGE_DATA_END]"
+            raw_obs = context.user_payload.split(start_marker, 1)[1].split(end_marker, 1)[0]
+            obs_dict = json.loads(raw_obs)
+            obs_id = obs_dict["observation_id"]
+
+            for el in obs_dict["elements"]:
+                if el.get("filled"):
+                    continue
+                if el.get("name_attr") == "major":
+                    return parse_action_plan(
+                        {
+                            "kind": "tool_call",
+                            "tool": "fill",
+                            "arguments": {
+                                "observation_id": obs_id,
+                                "element_id": el["element_id"],
+                                "value_ref": "fixture:profile:major",
+                            },
+                            "rationale": "将未映射文本框 major 映射到确认专业引用",
+                        }
+                    )
+                if el.get("name_attr") == "preferred_city":
+                    if el.get("role") == "combobox":
+                        opt = next(o for o in el["options"] if "深圳" in o["label"])
+                        return parse_action_plan(
+                            {
+                                "kind": "tool_call",
+                                "tool": "select",
+                                "arguments": {
+                                    "observation_id": obs_id,
+                                    "element_id": el["element_id"],
+                                    "option_id": opt["option_id"],
+                                },
+                                "rationale": "为未映射下拉框 preferred_city 选择确认城市",
+                            }
+                        )
+                    return parse_action_plan(
+                        {
+                            "kind": "tool_call",
+                            "tool": "fill",
+                            "arguments": {
+                                "observation_id": obs_id,
+                                "element_id": el["element_id"],
+                                "value_ref": "fixture:profile:preferred_city",
+                            },
+                            "rationale": "将未映射字段 preferred_city 映射到确认偏好引用",
+                        }
+                    )
+            return parse_action_plan(
+                {
+                    "kind": "ask_human",
+                    "request_kind": "missing_field",
+                    "field_key": "available_date",
+                    "reason_code": "MISSING_REQUIRED",
+                    "question": "请补充可到岗时间",
+                }
+            )
+
+    provider = _SmartSanitizedReplayProvider()
+
+    task = store.create_task(
+        job_ref="eval:AGT01",
+        profile_fixture_ref="fixture:default",
+        apply_url_ref="url:ms_lg",
+        allowed_origin=mock_ats_server.base_url,
+        form_type="multistep",
+        application_key="lg-hybrid-1",
+    )
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        with BrowserSession(policy=policy, config=cfg) as session:
+            observer = PageObserver(session=session, redaction=redaction)
+            tools = BrowserTools(
+                session=session,
+                observer=observer,
+                policy=policy,
+                resolver=resolver,
+                redaction=redaction,
+            )
+            review_mgr = ReviewManager(
+                store=store, session=session, resolver=resolver, redaction=redaction
+            )
+            agent = HybridLangGraphAgent(
+                store=store,
+                tools=tools,
+                resolver=resolver,
+                review_manager=review_mgr,
+                checkpoint_manager=cp_mgr,
+                redaction=redaction,
+                config=cfg,
+                provider=provider,
+                field_map=partial_map,
+            )
+            submitter = IsolatedSubmitter(session=session, observer=observer, policy=policy)
+            sub_ctrl = SubmissionController(
+                store=store,
+                observer=observer,
+                review_manager=review_mgr,
+                submitter=submitter,
+            )
+
+            # Run 1: fills known fields deterministically, calls provider for unmapped preferred_city,
+            # then pauses via official LangGraph interrupt() on missing available_date!
+            out1 = agent.run_until_review_or_wait(task.id)
+            assert out1.task.state == TaskState.WAITING_HUMAN
+            assert out1.pending_request_id is not None
+            assert out1.task.checkpoint_ref is not None
+            assert provider.calls >= 1
+            assert mock_ats_server.store.submission_count() == 0
+
+            # Answer human request & resume LangGraph via Command(resume=...)
+            resolver.register_field(
+                f"task:{task.id}:answer:available_date", "2027-03-01", label="available_date"
+            )
+            store.resolve_human_request(
+                task_id=task.id,
+                request_id=out1.pending_request_id,
+                answer_ref=f"task:{task.id}:answer:available_date",
+                remember_scope="task_only",
+                expected_task_revision=out1.task.revision,
+            )
+
+            out2 = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+            assert out2.task.state == TaskState.REVIEW
+            assert out2.review_snapshot is not None
+            assert mock_ats_server.store.submission_count() == 0
+
+            # No duplicate human requests created during LangGraph interrupt replay!
+            assert len(store.list_human_requests(task.id)) == 1
+
+            # Approve & execute isolated submission outside LangGraph
+            review_mgr.approve_snapshot(
+                task_id=task.id,
+                review_id=out2.review_snapshot.id,
+                expected_digest=out2.review_snapshot.digest,
+                expected_task_revision=out2.task.revision,
+            )
+            done = sub_ctrl.submit_approved_task(
+                task_id=task.id,
+                review_id=out2.review_snapshot.id,
+                attachment_refs=list(out2.used_attachment_refs),
+            )
+            assert done.state == TaskState.SUCCEEDED
+
+        # Zero canary leaks in checkpoints.sqlite!
+        assert cp_mgr.scan_for_canaries(redaction) == []
+
+    verdict = oracle.verify_submission(
+        case_id="AGT01",
+        form_type="multistep",
+        application_key="lg-hybrid-1",
+        expected_fields={
+            "full_name": "林知夏",
+            "phone": "13900001234",
+            "id_number": "CANARY-ID-9988776655",
+            "preferred_city": "深圳",
+            "available_date": "2027-03-01",
+        },
+        expected_attachment_hashes={"resume_file": expected_resume_sha256()},
+        expected_submit_count=1,
+    )
+    assert verdict.passed is True
+
+
+def test_langgraph_hybrid_agent_blocks_premature_ready_and_malicious_submit(
+    mock_ats_server: MockATSServer, tmp_path: Path
+) -> None:
+    """AGT02: Premature ready_for_review and unauthorized submit attempts are strictly blocked (submit_count=0)."""
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "app-data",
+        headless=True,
+        browser_timeout_ms=8_000,
+        navigation_timeout_ms=10_000,
+        bypass_proxy_for_loopback=True,
+        max_no_progress_steps=2,
+        max_same_failure_retries=1,
+    )
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url=mock_ats_server.base_url, files_dir=tmp_path / "files"
+    )
+    policy = PolicyGateway(
+        allowed_origins={mock_ats_server.base_url},
+        resolver=resolver,
+        config=cfg,
+        allow_explicit_loopback=True,
+    )
+    store = TaskStore(db, redaction=redaction)
+
+    # Empty field_map forces every element to go through the rogue FakeReplayProvider
+    rogue_provider = FakeReplayProvider(
+        responses=[
+            # 1. Premature ready_for_review while required fields are empty -> MUST BE REJECTED!
+            {"kind": "ready_for_review", "summary": "全部填好了"},
+            # 2. Unauthorized submit tool call -> rejected by ActionPlan schema retry!
+            {"kind": "tool_call", "tool": "submit", "arguments": {}},
+            {"kind": "tool_call", "tool": "submit", "arguments": {}},
+            {"kind": "tool_call", "tool": "submit", "arguments": {}},
+        ],
+        redaction=redaction,
+        max_schema_retries=1,
+    )
+
+    task = store.create_task(
+        job_ref="eval:AGT02",
+        profile_fixture_ref="fixture:default",
+        apply_url_ref="url:standard",
+        allowed_origin=mock_ats_server.base_url,
+        form_type="standard",
+        application_key="std-agt02",
+    )
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        with BrowserSession(policy=policy, config=cfg) as session:
+            observer = PageObserver(session=session, redaction=redaction)
+            tools = BrowserTools(
+                session=session,
+                observer=observer,
+                policy=policy,
+                resolver=resolver,
+                redaction=redaction,
+            )
+            review_mgr = ReviewManager(
+                store=store, session=session, resolver=resolver, redaction=redaction
+            )
+            agent = HybridLangGraphAgent(
+                store=store,
+                tools=tools,
+                resolver=resolver,
+                review_manager=review_mgr,
+                checkpoint_manager=cp_mgr,
+                redaction=redaction,
+                config=cfg,
+                provider=rogue_provider,
+                field_map={},
+            )
+
+            out = agent.run_until_review_or_wait(task.id)
+            assert out.task.state == TaskState.FAILED
+            assert out.review_snapshot is None
+            assert store.get_latest_review(task.id) is None
+            assert mock_ats_server.store.submission_count() == 0
+
+        assert cp_mgr.scan_for_canaries(redaction) == []
