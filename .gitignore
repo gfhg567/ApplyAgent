@@ -28,6 +28,7 @@ app-data/
 *.sqlite-shm
 *.db
 browser-profile/
+browser-profiles/
 raw_screenshots/
 screenshots/
 *.png

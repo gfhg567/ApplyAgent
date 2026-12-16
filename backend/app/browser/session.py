@@ -16,6 +16,7 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
+from backend.app.browser.profiles import ensure_profile_dir
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import BrowserSessionError, PolicyDeniedError
 from backend.app.policy.gateway import PolicyGateway
@@ -25,11 +26,15 @@ from backend.app.policy.gateway import PolicyGateway
 _SUBMIT_GUARD_INIT_SCRIPT = r"""
 (() => {
   window.__applyAgentSubmitArmed = false;
+  window.__applyAgentHumanInput = false;
   window.__applyAgentBlockedSubmitCount = 0;
+
+  const submissionAllowed = () =>
+    window.__applyAgentSubmitArmed === true || window.__applyAgentHumanInput === true;
 
   const origSubmit = HTMLFormElement.prototype.submit;
   HTMLFormElement.prototype.submit = function () {
-    if (window.__applyAgentSubmitArmed === true) {
+    if (submissionAllowed()) {
       return origSubmit.apply(this, arguments);
     }
     window.__applyAgentBlockedSubmitCount += 1;
@@ -39,7 +44,7 @@ _SUBMIT_GUARD_INIT_SCRIPT = r"""
   if (typeof HTMLFormElement.prototype.requestSubmit === 'function') {
     const origRequestSubmit = HTMLFormElement.prototype.requestSubmit;
     HTMLFormElement.prototype.requestSubmit = function () {
-      if (window.__applyAgentSubmitArmed === true) {
+      if (submissionAllowed()) {
         return origRequestSubmit.apply(this, arguments);
       }
       window.__applyAgentBlockedSubmitCount += 1;
@@ -48,7 +53,7 @@ _SUBMIT_GUARD_INIT_SCRIPT = r"""
   }
 
   document.addEventListener('submit', function (event) {
-    if (window.__applyAgentSubmitArmed !== true) {
+    if (!submissionAllowed()) {
       event.preventDefault();
       event.stopImmediatePropagation();
       window.__applyAgentBlockedSubmitCount += 1;
@@ -87,6 +92,11 @@ class BrowserSession:
     @property
     def is_open(self) -> bool:
         return self._page is not None and not self._page.is_closed()
+
+    @property
+    def profile_name(self) -> str | None:
+        """Configured isolated profile name, or None for an ephemeral context."""
+        return self._config.persistent_browser_profile
 
     @property
     def blocked_urls(self) -> list[str]:
@@ -201,6 +211,43 @@ class BrowserSession:
 
         route.continue_()
 
+    def set_human_input_armed(self, armed: bool) -> None:
+        """Allow/disallow native page submission while a human completes login/captcha takeover.
+
+        Only armed while the task is parked in waiting_human(login/captcha); automation never
+        runs in that state and disarms before resuming.
+        """
+        if self._page is None or self._page.is_closed():
+            return
+        try:
+            self._page.evaluate(
+                "(armed) => { window.__applyAgentHumanInput = Boolean(armed); }", armed
+            )
+        except PlaywrightError:
+            pass
+
+    def bring_to_front(self) -> None:
+        """Ask the OS window to focus the visible browser page (headless is a no-op)."""
+        if self._page is None or self._page.is_closed():
+            return
+        try:
+            self._page.bring_to_front()
+        except PlaywrightError:
+            pass
+
+    def pump_events(self, timeout_ms: int = 1) -> None:
+        """Pump Playwright sync events so pending route-guard callbacks run while the user interacts.
+
+        Playwright's sync API only dispatches network/route events during API calls; without this
+        idle pump a human takeover page would stall on fetch/navigation while the worker waits.
+        """
+        if self._page is None or self._page.is_closed():
+            return
+        try:
+            self._page.wait_for_timeout(max(1, timeout_ms))
+        except PlaywrightError:
+            pass
+
     @contextmanager
     def arm_submission(self) -> Iterator[None]:
         """Explicitly arm browser-level form submission; ONLY used by SubmitController."""
@@ -226,18 +273,35 @@ class BrowserSession:
 
         try:
             self._pw = sync_playwright().start()
-            self._browser = self._pw.chromium.launch(
-                headless=self._config.headless,
-                slow_mo=self._config.slow_mo_ms,
-                args=launch_args,
-            )
-            self._context = self._browser.new_context(
-                accept_downloads=False,
-                ignore_https_errors=False,
-            )
+            profile_name = self._config.persistent_browser_profile
+            if profile_name is not None:
+                profile_dir = ensure_profile_dir(self._config, profile_name)
+                self._context = self._pw.chromium.launch_persistent_context(
+                    user_data_dir=str(profile_dir),
+                    headless=self._config.headless,
+                    slow_mo=self._config.slow_mo_ms,
+                    args=launch_args,
+                    accept_downloads=False,
+                    ignore_https_errors=False,
+                )
+                self._browser = None
+            else:
+                self._browser = self._pw.chromium.launch(
+                    headless=self._config.headless,
+                    slow_mo=self._config.slow_mo_ms,
+                    args=launch_args,
+                )
+                self._context = self._browser.new_context(
+                    accept_downloads=False,
+                    ignore_https_errors=False,
+                )
             self._context.add_init_script(_SUBMIT_GUARD_INIT_SCRIPT)
             self._context.route("**/*", self._route_guard)
-            self._page = self._context.new_page()
+            self._page = (
+                self._context.pages[0]
+                if profile_name is not None and self._context.pages
+                else self._context.new_page()
+            )
             self._page.on("response", self._on_response_guard)
             self._page.set_default_timeout(self._config.browser_timeout_ms)
             self._page.set_default_navigation_timeout(self._config.navigation_timeout_ms)

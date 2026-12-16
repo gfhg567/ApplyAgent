@@ -233,6 +233,10 @@ export class LocalRuntimeManager {
     ];
     if (localMock) args.push('--allow-loopback-jobs');
     if (process.env.APPLYAGENT_HEADED === '1') args.push('--headed');
+    const browserProfile = process.env.APPLYAGENT_BROWSER_PROFILE;
+    if (browserProfile && /^[a-z0-9][a-z0-9-]{0,31}$/.test(browserProfile)) {
+      args.push('--browser-profile', browserProfile);
+    }
 
     this.token = '';
     const child = spawn(this.python, args, {

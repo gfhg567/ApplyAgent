@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+PROFILE_NAME_PATTERN = r"^[a-z0-9][a-z0-9-]{0,31}$"
+_PROFILE_NAME_RE = re.compile(PROFILE_NAME_PATTERN)
 
 
 class AppConfig(BaseModel):
@@ -29,6 +33,23 @@ class AppConfig(BaseModel):
     navigation_timeout_ms: int = Field(default=15_000, ge=500, le=120_000)
     bypass_proxy_for_loopback: bool = Field(default=True)
 
+    # Sprint 05: optional isolated persistent Chromium profile under
+    # `app-data/browser-profiles/<name>` (never inside git/eval/logs).
+    # None keeps the default ephemeral context used by Mock ATS and tests.
+    persistent_browser_profile: str | None = Field(default=None)
+    browser_profiles_dirname: str = Field(default="browser-profiles", min_length=1, max_length=64)
+
+    @field_validator("persistent_browser_profile")
+    @classmethod
+    def _validate_profile_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not _PROFILE_NAME_RE.fullmatch(value):
+            raise ValueError(
+                f"Invalid browser profile name '{value}': use lowercase letters, digits or '-' (max 32 chars)"
+            )
+        return value
+
     # Action budgets (06_TDD §4 / 08_Agent §10)
     max_actions_per_page: int = Field(default=30, ge=1, le=200)
     max_same_failure_retries: int = Field(default=2, ge=0, le=10)
@@ -52,3 +73,7 @@ class AppConfig(BaseModel):
     @property
     def checkpoints_db_path(self) -> Path:
         return self.app_data_dir / self.checkpoints_db_filename
+
+    @property
+    def browser_profiles_dir(self) -> Path:
+        return self.app_data_dir / self.browser_profiles_dirname
