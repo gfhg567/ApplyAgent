@@ -305,6 +305,9 @@ class PageObserver:
             else f"{parsed.scheme}://"
         )
         fingerprint = _compute_structural_fingerprint(raw)
+        # Login/captcha takeover pages may contain user-typed passwords/verification codes:
+        # never capture raw value previews or hashes from them (S05-02 / BOSS-L02).
+        takeover_page = raw["page_kind_attr"] in ("login", "captcha")
 
         elements: list[ObservedElement] = []
         option_raw_values: dict[tuple[str, str], str] = {}
@@ -318,14 +321,18 @@ class PageObserver:
             element_sensitivity[el_id] = sensitivity
 
             raw_val: str = item["raw_value"]
-            val_hash = sha256_text(raw_val) if raw_val else None
-            preview = (
-                self._redaction.sanitize_text(
-                    self._redaction.mask_value(raw_val, sensitivity)
+            if takeover_page:
+                val_hash = None
+                preview = None
+            else:
+                val_hash = sha256_text(raw_val) if raw_val else None
+                preview = (
+                    self._redaction.sanitize_text(
+                        self._redaction.mask_value(raw_val, sensitivity)
+                    )
+                    if raw_val
+                    else None
                 )
-                if raw_val
-                else None
-            )
 
             opt_descs: list[OptionDescriptor] = []
             for o_idx, opt in enumerate(item["options"], start=1):

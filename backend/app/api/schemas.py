@@ -100,3 +100,9 @@ class ReviewApproveRequest(StrictModel):
     review_id: str = Field(min_length=1, max_length=120)
     digest: str = Field(min_length=8, max_length=128)
     expected_revision: int = Field(ge=0)
+
+
+class BrowserProfileClearRequest(StrictModel):
+    profile: str | None = Field(
+        default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,31}$", max_length=32
+    )

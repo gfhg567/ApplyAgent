@@ -50,12 +50,26 @@ class MockATSStore:
         self._submissions: list[StoredSubmission] = []
         self._drafts: dict[str, dict[str, Any]] = {}
         self.faults = FaultConfig()
+        # Sprint 05 login/captcha takeover simulation (test/eval harness only).
+        # Represents a human completing login/captcha in the visible browser window.
+        self.login_granted = False
+        self.captcha_granted = False
 
     def reset(self) -> None:
         with self._lock:
             self._submissions.clear()
             self._drafts.clear()
             self.faults = FaultConfig()
+            self.login_granted = False
+            self.captcha_granted = False
+
+    def grant_login(self, granted: bool = True) -> None:
+        with self._lock:
+            self.login_granted = granted
+
+    def grant_captcha(self, granted: bool = True) -> None:
+        with self._lock:
+            self.captcha_granted = granted
 
     def save_draft(
         self,

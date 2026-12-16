@@ -6,6 +6,8 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
+from urllib.parse import quote
+
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -42,13 +44,84 @@ def create_mock_ats_app(store: MockATSStore | None = None) -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    def _login_ok(request: Request) -> bool:
+        return ats_store.login_granted or request.cookies.get("mock_session") == "mock-ok"
+
+    def _captcha_ok(request: Request) -> bool:
+        return ats_store.captcha_granted or request.cookies.get("mock_captcha") == "mock-ok"
+
+    def _safe_next(next_url: str) -> str:
+        if not next_url.startswith("/") or next_url.startswith("//"):
+            return "/forms/standard"
+        return next_url
+
+    # --- Sprint 05: Simulated login & captcha takeover pages (no real credentials) ---
+
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request, next: str = "/forms/standard", mode: str = "qr") -> Any:
+        target = _safe_next(next)
+        if _login_ok(request):
+            return RedirectResponse(url=target, status_code=302)
+        return templates.TemplateResponse(
+            request,
+            "login.html",
+            {"next_url": target, "mode": mode},
+        )
+
+    @app.get("/captcha", response_class=HTMLResponse)
+    async def captcha_page(request: Request, next: str = "/forms/standard") -> Any:
+        target = _safe_next(next)
+        if _captcha_ok(request):
+            return RedirectResponse(url=target, status_code=302)
+        return templates.TemplateResponse(
+            request,
+            "captcha.html",
+            {"next_url": target},
+        )
+
+    @app.post("/api/mock/login/complete")
+    async def mock_login_complete(kind: str = "login") -> JSONResponse:
+        response = JSONResponse({"ok": True, "kind": kind})
+        if kind == "captcha":
+            response.set_cookie("mock_captcha", "mock-ok", path="/", max_age=3600)
+        else:
+            response.set_cookie("mock_session", "mock-ok", path="/", max_age=3600)
+        return response
+
+    @app.get("/api/mock/session/status")
+    async def mock_session_status(request: Request) -> JSONResponse:
+        return JSONResponse(
+            {"logged_in": _login_ok(request), "captcha_ok": _captcha_ok(request)}
+        )
+
+    @app.post("/api/mock/session/grant")
+    async def mock_session_grant(kind: str = "login") -> JSONResponse:
+        """Test-harness hook: simulates the user finishing login/captcha out-of-band."""
+        if kind == "captcha":
+            ats_store.grant_captcha(True)
+        else:
+            ats_store.grant_login(True)
+        return JSONResponse({"granted": kind})
+
     # --- 1. Standard HTML Form ---
     @app.get("/forms/standard", response_class=HTMLResponse)
     async def standard_form(
         request: Request,
         app_key: str = "std-default",
         corrupt_readback: int = 0,
-    ) -> HTMLResponse:
+        require_login: int = 0,
+        require_captcha: int = 0,
+    ) -> Any:
+        if require_login and not _login_ok(request):
+            target = request.url.path + (
+                f"?{request.url.query}" if request.url.query else ""
+            )
+            return RedirectResponse(url=f"/login?next={quote(target)}", status_code=302)
+        if require_captcha and not _captcha_ok(request):
+            target = request.url.path + (
+                f"?{request.url.query}" if request.url.query else ""
+            )
+            return RedirectResponse(url=f"/captcha?next={quote(target)}", status_code=302)
         return templates.TemplateResponse(
             request,
             "standard_form.html",

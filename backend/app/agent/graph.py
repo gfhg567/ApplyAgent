@@ -731,9 +731,16 @@ class HybridLangGraphAgent:
         field_label = state["pending_field_label"] or field_key
 
         # Stable business key prevents duplicate human_requests when LangGraph replays this node! (08_Agent §4)
+        # Login/captcha takeover pages are scoped to the observation: after a "我已完成" check the
+        # page is re-observed, and if it is still a login/captcha page a fresh pending request must
+        # be opened (S05-02). Ordinary missing-field requests stay stable per task/field.
+        if req_kind in ("login", "captcha") and state["observation_id"]:
+            request_key = f"{req_kind}:{field_key}:{state['observation_id']}"
+        else:
+            request_key = f"{req_kind}:{field_key}"
         req = self._store.create_or_get_human_request(
             task_id=task.id,
-            request_key=f"{req_kind}:{field_key}",
+            request_key=request_key,
             kind=req_kind,
             field_key=field_key,
             field_label=field_label,

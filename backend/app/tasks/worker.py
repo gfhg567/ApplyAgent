@@ -16,10 +16,12 @@ from dataclasses import dataclass
 from typing import Callable
 
 from backend.app.browser.observer import PageObserver
+from backend.app.browser.profiles import clear_browser_profile, validate_profile_name
 from backend.app.browser.session import BrowserSession
 from backend.app.browser.submitter import IsolatedSubmitter
 from backend.app.browser.tools import BrowserTools
 from backend.app.config import AppConfig
+from backend.app.domain.models import NavigateArgs
 from backend.app.domain.exceptions import (
     ApplyAgentError,
     InvalidStateTransitionError,
@@ -61,6 +63,16 @@ class _CloseSessionCmd:
 
 
 @dataclass(frozen=True)
+class _OpenTakeoverCmd:
+    task_id: str
+
+
+@dataclass(frozen=True)
+class _ClearProfileCmd:
+    profile: str
+
+
+@dataclass(frozen=True)
 class _StopWorkerCmd:
     pass
 
@@ -70,6 +82,8 @@ _WorkerCmd = (
     | _SubmitApprovedCmd
     | _VerifyOnlyCmd
     | _CloseSessionCmd
+    | _OpenTakeoverCmd
+    | _ClearProfileCmd
     | _StopWorkerCmd
 )
 
@@ -86,6 +100,7 @@ class _LiveBrowserContext:
     submission_controller: SubmissionController
     used_attachment_refs: list[str]
     navigated: bool = False
+    takeover_active: bool = False
 
 
 RunnerFn = Callable[
@@ -139,6 +154,8 @@ class SingleTaskWorker:
         self._worker_thread_id: int | None = None
         self.last_startup_reports: list[RecoveryReport] = []
         self.last_worker_error: str | None = None
+        self.last_clear_result: dict[str, object] | None = None
+        self.last_open_result: dict[str, object] | None = None
 
     @property
     def worker_id(self) -> str:
@@ -337,13 +354,65 @@ class SingleTaskWorker:
         self._enqueue(_VerifyOnlyCmd(task_id=task_id))
         return task
 
+    def request_open_takeover(self, task_id: str) -> TaskRecord:
+        """Bring the visible takeover browser window to front (or reopen it) for a waiting task."""
+        if not self.is_running:
+            raise ApplyAgentError(
+                code="WORKER_UNAVAILABLE",
+                safe_message="Task worker thread is not running",
+                retryable=True,
+            )
+        task = self._store.get_task(task_id)
+        if task.state != TaskState.WAITING_HUMAN:
+            raise InvalidStateTransitionError(
+                f"Only 'waiting_human' tasks have a takeover window (actual={task.state.value})"
+            )
+        self._enqueue(_OpenTakeoverCmd(task_id=task_id))
+        return task
+
+    def request_clear_browser_profile(self, profile: str) -> dict[str, object]:
+        """Request deletion of an isolated browser profile after closing matching sessions."""
+        if not self.is_running:
+            raise ApplyAgentError(
+                code="WORKER_UNAVAILABLE",
+                safe_message="Task worker thread is not running",
+                retryable=True,
+            )
+        try:
+            safe_profile = validate_profile_name(profile)
+        except ValueError as exc:
+            raise ApplyAgentError(
+                code="INVALID_INPUT", safe_message=str(exc), retryable=False
+            ) from exc
+        self._enqueue(_ClearProfileCmd(profile=safe_profile))
+        return {"profile": safe_profile, "clear_queued": True}
+
     # --- Worker Thread Implementation (ALL Playwright Sync calls happen strictly here) ---
+
+    def _has_active_takeover(self) -> bool:
+        return any(ctx.takeover_active for ctx in self._sessions.values())
+
+    def _pump_takeover_sessions(self) -> None:
+        for ctx in list(self._sessions.values()):
+            if not ctx.takeover_active:
+                continue
+            try:
+                ctx.session.pump_events()
+            except Exception:
+                pass
 
     def _run_loop(self) -> None:
         self._worker_thread_id = threading.get_ident()
         try:
             while True:
-                cmd = self._cmd_queue.get()
+                try:
+                    cmd = self._cmd_queue.get(
+                        timeout=0.08 if self._has_active_takeover() else None
+                    )
+                except queue.Empty:
+                    # Keep manual login/captcha pages responsive while waiting for the human.
+                    self._pump_takeover_sessions()
+                    continue
                 if isinstance(cmd, _StopWorkerCmd):
                     self._close_all_sessions()
                     return
@@ -425,6 +494,14 @@ class SingleTaskWorker:
             self._close_session(cmd.task_id)
             return
 
+        if isinstance(cmd, _OpenTakeoverCmd):
+            self._handle_open_takeover(cmd.task_id)
+            return
+
+        if isinstance(cmd, _ClearProfileCmd):
+            self._handle_clear_profile(cmd.profile)
+            return
+
         if isinstance(cmd, _StartTaskCmd):
             self._handle_start_task(cmd.task_id)
             return
@@ -442,6 +519,9 @@ class SingleTaskWorker:
             return
         try:
             ctx = self._get_or_create_browser_ctx(task)
+            # Automation must always run with the browser-side submit guard armed.
+            ctx.takeover_active = False
+            ctx.session.set_human_input_armed(False)
             navigate_on_start = not ctx.navigated
             self._store.renew_lease(task.id, lease_owner=self._worker_id)
             if self._custom_runner is not None:
@@ -471,6 +551,15 @@ class SingleTaskWorker:
             for ref in outcome.used_attachment_refs:
                 if ref not in ctx.used_attachment_refs:
                     ctx.used_attachment_refs.append(ref)
+
+            if outcome.task.state == TaskState.WAITING_HUMAN:
+                pending = self._store.list_human_requests(task.id, status="pending")
+                if any(req.kind in ("login", "captcha") for req in pending):
+                    # Parked on human login/captcha: let the user interact with the visible page
+                    # (native submit allowed only in this state) and focus the window (S05-02).
+                    ctx.takeover_active = True
+                    ctx.session.set_human_input_armed(True)
+                    ctx.session.bring_to_front()
 
             if outcome.task.state in (TaskState.FAILED, TaskState.CANCELLED, TaskState.SUCCEEDED):
                 self._close_session(task.id)
@@ -522,6 +611,43 @@ class SingleTaskWorker:
                     expected_task_revision=fresh.revision,
                 )
         except Exception as exc:
+            self.last_worker_error = self._redaction.sanitize_text(
+                f"{type(exc).__name__}: {exc}"
+            )
+
+    def _handle_open_takeover(self, task_id: str) -> None:
+        task = self._store.get_task(task_id)
+        if task.state != TaskState.WAITING_HUMAN:
+            return
+        try:
+            ctx = self._sessions.get(task_id)
+            if ctx is not None and not ctx.session.is_open:
+                self._close_session(task_id)
+                ctx = None
+            if ctx is None:
+                ctx = self._get_or_create_browser_ctx(task)
+                nav = ctx.tools.navigate(NavigateArgs(approved_url_ref=task.apply_url_ref))
+                if nav.status == "ok":
+                    ctx.navigated = True
+                ctx.session.set_human_input_armed(True)
+            ctx.takeover_active = True
+            ctx.session.bring_to_front()
+            self.last_open_result = {"task_id": task_id, "opened": True}
+        except Exception as exc:
+            self.last_open_result = {"task_id": task_id, "opened": False}
+            self.last_worker_error = self._redaction.sanitize_text(
+                f"{type(exc).__name__}: {exc}"
+            )
+
+    def _handle_clear_profile(self, profile: str) -> None:
+        for tid, ctx in list(self._sessions.items()):
+            if ctx.session.profile_name == profile:
+                self._close_session(tid)
+        try:
+            cleared = clear_browser_profile(self._config, profile)
+            self.last_clear_result = {"profile": profile, "cleared": cleared}
+        except Exception as exc:
+            self.last_clear_result = {"profile": profile, "cleared": False}
             self.last_worker_error = self._redaction.sanitize_text(
                 f"{type(exc).__name__}: {exc}"
             )

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>模拟安全验证 — 本地 Mock 站点</title>
+</head>
+<body data-page-kind="captcha">
+  <main>
+    <h1>请完成安全验证（本地模拟站点）</h1>
+    <p>此页面仅用于本地测试验证码人工接管，不包含真实风控服务。</p>
+    <form id="mock-captcha-form" onsubmit="return false;">
+      <div>
+        <label for="captcha_code">验证码</label>
+        <input id="captcha_code" name="captcha_code" type="text" autocomplete="off" placeholder="请输入验证码（仅输入到本页面）" />
+      </div>
+      <button id="mock-captcha-complete" type="button">模拟完成验证（测试用）</button>
+    </form>
+    <p id="mock-captcha-hint">等待用户完成安全验证…</p>
+  </main>
+  <script>
+    (function () {
+      var target = {{ next_url | tojson }};
+      var completeBtn = document.getElementById('mock-captcha-complete');
+      completeBtn.addEventListener('click', function () {
+        fetch('/api/mock/login/complete?kind=captcha', { method: 'POST' })
+          .then(function () { window.location.href = target; })
+          .catch(function () {});
+      });
+      setInterval(function () {
+        fetch('/api/mock/session/status')
+          .then(function (r) { return r.json(); })
+          .then(function (j) { if (j.captcha_ok) window.location.href = target; })
+          .catch(function () {});
+      }, 250);
+    })();
+  </script>
+</body>
+</html>

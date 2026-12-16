@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.app.api.runtime import AppRuntime
 from backend.app.api.schemas import (
+    BrowserProfileClearRequest,
     CompanyCreateRequest,
     ExpectedRevisionRequest,
     HumanAnswerRequest,
@@ -799,6 +800,12 @@ def create_app(
                         code="RESOURCE_NOT_FOUND",
                         safe_message=f"Human request '{req.request_id}' not found",
                     )
+                if target_req.kind in ("login", "captcha"):
+                    # Never store passwords/verification codes as answers/memories: takeover
+                    # requests may only be confirmed after the user logs in in the browser.
+                    raise InvalidStateTransitionError(
+                        "Login/captcha takeover requests must be confirmed in the visible browser via takeover/continue; answers are never stored"
+                    )
 
                 answer_ref = f"live:{target_req.field_key}"
 
@@ -868,6 +875,72 @@ def create_app(
                     response_body=body,
                 )
             return JSONResponse(status_code=202, content=body)
+
+    # --- Login / Captcha Human Takeover (S05-02 / BOSS-L01 / BOSS-L02) ---
+
+    @app.post("/api/v1/tasks/{task_id}/takeover/continue", status_code=202)
+    def continue_takeover(task_id: str, req: ExpectedRevisionRequest):
+        task = runtime.store.get_task(task_id)
+        if task.state != TaskState.WAITING_HUMAN:
+            raise InvalidStateTransitionError(
+                f"Only 'waiting_human' tasks can continue takeover (actual={task.state.value})"
+            )
+        if task.revision != req.expected_revision:
+            raise RevisionConflictError(
+                f"Expected revision {req.expected_revision}, got {task.revision}"
+            )
+        pending = runtime.store.list_human_requests(task_id, status="pending")
+        takeover_req = next(
+            (r for r in pending if r.kind in ("login", "captcha")), None
+        )
+        if takeover_req is None:
+            raise InvalidStateTransitionError(
+                "No pending login/captcha takeover request for this task"
+            )
+        if not runtime.worker.is_running:
+            raise ApplyAgentError(
+                code="WORKER_UNAVAILABLE",
+                safe_message="Task worker thread is not running",
+                retryable=True,
+            )
+        # Resolve the takeover request WITHOUT writing any answer/memory value, then let the
+        # graph re-observe the live page: still login/captcha -> a fresh pending request is opened;
+        # otherwise execution continues automatically.
+        resolved_req, queued = runtime.store.resolve_human_request(
+            task_id=task_id,
+            request_id=takeover_req.id,
+            answer_ref=f"takeover:{takeover_req.field_key}",
+            remember_scope="task_only",
+            expected_task_revision=req.expected_revision,
+        )
+        claimed = runtime.worker.request_start(task_id, expected_revision=queued.revision)
+        return {
+            "task_id": claimed.id,
+            "state": claimed.state.value,
+            "revision": claimed.revision,
+            "request_id": resolved_req.id,
+            "request_status": resolved_req.status,
+            "note": "已请求重新观察页面以确认登录/验证码状态",
+        }
+
+    @app.post("/api/v1/tasks/{task_id}/takeover/open", status_code=202)
+    def open_takeover_window(task_id: str):
+        task = runtime.worker.request_open_takeover(task_id)
+        return {
+            "task_id": task.id,
+            "state": task.state.value,
+            "open_requested": True,
+        }
+
+    @app.post("/api/v1/browser-profiles/clear", status_code=202)
+    def clear_browser_profile_endpoint(req: BrowserProfileClearRequest | None = None):
+        profile = (
+            (req.profile if req is not None else None)
+            or runtime.config.persistent_browser_profile
+            or "boss"
+        )
+        result = runtime.worker.request_clear_browser_profile(profile)
+        return result
 
     @app.get("/api/v1/tasks/{task_id}/review")
     def get_task_review(task_id: str):
@@ -1065,6 +1138,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=18787)
     parser.add_argument("--app-data-dir", default="app-data")
     parser.add_argument("--headed", action="store_true")
+    parser.add_argument("--browser-profile", default=None)
     parser.add_argument("--allow-loopback-jobs", action="store_true")
     args = parser.parse_args()
 
@@ -1076,6 +1150,7 @@ def main() -> None:
         api_host=args.host,
         api_port=args.port,
         headless=not args.headed,
+        persistent_browser_profile=args.browser_profile,
     )
     runtime = AppRuntime(
         config=cfg,
