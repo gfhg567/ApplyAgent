@@ -2,7 +2,7 @@
 状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；进入 Sprint 03 Kickoff & Planning（Gate A）。
 
 ## 当前迭代
-Sprint 03 / Kickoff Planning（Gate A 待批准）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
+Sprint 03 / In Progress（`feat/s03-gate-b`，Gate A 已批准，实施 Gate B）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -13,6 +13,9 @@ Sprint 03 / Kickoff Planning（Gate A 待批准）；Sprint 01（`v0.1.0-sprint0
 | ADR-003 | CLI 优先，完整业务 API 后续 | 最小纵切，避免提前开发 UI | 已批准（Gate A） |
 | ADR-004 | Sprint 01 采用 Playwright Sync API + 导航/XHR `max_redirects=0` 重定向拦截（multipart 放行原体 + `on("response")` 监测 3xx） | 避免 Windows 事件循环冲突；防止 Chromium 静默跟随服务端 3xx 跨域重定向；规避 CDP `route.fetch()` 丢失 multipart 文件体。**后续风险记录**：接入异步 FastAPI、LangGraph 或 P1 多任务并发时，Playwright Sync API 绑定创建线程且阻塞事件循环，不得在异步协程中直接调用，届时须通过独立专用工作线程/进程隔离或迁移至 Playwright Async API（需在 Windows `ProactorEventLoop` 下重验） | 已阶段性批准（Sprint 01） |
 | ADR-005 | 持续记忆采用精确结构化键优先 + SQLite FTS5 `trigram` 非私密语义检索 | 实测本机 SQLite 3.51.1 `unicode61` 中文子串不可用，内置 `trigram` 支持中文子串且零额外分词依赖 | 已批准（Sprint 02 Gate A） |
+| ADR-006 | 本地 FastAPI 服务强制 `127.0.0.1` + 随机会话令牌（401）+ Host/Origin 校验（403）+ 原生 Starlette `StreamingResponse` SSE | 防止恶意网页跨站访问或 DNS rebinding 劫持本地服务；零额外 SSE 依赖即可精确控制 `Last-Event-ID` 补齐窗口与脱敏检查 | 已批准（Sprint 03 Gate A） |
+| ADR-007 | 线程隔离单任务 Worker 承载 Playwright Sync API + SQLite `BEGIN IMMEDIATE` lease 独占槽 | 彻底解决 ADR-004 同步 Playwright 阻塞 FastAPI 异步事件循环与线程绑定风险，保障并发 `start` 单一领取及安全边界 `pause`/`cancel` | 已批准（Sprint 03 Gate A） |
+| ADR-008 | 引入并锁定 `langgraph` + `langgraph-checkpoint-sqlite` 构建 `08_Agent` 状态图与独立 `checkpoints.sqlite`（方案 B） | 负责人拍板采用官方 LangGraph 生态统一 Agent 编排底座，通过脱敏 `AgentState` + `interrupt()`/`Command` 管理工作流，业务 `action_journal` 始终作为外部副作用事实来源 | 已批准（Sprint 03 Gate A） |
 
 ## 已验证运行环境
 - 仓库路径：`D:\网申助手\ApplyAgent`（当前分支 `feat/s02-gate-d`，基线 `main` `4d26083`，未合并 `main`）
