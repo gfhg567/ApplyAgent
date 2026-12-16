@@ -346,7 +346,11 @@ class BrowserTools:
             )
             att = self._policy.authorize_upload(element, validated.attachment_ref)
             try:
-                locator.set_input_files(str(att.path))
+                payload = self._resolver.read_attachment_payload(
+                    validated.attachment_ref
+                )
+                locator.set_input_files(payload)  # type: ignore[arg-type]
+                expected_filename = str(payload["name"])
                 # Local read-back of attached filename
                 attached_name: str = locator.evaluate(
                     "el => (el.files && el.files.length > 0) ? el.files[0].name : ''"
@@ -358,7 +362,7 @@ class BrowserTools:
                     retryable=True,
                 ) from exc
             obs = self._observer.observe()
-            if attached_name != att.path.name:
+            if attached_name != expected_filename:
                 raise VerificationFailedError(
                     f"Attachment read-back mismatch on '{element.label}'"
                 )

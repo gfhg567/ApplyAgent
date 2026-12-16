@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
 
 from backend.app.domain.exceptions import FixtureResolutionError, PolicyDeniedError
 from backend.app.domain.models import SensitivityLevel
@@ -117,3 +119,12 @@ class FixtureValueResolver:
         if ref not in self._urls:
             raise PolicyDeniedError(f"URL ref is not registered/approved: {ref}")
         return self._urls[ref]
+
+    def read_attachment_payload(self, ref: str) -> dict[str, object]:
+        """Return Playwright FilePayload dict (in-memory bytes, zero temp plaintext files)."""
+        att = self.resolve_attachment(ref)
+        return {
+            "name": att.display_name,
+            "mimeType": att.mime,
+            "buffer": att.path.read_bytes(),
+        }

@@ -1,0 +1,222 @@
+"""Live ValueResolver backed by PrivateVaultService, ProfileService, and MemoryService (S02-05)."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+from backend.app.domain.exceptions import FixtureResolutionError
+from backend.app.memory.memory_service import MemoryService
+from backend.app.memory.profile_service import ProfileService
+from backend.app.policy.fixtures import (
+    FixtureAttachment,
+    FixtureField,
+    FixtureValueResolver,
+)
+from backend.app.policy.redaction import RedactionGuard
+from backend.app.vault.service import PrivateVaultService
+
+_EDUCATION_KEYS = {"university", "major", "degree", "graduation_date"}
+
+
+def build_live_field_map(resume_attachment_ref: str) -> dict[str, tuple[str, str]]:
+    """Build a semantic field map using 'live:<key>' references + encrypted resume attachment ref."""
+    base_keys = [
+        ("full_name", "姓名"),
+        ("phone", "手机号"),
+        ("email", "邮箱"),
+        ("id_number", "身份证号"),
+        ("university", "毕业院校"),
+        ("major", "专业"),
+        ("degree", "最高学历"),
+        ("graduation_date", "毕业时间"),
+        ("preferred_city", "意向城市"),
+        ("track", "申请方向"),
+        ("subtrack", "细分岗位"),
+        ("summary", "自我评价"),
+        ("available_date", "可到岗时间"),
+        ("expected_salary", "期望薪资"),
+    ]
+    mapping: dict[str, tuple[str, str]] = {}
+    for key, zh_label in base_keys:
+        ref = f"live:{key}"
+        mapping[key] = (key, ref)
+        mapping[zh_label] = (key, ref)
+    mapping["resume_file"] = ("resume_file", resume_attachment_ref)
+    mapping["简历附件"] = ("resume_file", resume_attachment_ref)
+    return mapping
+
+
+class VaultProfileMemoryResolver(FixtureValueResolver):
+    """Resolves value_refs & attachment_refs from live Vault + Profile + Memory (06_TDD §6)."""
+
+    def __init__(
+        self,
+        *,
+        vault: PrivateVaultService,
+        profile: ProfileService,
+        memory: MemoryService,
+        redaction: RedactionGuard,
+        fallback_attachment_root: Path | None = None,
+    ) -> None:
+        super().__init__(
+            allowed_attachment_root=(fallback_attachment_root or vault.vault_dir),
+            redaction=redaction,
+        )
+        self._vault = vault
+        self._profile = profile
+        self._memory = memory
+        self._task_id: str | None = None
+        self._job_id: str | None = None
+        self._now_iso: str | None = None
+
+    def bind_context(
+        self,
+        *,
+        task_id: str | None = None,
+        job_id: str | None = None,
+        now_iso: str | None = None,
+    ) -> None:
+        """Bind active task/job context for scoped memory lookup."""
+        self._task_id = task_id
+        self._job_id = job_id
+        self._now_iso = now_iso
+
+    def _resolve_live_key(self, field_key: str) -> FixtureField | None:
+        # 1. Task-scoped or job-scoped confirmed memory (highest priority)
+        if self._task_id:
+            m_task = self._memory.retrieve_exact(
+                field_key, task_id=self._task_id, job_id=None, now_iso=self._now_iso
+            )
+            if m_task is not None and m_task[2].scope_type == "task_only":
+                return FixtureField(
+                    ref=f"live:{field_key}",
+                    value=m_task[0],
+                    sensitivity=m_task[1],
+                    label=field_key,
+                )
+        if self._job_id:
+            m_job = self._memory.retrieve_exact(
+                field_key, task_id=None, job_id=self._job_id, now_iso=self._now_iso
+            )
+            if m_job is not None and m_job[2].scope_type == "job_scope":
+                return FixtureField(
+                    ref=f"live:{field_key}",
+                    value=m_job[0],
+                    sensitivity=m_job[1],
+                    label=field_key,
+                )
+
+        # 2. Latest confirmed structured profile field (self, then edu_1 for education fields)
+        p_self = self._profile.get_confirmed_value(
+            field_key, entity_key="self", now_iso=self._now_iso
+        )
+        if p_self is not None:
+            return FixtureField(
+                ref=f"live:{field_key}",
+                value=p_self[0],
+                sensitivity=p_self[1],
+                label=field_key,
+            )
+        if field_key in _EDUCATION_KEYS:
+            p_edu = self._profile.get_confirmed_value(
+                field_key, entity_key="edu_1", now_iso=self._now_iso
+            )
+            if p_edu is not None:
+                return FixtureField(
+                    ref=f"live:{field_key}",
+                    value=p_edu[0],
+                    sensitivity=p_edu[1],
+                    label=field_key,
+                )
+
+        # 3. Global profile-scoped confirmed memory (non-expired)
+        m_global = self._memory.retrieve_exact(
+            field_key, task_id=None, job_id=None, now_iso=self._now_iso
+        )
+        if m_global is not None:
+            return FixtureField(
+                ref=f"live:{field_key}",
+                value=m_global[0],
+                sensitivity=m_global[1],
+                label=field_key,
+            )
+        return None
+
+    def has_field(self, ref: str) -> bool:
+        if ref.startswith("live:"):
+            return self._resolve_live_key(ref.removeprefix("live:")) is not None
+        if ref.startswith("profile:"):
+            parts = ref.split(":", 2)
+            if len(parts) == 3:
+                return (
+                    self._profile.get_confirmed_value(
+                        parts[2], entity_key=parts[1], now_iso=self._now_iso
+                    )
+                    is not None
+                )
+        if ref.startswith("memory:"):
+            key = ref.removeprefix("memory:")
+            return (
+                self._memory.retrieve_exact(
+                    key, task_id=self._task_id, job_id=self._job_id, now_iso=self._now_iso
+                )
+                is not None
+            )
+        return super().has_field(ref)
+
+    def resolve_field(self, ref: str) -> FixtureField:
+        if ref.startswith("live:"):
+            found = self._resolve_live_key(ref.removeprefix("live:"))
+            if found is not None:
+                return found
+            raise FixtureResolutionError(f"No confirmed live value for '{ref}'")
+
+        if ref.startswith("profile:"):
+            parts = ref.split(":", 2)
+            if len(parts) == 3:
+                p = self._profile.get_confirmed_value(
+                    parts[2], entity_key=parts[1], now_iso=self._now_iso
+                )
+                if p is not None:
+                    return FixtureField(
+                        ref=ref, value=p[0], sensitivity=p[1], label=parts[2]
+                    )
+            raise FixtureResolutionError(f"Profile value not confirmed: '{ref}'")
+
+        if ref.startswith("memory:"):
+            key = ref.removeprefix("memory:")
+            m = self._memory.retrieve_exact(
+                key, task_id=self._task_id, job_id=self._job_id, now_iso=self._now_iso
+            )
+            if m is not None:
+                return FixtureField(ref=ref, value=m[0], sensitivity=m[1], label=key)
+            raise FixtureResolutionError(f"Memory value not available: '{ref}'")
+
+        return super().resolve_field(ref)
+
+    def resolve_attachment(self, ref: str) -> FixtureAttachment:
+        if ref.startswith("vault:attachment:"):
+            att = self._vault.get_attachment(ref)
+            return FixtureAttachment(
+                ref=att.vault_ref,
+                path=self._vault.vault_dir / f"{att.id}.enc",
+                display_name=att.display_name,
+                mime=att.mime,
+                allowed=True,
+                sha256=att.sha256,
+                size_bytes=att.size_bytes,
+            )
+        return super().resolve_attachment(ref)
+
+    def read_attachment_payload(self, ref: str) -> dict[str, object]:
+        """Decrypt Vault attachment directly into memory for Playwright set_input_files (zero temp files)."""
+        if ref.startswith("vault:attachment:"):
+            att, data = self._vault.decrypt_attachment_bytes(ref)
+            return {
+                "name": att.display_name,
+                "mimeType": att.mime,
+                "buffer": data,
+            }
+        return super().read_attachment_payload(ref)

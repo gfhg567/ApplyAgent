@@ -209,6 +209,21 @@ class PolicyGateway:
             )
 
         att = self._resolver.resolve_attachment(attachment_ref)
+        if att.mime not in self._config.allowed_upload_mimes:
+            raise PolicyDeniedError(
+                f"Unsupported attachment MIME '{att.mime}'",
+                code="UNSUPPORTED_FILE",
+            )
+
+        # Vault-backed encrypted attachments are verified via PrivateVaultService (no static plaintext path)
+        if attachment_ref.startswith("vault:attachment:"):
+            if att.size_bytes <= 0 or att.size_bytes > self._config.max_upload_bytes:
+                raise PolicyDeniedError(
+                    f"Attachment size out of bounds for {attachment_ref}",
+                    code="FILE_TOO_LARGE",
+                )
+            return att
+
         root = self._resolver.allowed_attachment_root
         resolved = att.path.resolve()
 
@@ -229,12 +244,6 @@ class PolicyGateway:
             raise PolicyDeniedError(
                 f"Attachment size out of bounds for {attachment_ref}",
                 code="FILE_TOO_LARGE",
-            )
-
-        if att.mime not in self._config.allowed_upload_mimes:
-            raise PolicyDeniedError(
-                f"Unsupported attachment MIME '{att.mime}'",
-                code="UNSUPPORTED_FILE",
             )
 
         # Basic magic-byte validation for PDF

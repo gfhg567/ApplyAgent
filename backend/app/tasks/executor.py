@@ -93,6 +93,7 @@ class DeterministicTaskExecutor:
         review_button_labels: tuple[str, ...] = ("前往审核", "Review"),
         next_button_labels: tuple[str, ...] = ("下一步", "Next"),
         on_event_hook: Callable[[str, dict[str, object]], None] | None = None,
+        memory_service: object | None = None,
     ) -> None:
         self._store = store
         self._tools = tools
@@ -103,6 +104,7 @@ class DeterministicTaskExecutor:
         self._review_button_labels = review_button_labels
         self._next_button_labels = next_button_labels
         self._on_event_hook = on_event_hook
+        self._memory_service = memory_service
 
     def _emit_hook(self, event_name: str, payload: dict[str, object]) -> None:
         if self._on_event_hook is not None:
@@ -147,15 +149,37 @@ class DeterministicTaskExecutor:
         expected_task_revision: int,
         sensitivity: SensitivityLevel = SensitivityLevel.PUBLIC,
         remember_scope: str = "task_only",
+        expires_at: str | None = None,
     ) -> TaskRecord:
-        """Register human-confirmed answer into local resolver and re-queue the task."""
-        answer_ref = f"task:{task_id}:answer:{field_key}"
-        self._resolver.register_field(
-            answer_ref,
-            answer_value,
-            sensitivity=sensitivity,
-            label=field_key,
-        )
+        """Register human-confirmed answer into MemoryService/resolver and re-queue the task."""
+        if self._memory_service is not None:
+            task = self._store.get_task(task_id)
+            scope_id = (
+                "global"
+                if remember_scope == "profile"
+                else (task.job_ref if remember_scope == "job_scope" else task_id)
+            )
+            self._memory_service.write_memory(  # type: ignore[attr-defined]
+                mem_key=field_key,
+                kind="private" if sensitivity != SensitivityLevel.PUBLIC else "preference",
+                value=answer_value,
+                scope_type=remember_scope,
+                scope_id=scope_id,
+                source_ref=f"human_answer:{task_id}:{request_id}",
+                sensitivity=sensitivity,
+                confirm=True,
+                allow_overwrite=True,
+                expires_at=expires_at,
+            )
+            answer_ref = f"live:{field_key}"
+        else:
+            answer_ref = f"task:{task_id}:answer:{field_key}"
+            self._resolver.register_field(
+                answer_ref,
+                answer_value,
+                sensitivity=sensitivity,
+                label=field_key,
+            )
         _, updated_task = self._store.resolve_human_request(
             task_id=task_id,
             request_id=request_id,
@@ -203,6 +227,8 @@ class DeterministicTaskExecutor:
     ) -> ExecutionOutcome:
         """Claim a queued task and deterministically fill until review or waiting_human."""
         task = self._store.get_task(task_id)
+        if hasattr(self._resolver, "bind_context"):
+            self._resolver.bind_context(task_id=task.id, job_id=task.job_ref)  # type: ignore[attr-defined]
         if task.state == TaskState.QUEUED:
             task = self._store.claim_task(
                 task.id,
