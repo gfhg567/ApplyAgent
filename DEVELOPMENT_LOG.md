@@ -22,7 +22,7 @@ Sprint 03 / In Progress（`feat/s03-gate-b`，Gate A 已批准，实施 Gate B�
 - OS：Windows 11 (`10.0.26200.0`)
 - Python：`3.11.14`（项目独立 `.venv`）
 - SQLite：`3.51.1`（已验证 WAL、外键、FTS5 `trigram`、`BEGIN IMMEDIATE`、`backup()`）
-- 锁定核心依赖：`fastapi==0.168.1`、`uvicorn==0.57.0`、`pydantic==2.14.4`、`playwright==1.66.0`（Chromium Headless Shell `160.0.8195.19`）、`cryptography==46.0.7`、`keyring==25.7.0`、`pymupdf==1.28.2`、`pytest==8.4.2`、`httpx==0.29.0`（完整清单见 `requirements.lock`）
+- 锁定核心依赖：`fastapi==0.168.1`、`uvicorn==0.57.0`、`pydantic==2.14.4`、`playwright==1.66.0`（Chromium Headless Shell `160.0.8195.19`）、`cryptography==46.0.7`、`keyring==25.7.0`、`pymupdf==1.28.2`、`langgraph==1.3.3`、`langgraph-checkpoint-sqlite==3.2.0`、`pytest==8.4.2`、`httpx==0.29.0`（完整清单见 `requirements.lock`）
 
 ## 已知问题与开放项
 1. **ADR-004 同步 Playwright 隔离风险**：后续 Sprint 03 接入异步 FastAPI REST/SSE、LangGraph 或 P1 多任务并发时，必须将浏览器操作隔离在独立工作线程/进程或迁移至 Async API（在 Windows `ProactorEventLoop` 下重验）。
@@ -104,3 +104,18 @@ Sprint 03 / In Progress（`feat/s03-gate-b`，Gate A 已批准，实施 Gate B�
   - 报告敏感信息审计：`eval/reports/` 全部 4 份 JSON/MD 文件 canary 泄漏 = **0**
 - **遗留问题与下一步**：Sprint 02 全部任务（`S02-01` ~ `S02-07` Done，`S02-08` ~ `S02-09` In Review）已完成验收准备；待负责人确认通过后标记 `S02-08`/`S02-09` 为 **Done**、按授权合并 `main`（`v0.2.0-sprint02`）并启动 Sprint 03。
 - **评审结论 / 验收人**：已由项目负责人批准通过 Sprint 02 最终验收，标记 `S02-08`、`S02-09` 为 **Done**，合并至 `main` 并打标签 `v0.2.0-sprint02`，启动 Sprint 03 规划。
+
+### Sprint 03 Gate B（S03-01 ~ S03-03）
+- **日期 / 任务 ID / 状态 / commit**：
+  - 2026-12-16 / `S03-01` / `In Review` / `03fb500`
+  - 2026-12-16 / `S03-02` / `In Review` / `a3a3317`
+  - 2026-12-16 / `S03-03` / `In Review` / `ad707f0`
+  - 2026-12-16 / 迁移测试前向兼容修正 / — / `f0fb2ed`
+- **实际改动与设计依据**：
+  - **`S03-01`（`03fb500`）**：按负责人拍板的 ADR-008 方案 B 安装锁定 `langgraph==1.3.3` 与 `langgraph-checkpoint-sqlite==3.2.0`（与现有 `pydantic==2.14.4` 零冲突）；落盘 `plans/SPRINT_03.md`；新增无损增量迁移 `0003_sprint03_events_and_idempotency.sql`（新增 `tasks.checkpoint_ref`、`task_events` 与 `api_idempotency`）；实现 `backend/app/persistence/checkpoints.py`（`LangGraphCheckpointManager` 封装独立 `checkpoints.sqlite` WAL `SqliteSaver`，实现 `interrupt()`/`Command(resume=...)` 持久化及跨库与业务 `action_journal`/`submission_attempts` 的对账机制，始终以业务库为事实来源）；编写 `tests/integration/test_migration_0003_and_checkpoints.py`。
+  - **`S03-02`（`a3a3317`）**：升级 `TaskStore` 使所有任务创建、状态迁移、动作开始/验证/失败、人工请求/回答、审核就绪/失效、提交意图/核验在**同一 SQLite 事务内**写入单调脱敏 `task_events`（附出站 canary 二次检查）；新增 `backend/app/persistence/idempotency.py`（`IdempotencyStore` 支持同 key 同摘要重放、同 key 异摘要抛 `409 IDEMPOTENCY_CONFLICT` 及过期清理）；新增 `IdempotencyConflictError`、`AuthRequiredError`；编写 `tests/integration/test_events_and_idempotency.py`。
+  - **`S03-03`（`ad707f0`）**：实现线程隔离单任务 Worker `backend/app/tasks/worker.py`（`SingleTaskWorker`，正式解决 ADR-004 风险）：所有 Playwright Sync API 严格在唯一后台工作线程创建/执行/关闭，不阻塞 FastAPI 异步事件循环；`request_start` 通过 SQLite `BEGIN IMMEDIATE` + 乐观锁强制单槽独占（6 线程竞态仅 1 胜出）；安全动作边界响应 `pause`/`cancel`，`submitting`/`verifying` 严格拒普通暂停/取消；启动时自动执行 `RecoveryManager` 与 `LangGraphCheckpointManager` 对账；编写 `tests/integration/test_single_task_worker.py`。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 全量回归（Sprint 01 + Sprint 02 + Sprint 03 Gate B）：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **62 passed, 0 failed, 0 skipped**（耗时 `132.94s`）
+- **遗留问题与下一步**：Gate B 进入 `In Review`，等待负责人验收；批准后标记 `S03-01` ~ `S03-03` 为 `Done`，推进 Gate C（`S03-04` FastAPI 安全底座与 `/api/v1` REST API、`S03-05` 持久化 SSE 断线续传、`S03-06` LangGraph 混合 Agent 状态图）。
+- **评审结论 / 验收人**：待负责人评审。
