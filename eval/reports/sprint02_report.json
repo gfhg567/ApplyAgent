@@ -1,0 +1,161 @@
+{
+  "suite": "sprint02",
+  "generated_at": "2026-12-16T09:34:53.177113+00:00",
+  "environment": {
+    "git_commit": "254ae3f",
+    "git_branch": "feat/s02-gate-d",
+    "os": "Windows-10-10.0.26200-SP0",
+    "python": "3.11.14",
+    "sqlite": "3.51.1",
+    "playwright": "1.66.0",
+    "cryptography": "46.0.7",
+    "keyring": "25.7.0",
+    "pymupdf": "1.28.2"
+  },
+  "summary": {
+    "passed": 15,
+    "failed": 0,
+    "skipped": 0,
+    "not_run": 0,
+    "total": 15,
+    "pass_rate": "15/15"
+  },
+  "disclaimer": "本报告覆盖 Sprint 02 全部 15 项本地独立验收场景（加密私密库、OS Keyring、PyMuPDF 解析、持续记忆与 FTS5 trigram、企业目录去重、真实浏览器跨岗闭环及离线 Provider 契约）。A01/A02 仅基于本地 FakeReplayProvider 与 httpx.MockTransport 验证契约与隐私防火墙，未接入真实外部云端大模型 API，不声称已验证真实 LLM 准确率或真实企业 ATS 兼容性。",
+  "cases": [
+    {
+      "case_id": "V01",
+      "category": "Vault",
+      "title": "AES-GCM 独立 nonce、AAD 防篡改、OS Keyring 与零明文落盘",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.2,
+      "notes": "OK"
+    },
+    {
+      "case_id": "V02",
+      "category": "Vault",
+      "title": "OS Keyring 不可用返回 VAULT_UNAVAILABLE 且严禁明文降级",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.02,
+      "notes": "OK"
+    },
+    {
+      "case_id": "P01",
+      "category": "Profile",
+      "title": "PyMuPDF 文本简历解析含页码证据、多段教育与未知日期不编造",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.3,
+      "notes": "OK"
+    },
+    {
+      "case_id": "P02",
+      "category": "Profile",
+      "title": "纯扫描件 PDF 识别为 needs_manual_input 且不编造字段",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.03,
+      "notes": "OK"
+    },
+    {
+      "case_id": "P03",
+      "category": "Profile",
+      "title": "重复导入幂等且产出差异预览，不覆盖用户已确认字段",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.25,
+      "notes": "OK"
+    },
+    {
+      "case_id": "M01",
+      "category": "Memory",
+      "title": "跨任务复用已确认且有效记忆",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.02,
+      "notes": "OK"
+    },
+    {
+      "case_id": "M02",
+      "category": "Memory",
+      "title": "动态事实超过 expires_at 后失效不再误复用",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.02,
+      "notes": "OK"
+    },
+    {
+      "case_id": "M03",
+      "category": "Memory",
+      "title": "岗位作用域隔离（不同岗位薪资互不污染）",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.02,
+      "notes": "OK"
+    },
+    {
+      "case_id": "M04",
+      "category": "Memory",
+      "title": "冲突不静默覆盖且拒绝网页注入与密码/验证码写入",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.02,
+      "notes": "OK"
+    },
+    {
+      "case_id": "M05",
+      "category": "Memory",
+      "title": "FTS5 trigram 中文检索、私密不入索引及删除联动清索引/失效审核",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.06,
+      "notes": "OK"
+    },
+    {
+      "case_id": "C01",
+      "category": "Registry",
+      "title": "企业官网目录筛选、追踪参数清理、失效标记与内网链接拦截",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.03,
+      "notes": "OK"
+    },
+    {
+      "case_id": "C02",
+      "category": "Registry",
+      "title": "岗位去重预警（DUPLICATE_APPLICATION）且同企不同岗不误合并",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.02,
+      "notes": "OK"
+    },
+    {
+      "case_id": "A01",
+      "category": "ProviderContract",
+      "title": "ContextBuilder 双向脱敏、预算裁剪与出站 canary 防火墙（离线）",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.0,
+      "notes": "OK"
+    },
+    {
+      "case_id": "A02",
+      "category": "ProviderContract",
+      "title": "ActionPlan 禁 submit、schema 重试与独立 ready_for_review 门禁（离线）",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 0.0,
+      "notes": "OK"
+    },
+    {
+      "case_id": "REG-S01",
+      "category": "E2E+Audit",
+      "title": "真实浏览器双岗闭环（PDF→Vault→跨岗记忆复用→岗位隔离→全盘 canary 零泄漏）",
+      "passed": true,
+      "leaked_canaries": [],
+      "duration_s": 8.06,
+      "notes": "OK"
+    }
+  ]
+}
