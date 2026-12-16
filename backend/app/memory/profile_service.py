@@ -561,6 +561,47 @@ class ProfileService:
             "pending_fields": pending_list,
         }
 
+    def list_resume_versions(self, *, limit: int = 30) -> list[dict[str, Any]]:
+        """List sanitized resume versions (newest first) for the desktop workbench."""
+        with self._db.read_connection() as con:
+            rows = con.execute(
+                """
+                SELECT rv.id, rv.attachment_id, rv.parse_status, rv.extracted_json, rv.created_at,
+                       a.display_name, a.size_bytes,
+                       (SELECT COUNT(*) FROM profile_revisions r
+                        WHERE r.source_ref LIKE 'resume:' || rv.id || '%' AND r.status = 'pending')
+                           AS pending_count
+                FROM resume_versions rv
+                JOIN attachments a ON a.id = rv.attachment_id
+                WHERE a.status = 'active'
+                ORDER BY rv.created_at DESC
+                LIMIT ?;
+                """,
+                (max(1, min(limit, 100)),),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            page_count: int | None = None
+            try:
+                parsed = json.loads(row["extracted_json"] or "{}")
+                if isinstance(parsed.get("page_count"), int):
+                    page_count = parsed["page_count"]
+            except (ValueError, TypeError):
+                page_count = None
+            out.append(
+                {
+                    "resume_id": row["id"],
+                    "attachment_id": row["attachment_id"],
+                    "display_name": row["display_name"],
+                    "parse_status": row["parse_status"],
+                    "page_count": page_count,
+                    "size_bytes": int(row["size_bytes"]),
+                    "pending_count": int(row["pending_count"]),
+                    "created_at": row["created_at"],
+                }
+            )
+        return out
+
     def list_fields(self, *, entity_key: str | None = None) -> list[dict[str, Any]]:
         """List profile fields with sanitized previews and current version (never returns private plaintext)."""
         clauses = ["1=1"]

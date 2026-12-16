@@ -465,6 +465,10 @@ def create_app(
             ],
         }
 
+    @app.get("/api/v1/resumes")
+    def list_resumes(limit: int = Query(default=30, ge=1, le=100)):
+        return {"items": runtime.profile.list_resume_versions(limit=limit)}
+
     @app.get("/api/v1/resumes/{resume_id}")
     def get_resume(resume_id: str):
         return runtime.profile.get_resume_version(resume_id)
