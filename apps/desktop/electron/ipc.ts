@@ -22,6 +22,8 @@ export interface IpcDeps {
   env: AppEnvironment;
   maxUploadBytes: number;
   getWindow: () => BrowserWindow | null;
+  /** Main-process notification hook when a task waits for human login/captcha takeover. */
+  onTakeoverRequired?: (taskId: string, kind: 'login' | 'captcha') => void;
 }
 
 export interface IpcRegistration {
@@ -62,6 +64,17 @@ const MAX_REVISION = 1_000_000_000;
 function parseExpectedRevision(raw: unknown): number {
   const rec = V.assertRecord(raw, 'control input');
   return V.assertInt(rec.expected_revision, 'expected_revision', { min: 0, max: MAX_REVISION });
+}
+
+const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+function parseOptionalProfile(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const value = V.assertString(raw, 'profile', { min: 1, max: 32 });
+  if (!PROFILE_NAME_RE.test(value)) {
+    throw new V.BridgeValidationError('profile must be lowercase letters, digits or "-"');
+  }
+  return value;
 }
 
 function parseTaskCreate(raw: unknown): Record<string, unknown> {
@@ -205,7 +218,15 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
 
   const streams = new TaskEventStreamManager({
     client: { openStream: (path, opts) => client.openStream(path, opts) },
-    onFrame: (subscriptionId, frame) => send(IPC.eventsFrame, { subscriptionId, frame }),
+    onFrame: (subscriptionId, frame) => {
+      send(IPC.eventsFrame, { subscriptionId, frame });
+      if (frame.event === 'human.requested') {
+        const kind = frame.data.payload.kind;
+        if (kind === 'login' || kind === 'captcha') {
+          deps.onTakeoverRequired?.(frame.data.task_id, kind);
+        }
+      }
+    },
     onStatus: (status) => send(IPC.eventsStatus, status),
     probeTerminalState: async (taskId) => {
       const res = await client.request<TaskSummary>('GET', `/api/v1/tasks/${pathId(taskId)}`);
@@ -478,6 +499,34 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
       return client.request('POST', `/api/v1/tasks/${pathId(id)}/answers`, {
         body,
         idempotencyKey,
+      });
+    }),
+  );
+
+  handle(IPC.tasksTakeoverContinue, (_e, rawId, rawInput) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'taskId');
+      const expected = parseExpectedRevision(rawInput);
+      return client.request('POST', `/api/v1/tasks/${pathId(id)}/takeover/continue`, {
+        body: { expected_revision: expected },
+      });
+    }),
+  );
+
+  handle(IPC.tasksTakeoverOpen, (_e, rawId) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'taskId');
+      return client.request('POST', `/api/v1/tasks/${pathId(id)}/takeover/open`, {
+        body: {},
+      });
+    }),
+  );
+
+  handle(IPC.takeoverClearSession, (_e, rawProfile) =>
+    wrap(() => {
+      const profile = parseOptionalProfile(rawProfile);
+      return client.request('POST', '/api/v1/browser-profiles/clear', {
+        body: profile ? { profile } : {},
       });
     }),
   );

@@ -44,6 +44,9 @@ const CH = {
   tasksVerify: 'ag:tasks.verify',
   tasksListRequests: 'ag:tasks.listRequests',
   tasksAnswer: 'ag:tasks.answer',
+  tasksTakeoverContinue: 'ag:tasks.takeoverContinue',
+  tasksTakeoverOpen: 'ag:tasks.takeoverOpen',
+  takeoverClearSession: 'ag:takeover.clearSession',
   tasksGetReview: 'ag:tasks.getReview',
   tasksApprove: 'ag:tasks.approve',
   applicationsList: 'ag:applications.list',
@@ -111,6 +114,9 @@ const api: ApplyAgentBridge = {
   listTaskRequests: (taskId, status) => invoke(CH.tasksListRequests, taskId, status),
   answerTask: (taskId, input, idempotencyKey) =>
     invoke(CH.tasksAnswer, taskId, input, idempotencyKey),
+  continueTakeover: (taskId, input) => invoke(CH.tasksTakeoverContinue, taskId, input),
+  openTakeoverWindow: (taskId) => invoke(CH.tasksTakeoverOpen, taskId),
+  clearTakeoverSession: (profile) => invoke(CH.takeoverClearSession, profile),
   getTaskReview: (taskId) => invoke(CH.tasksGetReview, taskId),
   approveTask: (taskId, input, idempotencyKey) =>
     invoke(CH.tasksApprove, taskId, input, idempotencyKey),

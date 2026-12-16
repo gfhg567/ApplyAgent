@@ -361,6 +361,26 @@ export interface AnswerHumanResult {
   revision: number;
 }
 
+export interface TakeoverContinueResult {
+  task_id: string;
+  state: TaskState;
+  revision: number;
+  request_id: string;
+  request_status: string;
+  note: string;
+}
+
+export interface TakeoverOpenResult {
+  task_id: string;
+  state: TaskState;
+  open_requested: boolean;
+}
+
+export interface TakeoverClearResult {
+  profile: string;
+  clear_queued: boolean;
+}
+
 export interface ReviewSnapshot {
   review_id: string;
   task_id: string;
@@ -468,6 +488,12 @@ export interface ApplyAgentBridge {
     input: AnswerHumanInput,
     idempotencyKey: string,
   ): Promise<ApiResult<AnswerHumanResult>>;
+  continueTakeover(
+    taskId: string,
+    input: ExpectedRevisionInput,
+  ): Promise<ApiResult<TakeoverContinueResult>>;
+  openTakeoverWindow(taskId: string): Promise<ApiResult<TakeoverOpenResult>>;
+  clearTakeoverSession(profile?: string): Promise<ApiResult<TakeoverClearResult>>;
   getTaskReview(taskId: string): Promise<ApiResult<ReviewSnapshot>>;
   approveTask(
     taskId: string,
@@ -519,6 +545,9 @@ export const IPC = {
   tasksVerify: 'ag:tasks.verify',
   tasksListRequests: 'ag:tasks.listRequests',
   tasksAnswer: 'ag:tasks.answer',
+  tasksTakeoverContinue: 'ag:tasks.takeoverContinue',
+  tasksTakeoverOpen: 'ag:tasks.takeoverOpen',
+  takeoverClearSession: 'ag:takeover.clearSession',
   tasksGetReview: 'ag:tasks.getReview',
   tasksApprove: 'ag:tasks.approve',
   applicationsList: 'ag:applications.list',

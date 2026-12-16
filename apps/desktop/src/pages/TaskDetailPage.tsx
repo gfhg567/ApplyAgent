@@ -381,7 +381,11 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
                   style={{ marginTop: 12 }}
                   type="info"
                   showIcon
-                  message="任务正在人工介入点等待信息补充；提交回答后 Agent 会自动继续执行。"
+                  message={
+                    requests.some((req) => req.kind === 'login' || req.kind === 'captcha')
+                      ? '任务正在等待你在可见浏览器窗口完成登录/安全验证；完成后在人工介入页点击「我已完成，请继续」。'
+                      : '任务正在人工介入点等待信息补充；提交回答后 Agent 会自动继续执行。'
+                  }
                   action={
                     <Button size="small" onClick={() => navigate('human')}>
                       前往人工介入与审核

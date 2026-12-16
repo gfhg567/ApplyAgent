@@ -144,6 +144,31 @@ function countApplicationKey(html, key) {
   return html.split(`data-application-key="${key}"`).length - 1;
 }
 
+function httpPost(url) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const req = http.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'POST',
+      },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+      },
+    );
+    req.on('error', reject);
+    req.setTimeout(5000, () => req.destroy(new Error('mock ATS POST timeout')));
+    req.end();
+  });
+}
+
 function scanDirectoryForStrings(rootDir, needles) {
   const hits = [];
   const stack = [rootDir];
@@ -218,6 +243,8 @@ env.APPLYAGENT_MOCK_ATS = '1';
 env.APPLYAGENT_APP_DATA_DIR = appDataDir;
 env.APPLYAGENT_RUNTIME_INFO_FILE = runtimeInfoFile;
 env.APPLYAGENT_PYTHON = pythonExe;
+// Gate B: isolated persistent browser profile under temp app-data for takeover flow.
+env.APPLYAGENT_BROWSER_PROFILE = 'e2e-takeover';
 // Fault injection: Mock ATS persists this key's submission but drops the HTTP response.
 env.APPLYAGENT_MOCK_ATS_DROP_RESPONSE_KEYS = VERIFY_FAULT_KEY;
 
@@ -313,7 +340,11 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 33 && security.bridgeKeys.includes('startTaskEvents'),
+    security.bridgeKeys.length === 36 &&
+      security.bridgeKeys.includes('startTaskEvents') &&
+      security.bridgeKeys.includes('continueTakeover') &&
+      security.bridgeKeys.includes('openTakeoverWindow') &&
+      security.bridgeKeys.includes('clearTakeoverSession'),
     `business whitelist bridge methods missing: ${security.bridgeKeys.length}`,
   );
   logStep('security checks', `bridge methods=${security.bridgeKeys.length}, CSP fetch blocked, no Node globals`);
@@ -706,6 +737,120 @@ try {
   }, taskId);
   report.firstTaskFinal = firstFinal;
   assert(firstFinal && firstFinal.state === 'succeeded', `first task not succeeded: ${JSON.stringify(firstFinal)}`);
+
+  // --- 6b) Gate B: login takeover on local mock login-gated station ---
+  await navTo(window, 'tasks', '投递任务中心');
+  await window.getByRole('button', { name: '新建投递任务' }).first().click();
+  const takeoverDialog = window.locator('.ant-modal-content');
+  await takeoverDialog.waitFor({ timeout: 10000 });
+  await takeoverDialog.getByRole('button', { name: '标准表单' }).click();
+  const takeoverUrl = `${mockBase}/forms/standard?app_key=gate-b-takeover&require_login=1`;
+  await takeoverDialog.locator('#apply_url').fill(takeoverUrl);
+  await takeoverDialog.getByPlaceholder('例如：后端开发工程师').fill('登录接管验证岗位');
+  await pickResumeInDialog(window, takeoverDialog);
+  await takeoverDialog.getByRole('button', { name: '创建任务' }).click();
+  await window.waitForFunction(() => /^#\/tasks\/task-/.test(window.location.hash), null, {
+    timeout: 20000,
+  });
+  const takeoverTaskId = await window.evaluate(() => window.location.hash.split('/').pop());
+  assert(takeoverTaskId && takeoverTaskId.startsWith('task-'), `invalid takeover task id ${takeoverTaskId}`);
+  await window.getByRole('button', { name: '开始执行' }).click();
+  await window.getByText('待人工', { exact: true }).first().waitFor({ timeout: 60000 });
+
+  await navTo(window, 'human', '人工介入与投递审核');
+  const takeoverCard = window.locator('[data-takeover-kind="login"]').first();
+  await takeoverCard.waitFor({ timeout: 25000 });
+  const takeoverCardText = await takeoverCard.innerText();
+  assert(
+    takeoverCardText.includes('需要你本人完成网站登录') &&
+      takeoverCardText.includes('不会读取、保存密码或验证码'),
+    `takeover card copy missing: ${takeoverCardText.slice(0, 160)}`,
+  );
+  const initialReqId = await takeoverCard.getAttribute('data-request-id');
+  assert(initialReqId && initialReqId.startsWith('req-'), `invalid takeover request id ${initialReqId}`);
+  await assertNoCanary(window, 'login takeover banner');
+  await capture(window, 'gate-b-01-login-takeover.png');
+
+  // Open/focus browser window button via bridge-backed UI.
+  await takeoverCard.getByRole('button', { name: '打开/聚焦浏览器窗口' }).click();
+  await window.waitForTimeout(400);
+
+  // "我已完成" BEFORE the user logged in -> backend re-observes and keeps waiting_human
+  // with a brand-new pending login request (never advances blindly).
+  await takeoverCard.getByRole('button', { name: '我已完成，请继续' }).click();
+  let stillWaiting = null;
+  try {
+    await waitUntil(async () => {
+      const res = await window.evaluate(async (id) => {
+        const task = await window.applyAgent.getTask(id);
+        const reqs = await window.applyAgent.listTaskRequests(id, 'all');
+        const pending = reqs.ok ? reqs.data.items.filter((r) => r.status === 'pending') : [];
+        return task.ok
+          ? { state: task.data.state, pending }
+          : { state: 'error', pending: [] };
+      }, takeoverTaskId);
+      stillWaiting = res;
+      return (
+        res.state === 'waiting_human' &&
+        res.pending.length === 1 &&
+        res.pending[0].kind === 'login' &&
+        res.pending[0].request_id !== initialReqId
+      );
+    }, 25000, 'still waiting_human with new login request');
+  } catch (exc) {
+    report.takeover = { takeoverTaskId, initialReqId, stillWaiting };
+    throw exc;
+  }
+  assert(stillWaiting.state === 'waiting_human', 'premature continue must stay waiting_human');
+  await window.getByRole('button', { name: '刷新' }).click();
+  await window.waitForFunction(
+    (oldId) => {
+      const el = document.querySelector('[data-takeover-kind="login"]');
+      return Boolean(el && el.getAttribute('data-request-id') && el.getAttribute('data-request-id') !== oldId);
+    },
+    initialReqId,
+    { timeout: 20000 },
+  );
+
+  // Simulate the user completing QR login in the visible browser page, then click continue.
+  const grant = await httpPost(`${mockBase}/api/mock/session/grant?kind=login`);
+  assert(grant.status === 200, `mock grant failed: ${grant.status}`);
+  await window.waitForTimeout(900);
+  const refreshedCard = window.locator('[data-takeover-kind="login"]').first();
+  await refreshedCard.getByRole('button', { name: '我已完成，请继续' }).click();
+  let takeoverFinal = null;
+  await waitUntil(async () => {
+    takeoverFinal = await window.evaluate(async (id) => {
+      const task = await window.applyAgent.getTask(id);
+      return task.ok ? { state: task.data.state, revision: task.data.revision } : null;
+    }, takeoverTaskId);
+    return Boolean(takeoverFinal && takeoverFinal.state === 'review');
+  }, 45000, 'takeover task to reach review after login');
+  assert(takeoverFinal.state === 'review', `takeover task did not reach review: ${JSON.stringify(takeoverFinal)}`);
+  await assertNoCanary(window, 'login takeover resumed');
+  await capture(window, 'gate-b-02-login-resumed.png');
+  // Cancel the review task (no submission) so its browser session closes cleanly.
+  await window.evaluate(async (id) => {
+    const task = await window.applyAgent.getTask(id);
+    if (task.ok) await window.applyAgent.cancelTask(id, { expected_revision: task.data.revision });
+  }, takeoverTaskId);
+  await waitUntil(async () => {
+    const res = await window.evaluate(async (id) => {
+      const task = await window.applyAgent.getTask(id);
+      return task.ok ? task.data.state : 'error';
+    }, takeoverTaskId);
+    return res === 'cancelled';
+  }, 15000, 'takeover review task cancelled');
+  report.takeover = {
+    takeoverTaskId,
+    initialReqId,
+    afterPrematureContinue: stillWaiting,
+    finalState: takeoverFinal,
+  };
+  logStep(
+    'login takeover closed loop',
+    'premature continue stayed waiting_human -> mocked user login -> resumed to review (no submit)',
+  );
 
   // --- 7) Applications page ---
   await navTo(window, 'applications', '投递记录');
@@ -1226,6 +1371,18 @@ try {
     'navigation/new-window boundary',
     'remote/file/anchor navigation stayed on app://applyagent/index.html; window count still 1',
   );
+
+  // --- Gate B: clear isolated browser profile/session through whitelisted bridge ---
+  const clearRes = await window.evaluate(() => window.applyAgent.clearTakeoverSession());
+  report.takeoverProfileClear = clearRes;
+  assert(clearRes && clearRes.ok === true, `clearTakeoverSession failed: ${JSON.stringify(clearRes)}`);
+  assert(
+    clearRes.data && clearRes.data.clear_queued === true && clearRes.data.profile === 'e2e-takeover',
+    `unexpected clearTakeoverSession payload: ${JSON.stringify(clearRes)}`,
+  );
+  const profilePath = path.join(appDataDir, 'browser-profiles', 'e2e-takeover');
+  await waitUntil(() => !fs.existsSync(profilePath), 10000, 'isolated browser profile cleared');
+  logStep('browser profile session cleared', 'isolated e2e-takeover profile removed via bridge');
 
   // --- Artifact / DOM / token zero-leak audit ---
   const rendererLeaks = scanDirectoryForStrings(path.join(appDir, 'dist'), [

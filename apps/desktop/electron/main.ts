@@ -1,6 +1,17 @@
 /** Electron main process: owns the local backend, session token, and window security (ADR-009). */
 
-import { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session, type WebContents } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  Notification,
+  dialog,
+  ipcMain,
+  protocol,
+  session,
+  shell,
+  type WebContents,
+} from 'electron';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { AppEnvironment } from '../shared/protocol';
@@ -186,6 +197,28 @@ if (!app.requestSingleInstanceLock()) {
         env,
         maxUploadBytes: 5 * 1024 * 1024,
         getWindow: () => mainWindow,
+        onTakeoverRequired: (_taskId, kind) => {
+          // Main-process desktop reminder for human login/captcha takeover (S05-02).
+          try {
+            if (Notification.isSupported()) {
+              new Notification({
+                title: kind === 'captcha' ? '需要你完成安全验证' : '需要你完成登录',
+                body: '请在弹出的浏览器窗口中由你本人完成操作，然后回到 ApplyAgent 点击「我已完成，请继续」。',
+                silent: true,
+              }).show();
+            }
+          } catch {
+            // notification is best-effort
+          }
+          try {
+            shell.beep();
+          } catch {
+            // prompt tone is best-effort
+          }
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.flashFrame(true);
+          }
+        },
       });
 
       mainWindow = createWindow();

@@ -219,6 +219,159 @@ function RequestAnswerCard({
   );
 }
 
+function playTakeoverTone(): void {
+  try {
+    const Ctor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return;
+    const ctx = new Ctor();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 880;
+    gain.gain.value = 0.05;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.18);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 400);
+  } catch {
+    // prompt tone is best-effort only
+  }
+}
+
+function TakeoverCard({ task, request }: { task: TaskDetail; request: HumanRequest }) {
+  const { message, modal } = App.useApp();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState<'continue' | 'open' | 'clear' | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+  const isCaptcha = request.kind === 'captcha';
+
+  useEffect(() => {
+    playTakeoverTone();
+  }, [request.request_id]);
+
+  const continueTakeover = async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    setBusy('continue');
+    setErrorText(null);
+    try {
+      const res = await getBridge().continueTakeover(task.task_id, {
+        expected_revision: task.revision,
+      });
+      if (!res.ok) {
+        const err = new ApiClientError(res.status, res.error);
+        if (res.error.code === 'VERSION_CONFLICT' || res.error.code === 'STATE_CONFLICT') {
+          message.warning(describeApiError(err));
+          invalidateTaskQueries(qc, task.task_id);
+        } else {
+          setErrorText(describeApiError(err));
+        }
+        return;
+      }
+      message.info('已请求重新检查页面；若尚未完成登录/验证，任务会继续保持等待');
+      invalidateTaskQueries(qc, task.task_id);
+      restartTaskStream(task.task_id);
+    } catch (exc) {
+      setErrorText(describeApiError(exc));
+    } finally {
+      inFlightRef.current = false;
+      setBusy(null);
+    }
+  };
+
+  const openWindow = async () => {
+    setBusy('open');
+    setErrorText(null);
+    try {
+      const res = await getBridge().openTakeoverWindow(task.task_id);
+      if (!res.ok) {
+        setErrorText(describeApiError(new ApiClientError(res.status, res.error)));
+      } else {
+        message.info('已请求聚焦可见浏览器窗口；请在该窗口中由你本人完成操作');
+      }
+    } catch (exc) {
+      setErrorText(describeApiError(exc));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const clearSession = () => {
+    modal.confirm({
+      title: '清除当前站点登录会话',
+      content:
+        '将关闭该站点的自动登录会话并删除本机隔离浏览器 profile 中的登录状态；不会删除任务、简历或申请记录。之后需要重新登录。',
+      okText: '清除会话',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        setBusy('clear');
+        try {
+          const res = await getBridge().clearTakeoverSession();
+          if (!res.ok) {
+            message.error(describeApiError(new ApiClientError(res.status, res.error)));
+          } else {
+            message.success('已清除本机隔离的站点登录会话');
+          }
+        } catch (exc) {
+          message.error(describeApiError(exc));
+        } finally {
+          setBusy(null);
+        }
+      },
+    });
+  };
+
+  const description = isCaptcha
+    ? '页面需要你本人完成安全验证/验证码。请点击「打开/聚焦浏览器窗口」，在可见浏览器中亲手完成验证，然后回到这里点击「我已完成，请继续」。系统不会识别、读取、连接手机获取或保存验证码，也不会自动点击或提交。'
+    : '需要你在浏览器登录窗口中用手机 App 扫码登录（推荐），或手动输入短信验证码/密码。请点击「打开/聚焦浏览器窗口」，由你本人完成后回到这里点击「我已完成，请继续」。系统不会读取、保存密码或验证码，也不会自动登录或绕过验证。';
+
+  return (
+    <div
+      className="ag-answer-card"
+      data-request-id={request.request_id}
+      data-takeover-kind={request.kind}
+    >
+      <Alert
+        type="warning"
+        showIcon
+        message={isCaptcha ? '需要你本人完成安全验证' : '需要你本人完成网站登录'}
+        description={description}
+        style={{ marginBottom: 12 }}
+      />
+      <div className="ag-answer-meta" style={{ marginBottom: 12 }}>
+        字段 {request.field_key} · 请求 {request.request_id} · 创建于{' '}
+        {formatDateTime(request.created_at)}
+      </div>
+      {errorText ? (
+        <Alert type="error" showIcon message={errorText} style={{ marginBottom: 10 }} />
+      ) : null}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' }}>
+        <Button onClick={() => void openWindow()} loading={busy === 'open'} disabled={busy !== null}>
+          打开/聚焦浏览器窗口
+        </Button>
+        <Button onClick={clearSession} loading={busy === 'clear'} disabled={busy !== null}>
+          清除当前站点登录会话
+        </Button>
+        <Button
+          type="primary"
+          onClick={() => void continueTakeover()}
+          loading={busy === 'continue'}
+          disabled={busy !== null}
+        >
+          我已完成，请继续
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSnapshot }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
@@ -843,7 +996,13 @@ export function HumanReviewPage() {
                 {task.state === 'waiting_human' ? (
                   <div className="ag-panel">
                     <div className="ag-panel-head">
-                      <h2 className="ag-panel-title">补充缺失信息</h2>
+                      <h2 className="ag-panel-title">
+                        {pendingRequests.some(
+                          (req) => req.kind === 'login' || req.kind === 'captcha',
+                        )
+                          ? '人工接管与登录验证'
+                          : '补充缺失信息'}
+                      </h2>
                       <span className="ag-panel-meta">
                         {pendingRequests.length} 项待回答 · 全部回答后自动继续执行
                       </span>
@@ -859,9 +1018,13 @@ export function HumanReviewPage() {
                           description="任务处于等待人工状态但当前没有待回答请求，可能状态刚刚发生变化，请点击右上角刷新。"
                         />
                       ) : (
-                        pendingRequests.map((req) => (
-                          <RequestAnswerCard key={req.request_id} task={task} request={req} />
-                        ))
+                        pendingRequests.map((req) =>
+                          req.kind === 'login' || req.kind === 'captcha' ? (
+                            <TakeoverCard key={req.request_id} task={task} request={req} />
+                          ) : (
+                            <RequestAnswerCard key={req.request_id} task={task} request={req} />
+                          ),
+                        )
                       )}
 
                       {resolvedRequests.length > 0 ? (
@@ -884,7 +1047,7 @@ export function HumanReviewPage() {
                                 </div>
                               </div>
                               <Tag bordered={false} color="success" style={{ marginInlineEnd: 0 }}>
-                                已回答
+                                {req.kind === 'login' || req.kind === 'captcha' ? '已确认' : '已回答'}
                               </Tag>
                             </div>
                           ))}

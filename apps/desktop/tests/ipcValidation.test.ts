@@ -18,7 +18,11 @@ interface RecordedCall {
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
 
-function createHarness(overrideRequest?: (method: string, path: string) => Promise<unknown>) {
+function createHarness(
+  overrideRequest?: (method: string, path: string) => Promise<unknown>,
+  onTakeoverRequired?: (taskId: string, kind: 'login' | 'captcha') => void,
+  overrideOpenStream?: (path: string, opts: { signal: AbortSignal }) => Promise<Response>,
+) {
   const handlers = new Map<string, Handler>();
   const calls: RecordedCall[] = [];
   const ipcMain = {
@@ -36,6 +40,7 @@ function createHarness(overrideRequest?: (method: string, path: string) => Promi
       return { ok: true, status: 200, data: { path } };
     },
     async openStream(_path: string, opts: { signal: AbortSignal }) {
+      if (overrideOpenStream) return overrideOpenStream(_path, opts);
       return new Promise<Response>((_resolve, reject) => {
         opts.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       });
@@ -52,6 +57,7 @@ function createHarness(overrideRequest?: (method: string, path: string) => Promi
     env,
     maxUploadBytes: 5 * 1024 * 1024,
     getWindow: () => null,
+    onTakeoverRequired,
   });
   const invoke = async (channel: string, ...args: unknown[]): Promise<ApiEnvelope> => {
     const listener = handlers.get(channel);
@@ -84,7 +90,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(33);
+    expect(channels).toHaveLength(36);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -111,6 +117,8 @@ describe('IPC malicious / out-of-range / oversized input rejection', () => {
       IPC.tasksVerify,
       IPC.tasksListRequests,
       IPC.tasksAnswer,
+      IPC.tasksTakeoverContinue,
+      IPC.tasksTakeoverOpen,
       IPC.tasksGetReview,
       IPC.tasksApprove,
     ];
@@ -143,6 +151,7 @@ describe('IPC malicious / out-of-range / oversized input rejection', () => {
       IPC.tasksCancel,
       IPC.tasksRetry,
       IPC.tasksVerify,
+      IPC.tasksTakeoverContinue,
     ]) {
       for (const bad of badInputs) {
         await expectInvalid(h, channel, 'task-abc123', bad);
@@ -230,6 +239,11 @@ describe('IPC malicious / out-of-range / oversized input rejection', () => {
       { request_id: 'req-1', answer: 'ok', expected_revision: 0 },
       'bad key',
     );
+
+    // takeover profile clearing: only isolated lowercase profile names are accepted
+    for (const bad of ['../boss', 'BOSS', 'a/b', '', 'a'.repeat(33), 123, ['boss'], {}]) {
+      await expectInvalid(h, IPC.takeoverClearSession, bad);
+    }
 
     // approve
     await expectInvalid(
@@ -431,6 +445,33 @@ describe('IPC valid request mapping and envelope hygiene', () => {
       },
     });
 
+    await h.invoke(IPC.tasksTakeoverContinue, 'task-abc123', { expected_revision: 5 });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/tasks/task-abc123/takeover/continue',
+      opts: { body: { expected_revision: 5 } },
+    });
+
+    await h.invoke(IPC.tasksTakeoverOpen, 'task-abc123');
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/tasks/task-abc123/takeover/open',
+      opts: { body: {} },
+    });
+
+    await h.invoke(IPC.takeoverClearSession);
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/browser-profiles/clear',
+      opts: { body: {} },
+    });
+    await h.invoke(IPC.takeoverClearSession, 'boss');
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/browser-profiles/clear',
+      opts: { body: { profile: 'boss' } },
+    });
+
     await h.invoke(IPC.tasksApprove, 'task-abc123', {
       review_id: 'review-1',
       digest: 'abcdef1234567890',
@@ -471,6 +512,44 @@ describe('IPC valid request mapping and envelope hygiene', () => {
     expect(res.ok).toBe(true);
     await h.registration.dispose();
     expect(h.handlers.size).toBe(0);
+  });
+
+  it('notifies main process only for login/captcha human.requested frames', async () => {
+    const encoder = new TextEncoder();
+    const sse = (id: number, kind: string) =>
+      `id: ${id}\nevent: human.requested\ndata: ${JSON.stringify({
+        task_id: 'task-1',
+        revision: id,
+        timestamp: '2026-12-17T10:00:00+00:00',
+        payload: { request_id: `req-${id}`, kind, field_key: `portal_${kind}` },
+      })}\n\n`;
+    const alerts: Array<[string, string]> = [];
+    const h = createHarness(undefined, (taskId, kind) => alerts.push([taskId, kind]), async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(sse(1, 'login') + sse(2, 'captcha') + sse(3, 'missing_field')));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    });
+    await h.invoke(IPC.eventsSubscribe, {
+      taskId: 'task-1',
+      subscriptionId: 'sub-abcdef12',
+      lastEventId: 0,
+    });
+    const deadline = Date.now() + 1500;
+    while (alerts.length < 2 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(alerts).toEqual([
+      ['task-1', 'login'],
+      ['task-1', 'captcha'],
+    ]);
+    h.registration.dispose();
   });
 
   it('wraps unexpected client failures without leaking tokens or raw errors', async () => {
