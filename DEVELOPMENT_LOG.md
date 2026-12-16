@@ -107,9 +107,9 @@ Sprint 03 / In Progress（`feat/s03-gate-b`，Gate A 已批准，实施 Gate B�
 
 ### Sprint 03 Gate B（S03-01 ~ S03-03）
 - **日期 / 任务 ID / 状态 / commit**：
-  - 2026-12-16 / `S03-01` / `In Review` / `03fb500`
-  - 2026-12-16 / `S03-02` / `In Review` / `a3a3317`
-  - 2026-12-16 / `S03-03` / `In Review` / `ad707f0`
+  - 2026-12-16 / `S03-01` / `Done` / `03fb500`
+  - 2026-12-16 / `S03-02` / `Done` / `a3a3317`
+  - 2026-12-16 / `S03-03` / `Done` / `ad707f0`
   - 2026-12-16 / 迁移测试前向兼容修正 / — / `f0fb2ed`
 - **实际改动与设计依据**：
   - **`S03-01`（`03fb500`）**：按负责人拍板的 ADR-008 方案 B 安装锁定 `langgraph==1.3.3` 与 `langgraph-checkpoint-sqlite==3.2.0`（与现有 `pydantic==2.14.4` 零冲突）；落盘 `plans/SPRINT_03.md`；新增无损增量迁移 `0003_sprint03_events_and_idempotency.sql`（新增 `tasks.checkpoint_ref`、`task_events` 与 `api_idempotency`）；实现 `backend/app/persistence/checkpoints.py`（`LangGraphCheckpointManager` 封装独立 `checkpoints.sqlite` WAL `SqliteSaver`，实现 `interrupt()`/`Command(resume=...)` 持久化及跨库与业务 `action_journal`/`submission_attempts` 的对账机制，始终以业务库为事实来源）；编写 `tests/integration/test_migration_0003_and_checkpoints.py`。
@@ -118,4 +118,4 @@ Sprint 03 / In Progress（`feat/s03-gate-b`，Gate A 已批准，实施 Gate B�
 - **测试命令、退出码、通过/失败/跳过**：
   - 全量回归（Sprint 01 + Sprint 02 + Sprint 03 Gate B）：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **62 passed, 0 failed, 0 skipped**（耗时 `132.94s`）
 - **遗留问题与下一步**：Gate B 进入 `In Review`，等待负责人验收；批准后标记 `S03-01` ~ `S03-03` 为 `Done`，推进 Gate C（`S03-04` FastAPI 安全底座与 `/api/v1` REST API、`S03-05` 持久化 SSE 断线续传、`S03-06` LangGraph 混合 Agent 状态图）。
-- **评审结论 / 验收人**：待负责人评审。
+- **评审结论 / 验收人**：已由项目负责人批准通过 Sprint 03 Gate B，标记 `S03-01` ~ `S03-03` 为 **Done**，推进 Gate C。
