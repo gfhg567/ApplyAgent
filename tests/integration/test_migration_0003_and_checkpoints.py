@@ -43,9 +43,9 @@ def test_migration_0003_lossless_upgrade_from_0002_with_backup(tmp_path: Path) -
         application_key="legacy-k1",
     )
 
-    # Now upgrade to full migrations (including 0003)
+    # Now upgrade to full migrations (including 0003+)
     applied_upgrade = run_migrations(db)
-    assert applied_upgrade == ["0003_sprint03_events_and_idempotency.sql"]
+    assert "0003_sprint03_events_and_idempotency.sql" in applied_upgrade
 
     # Backup file must exist
     backups = list(tmp_path.glob("business.pre_mig_*.sqlite"))
