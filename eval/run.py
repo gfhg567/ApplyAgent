@@ -544,15 +544,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="ApplyAgent Independent Evaluation Runner")
     parser.add_argument(
         "--suite",
-        choices=["sprint01", "sprint02"],
+        choices=["sprint01", "sprint02", "sprint03"],
         default="sprint01",
-        help="选择评测套件：sprint01（12案例底座）或 sprint02（15案例私密库/记忆/目录/契约）",
+        help="选择评测套件：sprint01（12案例底座）、sprint02（15案例私密库/记忆/目录/契约）或 sprint03（14案例 API/SSE/Worker/LangGraph）",
     )
     args = parser.parse_args()
     if args.suite == "sprint02":
         from eval.suites.sprint02 import run_sprint02_suite
 
         payload = run_sprint02_suite()
+    elif args.suite == "sprint03":
+        from eval.suites.sprint03 import run_sprint03_suite
+
+        payload = run_sprint03_suite()
     else:
         payload = run_sprint01_suite()
     summary = payload["summary"]
