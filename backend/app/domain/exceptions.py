@@ -87,3 +87,24 @@ class ReviewStaleError(ApplyAgentError):
 
     def __init__(self, safe_message: str = "Review snapshot is stale or invalid") -> None:
         super().__init__(code="REVIEW_STALE", safe_message=safe_message, retryable=False)
+
+
+class VaultUnavailableError(ApplyAgentError):
+    """Raised when OS keyring or vault encryption key is unavailable (never falls back to plaintext)."""
+
+    def __init__(self, safe_message: str = "Private vault keyring is unavailable") -> None:
+        super().__init__(code="VAULT_UNAVAILABLE", safe_message=safe_message, retryable=False)
+
+
+class VaultDecryptionError(ApplyAgentError):
+    """Raised when AES-GCM decryption or AAD integrity verification fails."""
+
+    def __init__(self, safe_message: str = "Vault ciphertext integrity check failed") -> None:
+        super().__init__(code="VAULT_DECRYPTION_FAILED", safe_message=safe_message, retryable=False)
+
+
+class MemoryConflictError(ApplyAgentError):
+    """Raised when an unconfirmed write conflicts with an existing confirmed fact/memory."""
+
+    def __init__(self, safe_message: str = "Memory conflict detected; user confirmation required") -> None:
+        super().__init__(code="MEMORY_CONFLICT", safe_message=safe_message, retryable=False)
