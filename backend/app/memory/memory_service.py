@@ -7,7 +7,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
-from backend.app.domain.exceptions import ApplyAgentError, PolicyDeniedError
+from backend.app.domain.exceptions import (
+    ApplyAgentError,
+    PolicyDeniedError,
+    RevisionConflictError,
+)
 from backend.app.domain.models import SensitivityLevel
 from backend.app.persistence.db import SQLiteDatabase
 from backend.app.policy.redaction import RedactionGuard, sha256_text
@@ -477,3 +481,81 @@ class MemoryService:
         if vault_ref:
             self._vault.delete_secret(vault_ref)
         return True
+
+    def get_memory(self, entry_id: str) -> MemoryEntryRecord:
+        with self._db.read_connection() as con:
+            row = con.execute(
+                "SELECT * FROM memory_entries WHERE id = ?;", (entry_id,)
+            ).fetchone()
+            if row is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message=f"Memory entry '{entry_id}' not found",
+                )
+            return self._row_to_entry(row)
+
+    def list_memories(
+        self,
+        *,
+        kind: str | None = None,
+        status: str | None = None,
+        limit: int = 30,
+        cursor: str | None = None,
+    ) -> list[MemoryEntryRecord]:
+        lim = max(1, min(100, limit))
+        clauses: list[str] = ["status != 'deleted'"]
+        params: list[object] = []
+        if kind:
+            clauses.append("kind = ?")
+            params.append(kind)
+        if status:
+            clauses = [c for c in clauses if c != "status != 'deleted'"]
+            clauses.append("status = ?")
+            params.append(status)
+        if cursor:
+            clauses.append("updated_at < ?")
+            params.append(cursor)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(lim)
+        with self._db.read_connection() as con:
+            rows = con.execute(
+                f"SELECT * FROM memory_entries {where} ORDER BY updated_at DESC, id DESC LIMIT ?;",
+                params,
+            ).fetchall()
+        return [self._row_to_entry(r) for r in rows]
+
+    def update_memory(
+        self,
+        entry_id: str,
+        *,
+        expected_revision: int,
+        value: str | None = None,
+        accept_conflict: bool | None = None,
+        expires_at: str | None = None,
+    ) -> MemoryEntryRecord:
+        """Update a memory entry or resolve a conflict with optimistic version check (07_DB §7)."""
+        current = self.get_memory(entry_id)
+        if current.version != expected_revision:
+            raise RevisionConflictError(
+                f"Memory entry '{entry_id}' version mismatch: expected {expected_revision}, actual {current.version}"
+            )
+        if accept_conflict is not None:
+            return self.resolve_conflict(entry_id, accept_new=accept_conflict)
+        if value is None:
+            raise ApplyAgentError(
+                code="INVALID_INPUT",
+                safe_message="Either 'value' or 'accept_conflict' must be provided",
+            )
+        res = self.write_memory(
+            mem_key=current.mem_key,
+            kind=current.kind,  # type: ignore[arg-type]
+            value=value,
+            scope_type=current.scope_type,  # type: ignore[arg-type]
+            scope_id=current.scope_id,
+            source_ref="api:user_edit",
+            sensitivity=current.sensitivity,
+            confirm=True,
+            allow_overwrite=True,
+            expires_at=expires_at if expires_at is not None else current.expires_at,
+        )
+        return res.entry

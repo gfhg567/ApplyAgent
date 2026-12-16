@@ -369,3 +369,38 @@ class CompanyRegistryService:
             is_existing_job=is_existing,
             duplicate_warning=warning,
         )
+
+    def get_job(self, job_id: str) -> JobRecord:
+        with self._db.read_connection() as con:
+            row = con.execute("SELECT * FROM jobs WHERE id = ?;", (job_id,)).fetchone()
+            if row is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message=f"Job '{job_id}' not found",
+                )
+            return self._row_to_job(row)
+
+    def list_jobs(
+        self,
+        *,
+        company_id: str | None = None,
+        limit: int = 30,
+        cursor: str | None = None,
+    ) -> list[JobRecord]:
+        lim = max(1, min(100, limit))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if company_id:
+            clauses.append("company_id = ?")
+            params.append(company_id)
+        if cursor:
+            clauses.append("observed_at < ?")
+            params.append(cursor)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(lim)
+        with self._db.read_connection() as con:
+            rows = con.execute(
+                f"SELECT * FROM jobs {where} ORDER BY observed_at DESC, id DESC LIMIT ?;",
+                params,
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]

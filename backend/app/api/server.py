@@ -1,0 +1,1021 @@
+"""Local FastAPI REST API + Persistent SSE server (S03-04 & S03-05 / 07_DB §7-8).
+
+Binds strictly to loopback (127.0.0.1) with per-startup session token authentication,
+Host/Origin validation, Idempotency-Key support, optimistic revision concurrency checks,
+unified error envelopes, and sanitized monotonic SSE streaming with Last-Event-ID replay.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import uvicorn
+from fastapi import FastAPI, File, Form, Header, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from backend.app.api.runtime import AppRuntime
+from backend.app.api.schemas import (
+    CompanyCreateRequest,
+    ExpectedRevisionRequest,
+    HumanAnswerRequest,
+    JobImportRequest,
+    MemoryCreateRequest,
+    MemoryPatchRequest,
+    ProfileFieldPatchRequest,
+    ProfileRevisionConfirmRequest,
+    ReviewApproveRequest,
+    TaskCreateRequest,
+)
+from backend.app.api.security import LocalSecurityMiddleware
+from backend.app.config import AppConfig
+from backend.app.domain.exceptions import (
+    ApplyAgentError,
+    AuthRequiredError,
+    IdempotencyConflictError,
+    InvalidStateTransitionError,
+    MemoryConflictError,
+    PolicyDeniedError,
+    ReviewStaleError,
+    RevisionConflictError,
+    VaultUnavailableError,
+)
+from backend.app.domain.state_machine import TaskState
+from backend.app.memory.memory_service import MemoryEntryRecord
+from backend.app.persistence.idempotency import compute_request_digest
+from backend.app.persistence.repositories import TaskEventRecord, TaskRecord
+from backend.app.registry.service import CompanyRecord, JobRecord, normalize_apply_url
+
+_TERMINAL_STATES = {TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED}
+
+
+def _trace_id() -> str:
+    return f"tr-{uuid.uuid4().hex[:12]}"
+
+
+def _error_response(
+    status_code: int,
+    *,
+    code: str,
+    message: str,
+    retryable: bool = False,
+    details: dict[str, Any] | None = None,
+) -> JSONResponse:
+    err: dict[str, Any] = {
+        "code": code,
+        "message": message,
+        "retryable": retryable,
+        "trace_id": _trace_id(),
+    }
+    if details:
+        err["details"] = details
+    return JSONResponse(status_code=status_code, content={"error": err})
+
+
+def _status_for_exception(exc: ApplyAgentError) -> int:
+    if isinstance(exc, AuthRequiredError):
+        return 401
+    if isinstance(exc, VaultUnavailableError) or exc.code in (
+        "VAULT_UNAVAILABLE",
+        "WORKER_UNAVAILABLE",
+    ):
+        return 503
+    if isinstance(
+        exc,
+        (
+            InvalidStateTransitionError,
+            RevisionConflictError,
+            ReviewStaleError,
+            IdempotencyConflictError,
+            MemoryConflictError,
+        ),
+    ) or exc.code in (
+        "STATE_CONFLICT",
+        "VERSION_CONFLICT",
+        "DUPLICATE_APPLICATION",
+        "REVIEW_STALE",
+        "IDEMPOTENCY_CONFLICT",
+        "MEMORY_CONFLICT",
+    ):
+        return 409
+    if exc.code == "RESOURCE_NOT_FOUND":
+        return 404
+    if exc.code == "FILE_TOO_LARGE":
+        return 413
+    if exc.code == "UNSUPPORTED_FILE":
+        return 415
+    if exc.code in ("INVALID_URL", "INVALID_INPUT"):
+        return 400
+    if isinstance(exc, PolicyDeniedError):
+        return 403
+    return 400
+
+
+def _serialize_company(c: CompanyRecord) -> dict[str, Any]:
+    return {
+        "id": c.id,
+        "name": c.name,
+        "group_name": c.group_name,
+        "category": c.category,
+        "industry": c.industry,
+        "career_url": c.career_url,
+        "ats_hint": c.ats_hint,
+        "source": c.source,
+        "validity_status": c.validity_status,
+        "verified_at": c.verified_at,
+        "created_at": c.created_at,
+        "updated_at": c.updated_at,
+    }
+
+
+def _serialize_job(j: JobRecord) -> dict[str, Any]:
+    return {
+        "id": j.id,
+        "company_id": j.company_id,
+        "company_name": j.company_name,
+        "external_id": j.external_id,
+        "title": j.title,
+        "batch_name": j.batch_name,
+        "apply_url": j.apply_url,
+        "canonical_key": j.canonical_key,
+        "location": j.location,
+        "source": j.source,
+        "observed_at": j.observed_at,
+    }
+
+
+def _serialize_memory(m: MemoryEntryRecord, runtime: AppRuntime) -> dict[str, Any]:
+    masked = (
+        "[SENSITIVE_MASKED]"
+        if m.sensitivity.value in ("private", "secret") or m.value_vault_ref
+        else runtime.redaction.sanitize_text(m.value_plain or "")
+    )
+    return {
+        "id": m.id,
+        "mem_key": m.mem_key,
+        "kind": m.kind,
+        "masked_value": masked,
+        "scope_type": m.scope_type,
+        "scope_id": m.scope_id,
+        "source_ref": m.source_ref,
+        "sensitivity": m.sensitivity.value,
+        "status": m.status,
+        "version": m.version,
+        "expires_at": m.expires_at,
+        "updated_at": m.updated_at,
+    }
+
+
+def _serialize_task(t: TaskRecord, runtime: AppRuntime) -> dict[str, Any]:
+    return {
+        "task_id": t.id,
+        "job_ref": t.job_ref,
+        "resume_version_id": t.profile_fixture_ref,
+        "allowed_origin": t.allowed_origin,
+        "form_type": t.form_type,
+        "application_key": t.application_key,
+        "state": t.state.value,
+        "revision": t.revision,
+        "thread_id": t.thread_id,
+        "control_request": t.control_request,
+        "error_code": t.error_code,
+        "checkpoint_ref": t.checkpoint_ref,
+        "last_event_id": runtime.store.get_latest_event_id(t.id),
+        "created_at": t.created_at,
+        "updated_at": t.updated_at,
+    }
+
+
+def _format_sse_frame(ev: TaskEventRecord, runtime: AppRuntime) -> str:
+    body = {
+        "task_id": ev.task_id,
+        "timestamp": ev.created_at,
+        "payload": runtime.redaction.sanitize_payload(ev.payload),
+    }
+    data_str = json.dumps(body, ensure_ascii=False, sort_keys=True)
+    if runtime.redaction.find_leaks(data_str):
+        raise PolicyDeniedError("Blocked SSE event frame due to sensitive canary detection")
+    return f"id: {ev.event_id}\nevent: {ev.type}\ndata: {data_str}\n\n"
+
+
+def _validate_upload_bytes(
+    data: bytes,
+    *,
+    content_type: str,
+    filename: str,
+    config: AppConfig,
+    require_pdf: bool = False,
+) -> str:
+    if len(data) == 0:
+        raise ApplyAgentError(code="INVALID_INPUT", safe_message="Uploaded file is empty")
+    if len(data) > config.max_upload_bytes:
+        raise PolicyDeniedError(
+            f"Uploaded file exceeds max limit of {config.max_upload_bytes} bytes",
+            code="FILE_TOO_LARGE",
+        )
+    mime = (content_type or "").split(";", 1)[0].strip().lower()
+    if require_pdf:
+        if not data.startswith(b"%PDF-"):
+            raise PolicyDeniedError(
+                "Uploaded resume must be a valid PDF file (%PDF- magic required)",
+                code="UNSUPPORTED_FILE",
+            )
+        return "application/pdf"
+
+    if mime not in config.allowed_upload_mimes:
+        raise PolicyDeniedError(
+            f"Unsupported attachment MIME type: {mime or 'unknown'}",
+            code="UNSUPPORTED_FILE",
+        )
+    if mime == "application/pdf" and not data.startswith(b"%PDF-"):
+        raise PolicyDeniedError("PDF magic bytes mismatch", code="UNSUPPORTED_FILE")
+    if mime == "image/png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise PolicyDeniedError("PNG magic bytes mismatch", code="UNSUPPORTED_FILE")
+    if mime == "image/jpeg" and not data.startswith(b"\xff\xd8\xff"):
+        raise PolicyDeniedError("JPEG magic bytes mismatch", code="UNSUPPORTED_FILE")
+    _ = filename
+    return mime
+
+
+def _derive_application_key(apply_url: str, fallback_job_id: str) -> str:
+    parsed = urlsplit(apply_url)
+    qs = parse_qs(parsed.query)
+    if "draft_id" in qs and qs["draft_id"]:
+        return qs["draft_id"][0]
+    if "/forms/standard" in parsed.path:
+        return "std-default"
+    if "/forms/dynamic" in parsed.path:
+        return "dyn-default"
+    if "/forms/multistep" in parsed.path:
+        return "draft-default"
+    return fallback_job_id
+
+
+def create_app(
+    runtime: AppRuntime,
+    *,
+    allow_testserver_host: bool = False,
+    extra_allowed_origins: set[str] | None = None,
+) -> FastAPI:
+    """Create the configured local-only FastAPI application (07_DB §7-8)."""
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        runtime.start()
+        try:
+            yield
+        finally:
+            runtime.stop()
+
+    app = FastAPI(
+        title="ApplyAgent Local API",
+        version="0.3.0",
+        lifespan=lifespan,
+    )
+    app.state.runtime = runtime
+
+    app.add_middleware(
+        LocalSecurityMiddleware,
+        session_token=runtime.session_token,
+        allow_testserver_host=allow_testserver_host,
+        extra_allowed_origins=extra_allowed_origins,
+    )
+
+    @app.exception_handler(ApplyAgentError)
+    async def _handle_domain_error(_req: Request, exc: ApplyAgentError):
+        safe_msg = runtime.redaction.sanitize_text(exc.safe_message)
+        return _error_response(
+            _status_for_exception(exc),
+            code=exc.code,
+            message=safe_msg,
+            retryable=exc.retryable,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _handle_validation_error(_req: Request, exc: RequestValidationError):
+        return _error_response(
+            422,
+            code="VALIDATION_ERROR",
+            message=f"Request validation failed ({len(exc.errors())} error(s))",
+            retryable=False,
+        )
+
+    # --- Health ---
+
+    @app.get("/api/v1/health")
+    def health():
+        return {
+            "status": "ok",
+            "worker_running": runtime.worker.is_running,
+            "worker_id": runtime.worker.worker_id,
+        }
+
+    # --- Companies & Jobs (FR-04 / FR-05) ---
+
+    @app.get("/api/v1/companies")
+    def list_companies(
+        q: str | None = None,
+        category: str | None = None,
+        industry: str | None = None,
+        validity_status: str | None = "active",
+        limit: int = Query(default=30, ge=1, le=100),
+        cursor: str | None = None,
+    ):
+        rows = runtime.registry.search_companies(
+            q=q, category=category, industry=industry, validity_status=validity_status
+        )
+        if cursor:
+            rows = [c for c in rows if c.name > cursor]
+        page = rows[:limit]
+        next_cursor = page[-1].name if len(rows) > limit else None
+        return {
+            "items": [_serialize_company(c) for c in page],
+            "next_cursor": next_cursor,
+        }
+
+    @app.post("/api/v1/companies", status_code=201)
+    def create_company(
+        req: CompanyCreateRequest,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ):
+        route = "POST /api/v1/companies"
+        digest = compute_request_digest(req.model_dump())
+        if idempotency_key:
+            cached = runtime.idempotency.lookup(
+                route=route, request_key=idempotency_key, request_digest=digest
+            )
+            if cached is not None:
+                return JSONResponse(status_code=cached.status_code, content=cached.response_body)
+
+        comp = runtime.registry.register_company(
+            name=req.name,
+            category=req.category,
+            industry=req.industry,
+            career_url=req.career_url,
+            source=req.source,
+            group_name=req.group_name,
+            ats_hint=req.ats_hint,
+            allow_loopback=runtime.allow_explicit_loopback,
+        )
+        body = _serialize_company(comp)
+        if idempotency_key:
+            runtime.idempotency.save(
+                route=route,
+                request_key=idempotency_key,
+                request_digest=digest,
+                status_code=201,
+                response_body=body,
+            )
+        return JSONResponse(status_code=201, content=body)
+
+    @app.get("/api/v1/jobs")
+    def list_jobs(
+        company_id: str | None = None,
+        limit: int = Query(default=30, ge=1, le=100),
+        cursor: str | None = None,
+    ):
+        rows = runtime.registry.list_jobs(
+            company_id=company_id, limit=limit + 1, cursor=cursor
+        )
+        page = rows[:limit]
+        next_cursor = page[-1].observed_at if len(rows) > limit else None
+        return {
+            "items": [_serialize_job(j) for j in page],
+            "next_cursor": next_cursor,
+        }
+
+    @app.post("/api/v1/jobs", status_code=201)
+    def import_job(req: JobImportRequest):
+        res = runtime.registry.import_job(
+            company_name=req.company_name,
+            title=req.title,
+            apply_url=req.apply_url,
+            company_id=req.company_id,
+            external_id=req.external_id,
+            batch_name=req.batch_name,
+            location=req.location,
+            source=req.source,
+            allow_loopback=runtime.allow_explicit_loopback,
+        )
+        return {
+            "job": _serialize_job(res.job),
+            "is_existing_job": res.is_existing_job,
+            "duplicate_warning": (
+                {
+                    "code": res.duplicate_warning.code,
+                    "existing_job_id": res.duplicate_warning.existing_job_id,
+                    "existing_task_id": res.duplicate_warning.existing_task_id,
+                    "existing_result": res.duplicate_warning.existing_result,
+                    "message": res.duplicate_warning.safe_message,
+                }
+                if res.duplicate_warning is not None
+                else None
+            ),
+        }
+
+    # --- Resumes, Profile & Attachments (FR-01 / FR-02) ---
+
+    @app.post("/api/v1/resumes", status_code=201)
+    async def upload_resume(file: UploadFile = File(...)):
+        data = await file.read()
+        _validate_upload_bytes(
+            data,
+            content_type=file.content_type or "application/pdf",
+            filename=file.filename or "resume.pdf",
+            config=runtime.config,
+            require_pdf=True,
+        )
+        rep = runtime.profile.import_resume_pdf(
+            pdf_bytes=data,
+            display_name=Path(file.filename or "resume.pdf").name,
+        )
+        return {
+            "resume_id": rep.resume_version_id,
+            "attachment_id": rep.attachment.id,
+            "vault_ref": rep.attachment.vault_ref,
+            "parse_status": rep.parse_result.parse_status,
+            "page_count": rep.parse_result.page_count,
+            "pending_revision_ids": rep.created_pending_ids,
+            "skipped_identical": rep.skipped_identical,
+            "diffs": [
+                {
+                    "field_key": d.field_key,
+                    "entity_key": d.entity_key,
+                    "existing_masked": d.existing_masked,
+                    "incoming_masked": d.incoming_masked,
+                    "pending_revision_id": d.pending_revision_id,
+                }
+                for d in rep.diffs
+            ],
+        }
+
+    @app.get("/api/v1/resumes/{resume_id}")
+    def get_resume(resume_id: str):
+        return runtime.profile.get_resume_version(resume_id)
+
+    @app.post("/api/v1/profile/revisions/confirm")
+    def confirm_profile_revision(req: ProfileRevisionConfirmRequest):
+        rev = runtime.profile.confirm_revision(req.revision_id)
+        return {
+            "revision_id": rev.id,
+            "field_id": rev.field_id,
+            "field_key": rev.field_key,
+            "entity_key": rev.entity_key,
+            "version": rev.version,
+            "status": rev.status,
+            "sensitivity": rev.sensitivity.value,
+        }
+
+    @app.get("/api/v1/profile/fields")
+    def list_profile_fields(scope: str | None = None):
+        items = runtime.profile.list_fields(entity_key=scope)
+        return {"items": items}
+
+    @app.patch("/api/v1/profile/fields/{field_id}")
+    def patch_profile_field(field_id: str, req: ProfileFieldPatchRequest):
+        rev = runtime.profile.update_field_by_id(
+            field_id,
+            value=req.value,
+            expected_revision=req.expected_revision,
+            sensitivity=req.sensitivity,
+            expires_at=req.expires_at,
+        )
+        return {
+            "field_id": rev.field_id,
+            "revision_id": rev.id,
+            "field_key": rev.field_key,
+            "entity_key": rev.entity_key,
+            "version": rev.version,
+            "status": rev.status,
+            "sensitivity": rev.sensitivity.value,
+        }
+
+    @app.post("/api/v1/attachments", status_code=201)
+    async def upload_attachment(
+        file: UploadFile = File(...),
+        purpose: str = Form(default="supporting"),
+    ):
+        data = await file.read()
+        mime = _validate_upload_bytes(
+            data,
+            content_type=file.content_type or "",
+            filename=file.filename or "attachment",
+            config=runtime.config,
+            require_pdf=False,
+        )
+        att = runtime.vault.store_attachment(
+            data=data,
+            display_name=Path(file.filename or "attachment").name,
+            mime=mime,
+            purpose=purpose,
+        )
+        return {
+            "attachment_id": att.id,
+            "vault_ref": att.vault_ref,
+            "display_name": att.display_name,
+            "mime": att.mime,
+            "size_bytes": att.size_bytes,
+            "sha256": att.sha256,
+            "purpose": att.purpose,
+        }
+
+    # --- Continuous Memories (FR-03) ---
+
+    @app.get("/api/v1/memories")
+    def list_memories(
+        kind: str | None = None,
+        status: str | None = None,
+        q: str | None = None,
+        limit: int = Query(default=30, ge=1, le=100),
+        cursor: str | None = None,
+    ):
+        if q and q.strip():
+            hits = runtime.memory.search_semantic(q.strip(), limit=limit)
+            return {
+                "items": [_serialize_memory(m, runtime) for m in hits],
+                "next_cursor": None,
+            }
+        rows = runtime.memory.list_memories(
+            kind=kind, status=status, limit=limit + 1, cursor=cursor
+        )
+        page = rows[:limit]
+        next_cursor = page[-1].updated_at if len(rows) > limit else None
+        return {
+            "items": [_serialize_memory(m, runtime) for m in page],
+            "next_cursor": next_cursor,
+        }
+
+    @app.post("/api/v1/memories", status_code=201)
+    def create_memory(req: MemoryCreateRequest):
+        res = runtime.memory.write_memory(
+            mem_key=req.mem_key,
+            kind=req.kind,
+            value=req.value,
+            scope_type=req.scope_type,
+            scope_id=req.scope_id,
+            source_ref="api:user_confirmed",
+            sensitivity=req.sensitivity,
+            confirm=True,
+            expires_at=req.expires_at,
+        )
+        return {
+            "outcome": res.outcome,
+            "memory": _serialize_memory(res.entry, runtime),
+        }
+
+    @app.get("/api/v1/memories/{memory_id}")
+    def get_memory(memory_id: str):
+        return _serialize_memory(runtime.memory.get_memory(memory_id), runtime)
+
+    @app.patch("/api/v1/memories/{memory_id}")
+    def patch_memory(memory_id: str, req: MemoryPatchRequest):
+        updated = runtime.memory.update_memory(
+            memory_id,
+            expected_revision=req.expected_revision,
+            value=req.value,
+            accept_conflict=req.accept_conflict,
+            expires_at=req.expires_at,
+        )
+        return _serialize_memory(updated, runtime)
+
+    @app.delete("/api/v1/memories/{memory_id}")
+    def delete_memory(memory_id: str):
+        deleted = runtime.memory.delete_memory(memory_id)
+        if not deleted:
+            raise ApplyAgentError(
+                code="RESOURCE_NOT_FOUND",
+                safe_message=f"Memory entry '{memory_id}' not found",
+            )
+        return {"deleted": True, "memory_id": memory_id}
+
+    # --- Tasks Lifecycle, Control, Answers, Review, Approve, Verify (07_DB §7) ---
+
+    @app.post("/api/v1/tasks", status_code=201)
+    def create_task(
+        req: TaskCreateRequest,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ):
+        route = "POST /api/v1/tasks"
+        digest = compute_request_digest(req.model_dump())
+        if idempotency_key:
+            cached = runtime.idempotency.lookup(
+                route=route, request_key=idempotency_key, request_digest=digest
+            )
+            if cached is not None:
+                return JSONResponse(status_code=cached.status_code, content=cached.response_body)
+
+        origin, _ = normalize_apply_url(
+            req.apply_url, allow_loopback=runtime.allow_explicit_loopback
+        )
+        imp = runtime.registry.import_job(
+            company_name=req.company_name,
+            title=req.title,
+            apply_url=req.apply_url,
+            company_id=req.company_id,
+            external_id=req.external_id,
+            batch_name=req.batch_name,
+            allow_loopback=runtime.allow_explicit_loopback,
+        )
+        if imp.duplicate_warning is not None and not req.confirm_duplicate:
+            return _error_response(
+                409,
+                code="DUPLICATE_APPLICATION",
+                message=imp.duplicate_warning.safe_message,
+                details={
+                    "existing_job_id": imp.duplicate_warning.existing_job_id,
+                    "existing_task_id": imp.duplicate_warning.existing_task_id,
+                    "existing_result": imp.duplicate_warning.existing_result,
+                },
+            )
+
+        task_id = f"task-{uuid.uuid4().hex[:12]}"
+        url_ref = runtime.register_task_urls(task_id, imp.job.apply_url)
+        app_key = req.application_key or _derive_application_key(imp.job.apply_url, imp.job.id)
+        task = runtime.store.create_task(
+            task_id=task_id,
+            job_ref=imp.job.id,
+            profile_fixture_ref=req.resume_version_id or "live:default",
+            apply_url_ref=url_ref,
+            allowed_origin=origin,
+            form_type=req.form_type,
+            application_key=app_key,
+        )
+        body = {
+            "task_id": task.id,
+            "job_id": imp.job.id,
+            "state": task.state.value,
+            "revision": task.revision,
+            "duplicate_warning": (
+                imp.duplicate_warning.code if imp.duplicate_warning else None
+            ),
+        }
+        if idempotency_key:
+            runtime.idempotency.save(
+                route=route,
+                request_key=idempotency_key,
+                request_digest=digest,
+                status_code=201,
+                response_body=body,
+            )
+        return JSONResponse(status_code=201, content=body)
+
+    @app.get("/api/v1/tasks")
+    def list_tasks(
+        state: str | None = None,
+        limit: int = Query(default=30, ge=1, le=100),
+        cursor: str | None = None,
+    ):
+        rows = runtime.store.list_tasks(state=state, limit=limit + 1, cursor=cursor)
+        page = rows[:limit]
+        next_cursor = page[-1].created_at if len(rows) > limit else None
+        return {
+            "items": [_serialize_task(t, runtime) for t in page],
+            "next_cursor": next_cursor,
+        }
+
+    @app.get("/api/v1/tasks/{task_id}")
+    def get_task(task_id: str):
+        task = runtime.store.get_task(task_id)
+        pending_reqs = runtime.store.list_human_requests(task_id, status="pending")
+        latest_rev = runtime.store.get_latest_review(task_id)
+        data = _serialize_task(task, runtime)
+        data["pending_request_count"] = len(pending_reqs)
+        data["latest_review_id"] = latest_rev.id if latest_rev else None
+        data["latest_review_status"] = latest_rev.status if latest_rev else None
+        return data
+
+    @app.post("/api/v1/tasks/{task_id}/start", status_code=202)
+    def start_task(task_id: str, req: ExpectedRevisionRequest):
+        claimed = runtime.worker.request_start(
+            task_id, expected_revision=req.expected_revision
+        )
+        return _serialize_task(claimed, runtime)
+
+    @app.post("/api/v1/tasks/{task_id}/pause", status_code=202)
+    def pause_task(task_id: str, req: ExpectedRevisionRequest):
+        updated = runtime.worker.request_pause(
+            task_id, expected_revision=req.expected_revision
+        )
+        return _serialize_task(updated, runtime)
+
+    @app.post("/api/v1/tasks/{task_id}/resume", status_code=202)
+    def resume_task(task_id: str, req: ExpectedRevisionRequest):
+        updated = runtime.worker.request_resume(
+            task_id, expected_revision=req.expected_revision
+        )
+        return _serialize_task(updated, runtime)
+
+    @app.post("/api/v1/tasks/{task_id}/cancel", status_code=202)
+    def cancel_task(task_id: str, req: ExpectedRevisionRequest):
+        updated = runtime.worker.request_cancel(
+            task_id, expected_revision=req.expected_revision
+        )
+        return _serialize_task(updated, runtime)
+
+    @app.post("/api/v1/tasks/{task_id}/retry", status_code=202)
+    def retry_task(task_id: str, req: ExpectedRevisionRequest):
+        updated = runtime.worker.request_retry(
+            task_id, expected_revision=req.expected_revision
+        )
+        return _serialize_task(updated, runtime)
+
+    @app.get("/api/v1/tasks/{task_id}/requests")
+    def list_task_requests(task_id: str, status: str | None = "pending"):
+        runtime.store.get_task(task_id)  # 404 check
+        reqs = runtime.store.list_human_requests(
+            task_id, status=None if status == "all" else status
+        )
+        return {
+            "items": [
+                {
+                    "request_id": r.id,
+                    "kind": r.kind,
+                    "field_key": r.field_key,
+                    "field_label": r.field_label,
+                    "required": r.required,
+                    "status": r.status,
+                    "remember_scope": r.remember_scope,
+                    "created_at": r.created_at,
+                    "resolved_at": r.resolved_at,
+                }
+                for r in reqs
+            ]
+        }
+
+    @app.post("/api/v1/tasks/{task_id}/answers", status_code=202)
+    def answer_human_request(
+        task_id: str,
+        req: HumanAnswerRequest,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ):
+        route = f"POST /api/v1/tasks/{task_id}/answers"
+        digest = compute_request_digest(req.model_dump())
+        if idempotency_key:
+            cached = runtime.idempotency.lookup(
+                route=route, request_key=idempotency_key, request_digest=digest
+            )
+            if cached is not None:
+                return JSONResponse(status_code=cached.status_code, content=cached.response_body)
+
+        task = runtime.store.get_task(task_id)
+        all_reqs = runtime.store.list_human_requests(task_id)
+        target_req = next((r for r in all_reqs if r.id == req.request_id), None)
+        if target_req is None:
+            raise ApplyAgentError(
+                code="RESOURCE_NOT_FOUND",
+                safe_message=f"Human request '{req.request_id}' not found",
+            )
+
+        answer_ref = f"live:{target_req.field_key}"
+        # Idempotent duplicate answer guard (07_DB §11): do NOT write a second memory if already resolved!
+        if target_req.status != "resolved":
+            scope_id = (
+                "global"
+                if req.remember_scope == "profile"
+                else (task.job_ref if req.remember_scope == "job_scope" else task_id)
+            )
+            runtime.memory.write_memory(
+                mem_key=target_req.field_key,
+                kind="private" if req.sensitivity.value != "public" else "preference",
+                value=req.answer,
+                scope_type=req.remember_scope,
+                scope_id=scope_id,
+                source_ref=f"human_answer:{task_id}:{req.request_id}",
+                sensitivity=req.sensitivity,
+                confirm=True,
+                allow_overwrite=True,
+                expires_at=req.expires_at,
+            )
+
+        resolved_req, updated_task = runtime.store.resolve_human_request(
+            task_id=task_id,
+            request_id=req.request_id,
+            answer_ref=answer_ref,
+            remember_scope=req.remember_scope,
+            expected_task_revision=req.expected_revision,
+        )
+        body = {
+            "request_id": resolved_req.id,
+            "request_status": resolved_req.status,
+            "task_id": updated_task.id,
+            "state": updated_task.state.value,
+            "revision": updated_task.revision,
+        }
+        if idempotency_key:
+            runtime.idempotency.save(
+                route=route,
+                request_key=idempotency_key,
+                request_digest=digest,
+                status_code=202,
+                response_body=body,
+            )
+        return JSONResponse(status_code=202, content=body)
+
+    @app.get("/api/v1/tasks/{task_id}/review")
+    def get_task_review(task_id: str):
+        runtime.store.get_task(task_id)
+        snap = runtime.store.get_latest_review(task_id)
+        if snap is None:
+            raise ApplyAgentError(
+                code="RESOURCE_NOT_FOUND",
+                safe_message=f"No review snapshot available for task '{task_id}'",
+            )
+        return {
+            "review_id": snap.id,
+            "task_id": snap.task_id,
+            "review_revision": snap.revision,
+            "target_origin": snap.target_origin,
+            "digest": snap.digest,
+            "status": snap.status,
+            "expires_at": snap.expires_at,
+            "manifest": runtime.redaction.sanitize_payload(snap.manifest),
+        }
+
+    @app.post("/api/v1/tasks/{task_id}/approve", status_code=202)
+    def approve_task_review(
+        task_id: str,
+        req: ReviewApproveRequest,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ):
+        route = f"POST /api/v1/tasks/{task_id}/approve"
+        digest = compute_request_digest(req.model_dump())
+        if idempotency_key:
+            cached = runtime.idempotency.lookup(
+                route=route, request_key=idempotency_key, request_digest=digest
+            )
+            if cached is not None:
+                return JSONResponse(status_code=cached.status_code, content=cached.response_body)
+
+        approved = runtime.worker.request_approve_and_submit(
+            task_id,
+            review_id=req.review_id,
+            expected_digest=req.digest,
+            expected_revision=req.expected_revision,
+        )
+        body = {
+            "review_id": approved.id,
+            "status": approved.status,
+            "accepted": True,
+            "note": "Authorization accepted; final submission is being executed and verified asynchronously",
+        }
+        if idempotency_key:
+            runtime.idempotency.save(
+                route=route,
+                request_key=idempotency_key,
+                request_digest=digest,
+                status_code=202,
+                response_body=body,
+            )
+        return JSONResponse(status_code=202, content=body)
+
+    @app.post("/api/v1/tasks/{task_id}/verify", status_code=202)
+    def verify_task_submission(task_id: str, req: ExpectedRevisionRequest):
+        task = runtime.worker.request_verify_only(
+            task_id, expected_revision=req.expected_revision
+        )
+        return {
+            "task_id": task.id,
+            "state": task.state.value,
+            "revision": task.revision,
+            "verification_queued": True,
+        }
+
+    # --- Persistent SSE Event Stream (S03-05 / 07_DB §8) ---
+
+    @app.get("/api/v1/tasks/{task_id}/events")
+    async def stream_task_events(
+        task_id: str,
+        request: Request,
+        last_event_id_header: str | None = Header(default=None, alias="Last-Event-ID"),
+        last_event_id: int | None = Query(default=None, ge=0),
+        follow: bool = Query(default=True),
+        max_events: int | None = Query(default=None, ge=1, le=500),
+        idle_timeout_s: float = Query(default=30.0, ge=0.05, le=300.0),
+    ):
+        runtime.store.get_task(task_id)  # 404 check before opening stream
+
+        cursor = 0
+        if last_event_id_header and last_event_id_header.strip().isdigit():
+            cursor = int(last_event_id_header.strip())
+        elif last_event_id is not None:
+            cursor = last_event_id
+
+        async def _event_gen():
+            nonlocal cursor
+            emitted = 0
+            heartbeat_interval = runtime.config.sse_heartbeat_seconds
+            poll_interval = 0.05
+            loop = asyncio.get_running_loop()
+            last_activity = loop.time()
+            last_heartbeat = loop.time()
+
+            while True:
+                if await request.is_disconnected():
+                    break
+
+                batch = runtime.store.list_events(
+                    task_id, after_event_id=cursor, limit=200
+                )
+                for ev in batch:
+                    yield _format_sse_frame(ev, runtime)
+                    cursor = ev.event_id
+                    emitted += 1
+                    last_activity = loop.time()
+                    last_heartbeat = loop.time()
+                    if max_events is not None and emitted >= max_events:
+                        return
+
+                if not follow:
+                    return
+
+                task = runtime.store.get_task(task_id)
+                if task.state in _TERMINAL_STATES and not batch:
+                    return
+
+                now = loop.time()
+                if now - last_heartbeat >= heartbeat_interval:
+                    yield ": heartbeat\n\n"
+                    last_heartbeat = now
+
+                if now - last_activity >= idle_timeout_s:
+                    return
+
+                await asyncio.sleep(poll_interval)
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    # --- Application Records (FR-09) ---
+
+    @app.get("/api/v1/applications")
+    def list_applications(
+        limit: int = Query(default=30, ge=1, le=100),
+        cursor: str | None = None,
+    ):
+        rows = runtime.store.list_application_records(limit=limit + 1, cursor=cursor)
+        page = rows[:limit]
+        next_cursor = page[-1].submitted_at if len(rows) > limit else None
+        return {
+            "items": [
+                {
+                    "id": a.id,
+                    "task_id": a.task_id,
+                    "job_ref": a.job_ref,
+                    "application_key": a.application_key,
+                    "result": a.result,
+                    "receipt_id": a.receipt_id,
+                    "submitted_at": a.submitted_at,
+                    "evidence": runtime.redaction.sanitize_payload(a.evidence),
+                }
+                for a in page
+            ],
+            "next_cursor": next_cursor,
+        }
+
+    return app
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="ApplyAgent Local REST/SSE API Server")
+    parser.add_argument("--host", default="127.0.0.1", help="Loopback bind host (127.0.0.1 only)")
+    parser.add_argument("--port", type=int, default=18787)
+    parser.add_argument("--app-data-dir", default="app-data")
+    parser.add_argument("--headed", action="store_true")
+    parser.add_argument("--allow-loopback-jobs", action="store_true")
+    args = parser.parse_args()
+
+    if args.host not in ("127.0.0.1", "localhost"):
+        raise SystemExit("SECURITY ERROR: ApplyAgent API server may only bind to 127.0.0.1/localhost.")
+
+    cfg = AppConfig(
+        app_data_dir=Path(args.app_data_dir),
+        api_host=args.host,
+        api_port=args.port,
+        headless=not args.headed,
+    )
+    runtime = AppRuntime(
+        config=cfg,
+        allow_explicit_loopback=args.allow_loopback_jobs,
+    )
+    app = create_app(runtime)
+    print(f"ApplyAgent Local API listening on http://{args.host}:{args.port}/api/v1", flush=True)
+    print(f"Session Token (local use only): {runtime.session_token}", flush=True)
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

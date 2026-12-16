@@ -1,0 +1,102 @@
+"""Strict Pydantic request/response DTOs for ApplyAgent Local REST API (07_DB §7)."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import Field
+
+from backend.app.domain.models import SensitivityLevel, StrictModel
+
+
+class ErrorDetail(StrictModel):
+    code: str
+    message: str
+    retryable: bool = False
+    trace_id: str
+    details: dict[str, Any] | None = None
+
+
+class ErrorEnvelope(StrictModel):
+    error: ErrorDetail
+
+
+class CompanyCreateRequest(StrictModel):
+    name: str = Field(min_length=1, max_length=200)
+    category: str = Field(min_length=1, max_length=64)
+    industry: str = Field(min_length=1, max_length=100)
+    career_url: str = Field(min_length=8, max_length=1024)
+    source: str = Field(default="manual", min_length=1, max_length=100)
+    group_name: str | None = Field(default=None, max_length=200)
+    ats_hint: str | None = Field(default=None, max_length=64)
+
+
+class JobImportRequest(StrictModel):
+    company_name: str = Field(min_length=1, max_length=200)
+    title: str = Field(min_length=1, max_length=200)
+    apply_url: str = Field(min_length=8, max_length=2048)
+    company_id: str | None = None
+    external_id: str | None = Field(default=None, max_length=120)
+    batch_name: str | None = Field(default=None, max_length=120)
+    location: str | None = Field(default=None, max_length=120)
+    source: str = Field(default="manual_url", max_length=64)
+
+
+class ProfileFieldPatchRequest(StrictModel):
+    value: str = Field(min_length=1, max_length=4000)
+    expected_revision: int = Field(ge=0)
+    sensitivity: SensitivityLevel | None = None
+    expires_at: str | None = None
+
+
+class ProfileRevisionConfirmRequest(StrictModel):
+    revision_id: str = Field(min_length=1, max_length=120)
+
+
+class MemoryCreateRequest(StrictModel):
+    mem_key: str = Field(min_length=1, max_length=120)
+    kind: Literal["profile", "private", "preference", "semantic", "episodic"] = "preference"
+    value: str = Field(min_length=1, max_length=4000)
+    scope_type: Literal["task_only", "job_scope", "profile"] = "profile"
+    scope_id: str = Field(default="global", min_length=1, max_length=120)
+    sensitivity: SensitivityLevel = SensitivityLevel.PUBLIC
+    expires_at: str | None = None
+
+
+class MemoryPatchRequest(StrictModel):
+    expected_revision: int = Field(ge=1)
+    value: str | None = Field(default=None, min_length=1, max_length=4000)
+    accept_conflict: bool | None = None
+    expires_at: str | None = None
+
+
+class TaskCreateRequest(StrictModel):
+    apply_url: str = Field(min_length=8, max_length=2048)
+    company_name: str = Field(default="未知企业", min_length=1, max_length=200)
+    title: str = Field(default="校招岗位", min_length=1, max_length=200)
+    resume_version_id: str | None = Field(default=None, max_length=120)
+    form_type: Literal["standard", "dynamic", "multistep"] = "standard"
+    application_key: str | None = Field(default=None, max_length=120)
+    company_id: str | None = None
+    external_id: str | None = Field(default=None, max_length=120)
+    batch_name: str | None = Field(default=None, max_length=120)
+    confirm_duplicate: bool = False
+
+
+class ExpectedRevisionRequest(StrictModel):
+    expected_revision: int = Field(ge=0)
+
+
+class HumanAnswerRequest(StrictModel):
+    request_id: str = Field(min_length=1, max_length=120)
+    answer: str = Field(min_length=1, max_length=4000)
+    remember_scope: Literal["task_only", "job_scope", "profile"] = "task_only"
+    sensitivity: SensitivityLevel = SensitivityLevel.PUBLIC
+    expires_at: str | None = None
+    expected_revision: int = Field(ge=0)
+
+
+class ReviewApproveRequest(StrictModel):
+    review_id: str = Field(min_length=1, max_length=120)
+    digest: str = Field(min_length=8, max_length=128)
+    expected_revision: int = Field(ge=0)
