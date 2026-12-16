@@ -2,7 +2,7 @@
 状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；进入 Sprint 03 Kickoff & Planning（Gate A）。
 
 ## 当前迭代
-Sprint 03 / In Progress（`feat/s03-gate-b`，Gate A 已批准，实施 Gate B）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
+Sprint 03 / In Progress（`feat/s03-gate-c`，等待 Gate C 验收）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -119,3 +119,28 @@ Sprint 03 / In Progress（`feat/s03-gate-b`，Gate A 已批准，实施 Gate B�
   - 全量回归（Sprint 01 + Sprint 02 + Sprint 03 Gate B）：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **62 passed, 0 failed, 0 skipped**（耗时 `132.94s`）
 - **遗留问题与下一步**：Gate B 进入 `In Review`，等待负责人验收；批准后标记 `S03-01` ~ `S03-03` 为 `Done`，推进 Gate C（`S03-04` FastAPI 安全底座与 `/api/v1` REST API、`S03-05` 持久化 SSE 断线续传、`S03-06` LangGraph 混合 Agent 状态图）。
 - **评审结论 / 验收人**：已由项目负责人批准通过 Sprint 03 Gate B，标记 `S03-01` ~ `S03-03` 为 **Done**，推进 Gate C。
+
+### Sprint 03 Gate C（S03-04 ~ S03-06）
+- **日期 / 任务 ID / 状态 / commit**：
+  - 2026-12-16 / `S03-04`, `S03-05` / `In Review` / `bbb80b2`
+  - 2026-12-16 / `S03-06` / `In Review` / `a77e7df`
+- **实际改动与设计依据**：
+  - **`S03-04` & `S03-05`（`bbb80b2`）**：实现 `backend/app/api/{schemas,security,runtime,server}.py`（严格遵循 `07_DB` §7–8 与 ADR-006）：强制 loopback 监听、每次启动随机 `session_token`（`401 AUTH_REQUIRED`）、严格 `Host`/`Origin` 中间件防 DNS rebinding 与跨站劫持（`403 POLICY_DENIED`）、统一错误信封（`400/401/403/404/409/413/415/422/503`）、`Idempotency-Key` 回放与 `409` 摘要冲突、全量 `/api/v1` 端点（企业/岗位/PDF 简历/档案修订/附件/记忆 CRUD+FTS5/任务生命周期/人工回答/审核/审批/核验/投递记录）与原生 `StreamingResponse` 持久化 SSE（`Last-Event-ID` 断线续传无重复、`: heartbeat` 心跳、每帧出站 canary 拦截）；编写 `tests/integration/test_api_rest_and_sse.py`。
+  - **`S03-06`（`a77e7df`）**：基于官方 `langgraph==1.3.3` + `SqliteSaver` 实现 `backend/app/agent/{state,graph}.py`（严格遵循 `08_Agent` §3–7 与 ADR-008）：脱敏 `AgentState` 仅存受控引用并经 `assert_state_sanitized()` 二次校验；确定性映射优先，未映射字段委派脱敏 `ContextBuilder` + 可插拔 `BasePlannerProvider`；**关键工程验证与防护**：在 `_node_human` 中依据确定性 `request_key` 判断 `req.status == "pending"` 后才切换 `waiting_human`，有效防止 LangGraph `Command(resume=...)` 从节点开头重放时将已恢复的 `running` 任务误切回 `waiting_human`（实证落实 `08_Agent` §4）；独立 `verify_ready_for_review()` 门禁拦截模型过早 `ready_for_review` 与越权 `submit`；编写 `tests/integration/test_langgraph_hybrid_agent.py`（覆盖 **AGT01 / AGT02**，提供 `make_langgraph_worker_runner` 接入单任务 Worker）。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 全量回归（Sprint 01 + Sprint 02 + Sprint 03 Gate B + Gate C）：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **66 passed, 0 failed, 0 skipped**（耗时 `141.26s`）
+- **遗留问题与下一步**：Gate C 进入 `In Review`，等待负责人验收；批准后将 `S03-04` ~ `S03-06` 标记为 `Done` 并推进 Gate D（`S03-07` API + Worker + LangGraph 全链路集成与跨库对账测试、`S03-08` `eval.run --suite sprint03` 14 案例独立评测、服务启动演示与文档同步）。
+- **评审结论 / 验收人**：待负责人评审。
+
+### Sprint 03 Gate C 评审修复（高/中危 4 项）
+- **日期 / 任务 ID / 状态 / commit**：2026-12-16 / Gate C 评审修复 / 工作区修改（未提交）
+- **实际改动与设计依据**：
+  - **`backend/app/agent/graph.py`（崩溃恢复误判 interrupt 修复）**：`run_until_review_or_wait` 仅当 `snapshot.interrupts` 非空时才 `Command(resume=...)`；实测崩溃后的 checkpoint 同样 `snapshot.next` 非空但 `interrupts=()`，旧逻辑会误消费 `interrupt()` 跳过人工门禁，现改为以全新 `initial_agent_state` 重跑（澄清新状态后重新观察）。
+  - **`backend/app/agent/graph.py`（plan rationale canary 防护）**：新增 `_node_plan` 包装调用 `assert_state_sanitized`，所有 plan 更新（含模型生成的 `rationale`）落盘 `checkpoints.sqlite` 前统一 canary 二次校验。
+  - **`backend/app/agent/graph.py`（Worker runner 上下文缓存修复）**：`make_langgraph_worker_runner` 缓存改为 `(ctx, agent)` 并按 `ctx` 身份校验，避免 Worker 终态关闭会话/重试新建 `_LiveBrowserContext` 后复用指向已关闭 Playwright 会话的旧 agent。
+  - **`backend/app/api/server.py` + `backend/app/memory/memory_service.py`（人工回答校验顺序修复）**：`POST /api/v1/tasks/{id}/answers` 在写记忆前校验 request 状态与 `expected_revision`（进程内 `threading.Lock` 串行化「写记忆 + resolve」），避免 409 仍落记忆与并发双写；已 resolved 请求仅相同答案幂等返回 202，不同答案返回 `409 STATE_CONFLICT`（`get_entry_by_source_ref` 按 `source_ref` 比对原答案）。
+  - **回归测试**：新增 `test_langgraph_crashed_run_without_pending_interrupt_reenters_human_gate`、`test_langgraph_plan_rationale_canary_is_rejected_before_checkpoint`、`test_langgraph_worker_runner_end_to_end_wait_review_submit`（AGT04，经 `SingleTaskWorker` 全链路 wait→review→approve→submit），并扩展 `test_api_full_e2e_rest_sse_resume_and_oracle`（过期 revision 409 不落记忆、重复不同答案 409、相同答案幂等单条记忆）。
+- **测试命令、退出码、通过/失败/跳过**：
+  - Gate C 集成测试：`.venv\Scripts\python.exe -m pytest tests/integration/test_api_rest_and_sse.py tests/integration/test_langgraph_hybrid_agent.py -q` → 退出码 `0` → **7 passed**（25.25s）
+  - 全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **69 passed, 0 failed, 0 skipped**（198.35s）
+- **遗留问题与下一步**：低优先级评审建议（SSE 事件 `revision` 字段、`follow=false` 200 条上限、`Last-Event-ID` 非数字回退、Idempotency-Key 并发原子性、`resume_version_id` 存在性校验、PATCH 记忆 id 变化、`/docs` 无需 token 等）记录留待 `S03-07`/`S03-08` 处理；改动尚未提交 commit。

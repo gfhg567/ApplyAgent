@@ -17,9 +17,9 @@
 | S03-01 | 锁定 LangGraph 依赖、`0003` 数据库迁移与独立 `checkpoints.sqlite` | 无 | 从 0002 无损备份升级、幂等迁移、LangGraph `SqliteSaver` `interrupt/resume` 实测通过 | Done |
 | S03-02 | 事务化 `task_events` 写入与 `IdempotencyStore` | 01 | 状态/动作与事件同事务落库、零 canary、幂等回放与 `409` 冲突检测 | Done |
 | S03-03 | 线程隔离单任务 Worker（ADR-007） | 02 | 并发 `start` 仅 1 领取、非阻塞异步执行、安全边界 `pause`/`cancel` 与启动对账 | Done |
-| S03-04 | FastAPI 安全底座与 `/api/v1` 全量 REST 接口（`07_DB` §7） | 02, 03 | 401/403 安全拦截、CRUD/控制/审核/审批/核验、cursor 分页与 OpenAPI 契约 | In Progress |
-| S03-05 | 持久化 SSE 事件流与 `Last-Event-ID` 断线续传（`07_DB` §8） | 03, 04 | 断线补齐无重复、心跳、全事件载荷零 canary 泄漏 | In Progress |
-| S03-06 | LangGraph 混合 Agent 状态图与可插拔 LLM 编排（`08_Agent`） | 01, 03 | 脱敏 `AgentState`、`interrupt/Command`、确定性+Replay LLM 混编、拦截越权 `submit` 与注入 | Todo |
+| S03-04 | FastAPI 安全底座与 `/api/v1` 全量 REST 接口（`07_DB` §7） | 02, 03 | 401/403 安全拦截、CRUD/控制/审核/审批/核验、cursor 分页与 OpenAPI 契约 | In Review |
+| S03-05 | 持久化 SSE 事件流与 `Last-Event-ID` 断线续传（`07_DB` §8） | 03, 04 | 断线补齐无重复、心跳、全事件载荷零 canary 泄漏 | In Review |
+| S03-06 | LangGraph 混合 Agent 状态图与可插拔 LLM 编排（`08_Agent`） | 01, 03 | 脱敏 `AgentState`、`interrupt/Command`、确定性+Replay LLM 混编、拦截越权 `submit` 与注入 | In Review |
 | S03-07 | API + Worker + LangGraph 全链路集成、并发与安全回归 | 05, 06 | 覆盖 `07_DB` §11 全部验收与跨库对账测试 | Todo |
 | S03-08 | `eval.run --suite sprint03`（14 案例）、本地服务入口与文档同步 | 07 | Sprint 01/02/03 全通过、脱敏评测报告与 PowerShell 复现命令 | Todo |
 
