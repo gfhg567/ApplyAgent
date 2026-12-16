@@ -14,10 +14,10 @@
 ## 2. Backlog 与依赖
 | ID | 任务 | 依赖 | 验收证据 | 状态 |
 |---|---|---|---|---|
-| S02-01 | 依赖锁定（cryptography/keyring/pymupdf）与 0002 数据库迁移 | 无 | 从 0001 旧库无损备份升级、幂等迁移、8 张新表外键与 FTS5 生效 | In Review |
-| S02-02 | 加密 Private Vault（AES-GCM + OS Keyring + 加密附件） | 01 | V01/V02：AAD 防篡改、keyring 不可用拒降级、全链路零 canary 明文 | In Review |
-| S02-03 | PDF 简历解析与版本化档案（FR-01） | 01, 02 | P01/P02/P03：页码证据、扫描件识别、重复导入不覆盖已确认字段 | In Review |
-| S02-04 | 持续记忆与 FTS5 trigram 检索（FR-03） | 02, 03 | M01–M05：跨任务复用、过期失效、岗位隔离、冲突不静默覆盖、删除清 FTS | In Review |
+| S02-01 | 依赖锁定（cryptography/keyring/pymupdf）与 0002 数据库迁移 | 无 | 从 0001 旧库无损备份升级、幂等迁移、8 张新表外键与 FTS5 生效 | Done |
+| S02-02 | 加密 Private Vault（AES-GCM + OS Keyring + 加密附件） | 01 | V01/V02：AAD 防篡改、keyring 不可用拒降级、全链路零 canary 明文 | Done |
+| S02-03 | PDF 简历解析与版本化档案（FR-01） | 01, 02 | P01/P02/P03：页码证据、扫描件识别、重复导入不覆盖已确认字段 | Done |
+| S02-04 | 持续记忆与 FTS5 trigram 检索（FR-03） | 02, 03 | M01–M05：跨任务复用、过期失效、岗位隔离、冲突不静默覆盖、删除清 FTS | Done |
 | S02-05 | 执行器接入真实 Vault/Profile/Memory 闭环 | 04, 06 | 跨两岗填表复用长期记忆且薪资/到岗时间隔离 | Todo |
 | S02-06 | 企业官网目录与岗位去重（FR-04 P0 / FR-05） | 01 | C01/C02：官网目录筛选、重复投递预警、同企不同岗不误合并 | Todo |
 | S02-07 | 脱敏 ContextBuilder 与 Provider/ActionPlan 契约 | 05 | A01/A02：双向脱敏、预算裁剪、严格 schema 校验、离线 Replay 验通 | Todo |

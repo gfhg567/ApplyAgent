@@ -58,10 +58,10 @@ Sprint 02 / In Progress（`feat/s02-gate-b`）；Sprint 01（`S01-01` ~ `S01-10`
 
 ### Sprint 02 Gate B（S02-01 ~ S02-04）
 - **日期 / 任务 ID / 状态 / commit**：
-  - 2026-12-16 / `S02-01` / `In Review` / `4341afb`
-  - 2026-12-16 / `S02-02` / `In Review` / `6bb3042`
-  - 2026-12-16 / `S02-03` / `In Review` / `1ba874d`
-  - 2026-12-16 / `S02-04` / `In Review` / `a9aa87a`
+  - 2026-12-16 / `S02-01` / `Done` / `4341afb`
+  - 2026-12-16 / `S02-02` / `Done` / `6bb3042`
+  - 2026-12-16 / `S02-03` / `Done` / `1ba874d`
+  - 2026-12-16 / `S02-04` / `Done` / `a9aa87a`
 - **实际改动与设计依据**：
   - `S02-01`：落盘 `plans/SPRINT_02.md`，安装锁定 `cryptography==46.0.7`、`keyring==25.7.0`、`pymupdf==1.28.2`，编写无损增量迁移 `0002_sprint02_vault_profile_memory_registry.sql`（新增 `companies`/`jobs`/`vault_secrets`/`attachments`/`resume_versions`/`profile_fields`/`profile_revisions`/`memory_entries`/`memory_fts(trigram)`），验证从 `0001` 旧库自动备份升级。
   - `S02-02`：实现 `backend/app/vault/{crypto,keyring_store,service}.py`（AES-256-GCM 随机 96-bit nonce + AAD 绑定、Windows Credential Manager 实测往返、keyring 不可用时抛 `VAULT_UNAVAILABLE` 严禁明文降级、加密附件临时解密并自动清理，覆盖 **V01 / V02**）。
@@ -70,4 +70,4 @@ Sprint 02 / In Progress（`feat/s02-gate-b`）；Sprint 01（`S01-01` ~ `S01-10`
 - **测试命令、退出码、通过/失败/跳过**：
   - 全量回归（Sprint 01 + Sprint 02 Gate B）：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **47 passed, 0 failed, 0 skipped**（耗时 `95.53s`）
 - **遗留问题与下一步**：Gate C（`S02-05` 执行器接入真实 Vault/Profile/Memory 闭环、`S02-06` 企业官网目录与岗位去重、`S02-07` 脱敏 `ContextBuilder` 与 Provider/`ActionPlan` 契约）待 Gate B 验收后推进。
-- **评审结论 / 验收人**：待项目负责人验收 Sprint 02 Gate B（当前状态：`In Review`）。
+- **评审结论 / 验收人**：已由项目负责人批准通过 Sprint 02 Gate B，标记 `S02-01` ~ `S02-04` 为 **Done**，推进 Gate C。
