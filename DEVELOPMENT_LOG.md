@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 Gate A 已批准，Gate B 已通过负责人验收（S04-01、S04-02 **Done**，`feat/s04-gate-b`），**Gate C 已完成并处于 In Review**（分支 `feat/s04-gate-c`，S04-03 ~ S04-05，评审材料 `plans/SPRINT_04_GATE_C_REVIEW.md`）。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 Gate A 已批准，Gate B 已通过负责人验收（S04-01、S04-02 **Done**，`feat/s04-gate-b`），Gate C 已通过负责人验收（S04-03 ~ S04-05 **Done**，`feat/s04-gate-c`），**Gate D 实施中**（分支 `feat/s04-gate-d`，S04-06 ~ S04-08）。
 
 ## 当前迭代
-Sprint 04 / Gate C **In Review**（分支 `feat/s04-gate-c`，基于 `feat/s04-gate-b`）：S04-03（人工介入与投递审核）、S04-04（我的简历与个人档案）、S04-05（AI 记忆、企业岗位与投递记录）已实现并完成全链路 GUI E2E；Gate B S04-01/S04-02 已验收 **Done**；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
+Sprint 04 / Gate D **In Progress**（分支 `feat/s04-gate-d`，基于 `feat/s04-gate-c`）：S04-06（Electron 全面安全加固）、S04-07（自动化与安全回归：verifying 故障注入 GUI E2E、重复点击幂等、canary/令牌零泄漏审计、子进程清理与多窗口边界）、S04-08（演示脚本、文档与交付验收）；Gate C S04-03 ~ S04-05 已验收 **Done**；Gate B S04-01/S04-02 已验收 **Done**；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -276,4 +276,5 @@ Sprint 04 / Gate C **In Review**（分支 `feat/s04-gate-c`，基于 `feat/s04-g
   - Electron 全链路 E2E：`npm --prefix apps/desktop run test:e2e` → 退出码 `0` → **PASS**：真实 Electron + 本地 FastAPI + Mock ATS；上传合成 PDF 简历并全部确认（DOM 零 canary）；档案修订外部并发更新后 UI 保存触发 `409 VERSION_CONFLICT` 不覆盖并刷新，随后正常修订成功；创建多步任务（选择简历版本）→ 开始执行 → 待人工（28 条事件）；人工页面回答 `available_date=2027-03-01` 选择「长期保存」→ 自动续跑至待审核；审核清单展示脱敏字段/确认授权 → 提交成功（`succeeded`，revision 7）；投递记录显示 `verified_success`；记忆页按值检索 `2027-03-01` 命中，新建 `self_intro` 经 FTS 检索/编辑/删除，同键冲突写入后「保留旧值」解决；第二任务直接进入待审核且 `pending_request_count=0`、人工请求 0 条（记忆真实复用）；修改记忆使第二任务审核快照失效，页面显示「审核快照已失效」且授权按钮消失；从审核状态取消第二任务成功；企业目录与岗位列表可见已导入数据；重复投递弹窗提示并跳转原任务；关闭 Electron 后后端与 Mock ATS 进程退出且端口释放。
   - 后端全量回归：`.venv/Scripts/python.exe -m pytest -q` → 退出码 `0` → **77 passed**（259.27s）。首次回归中既有安全用例 `test_s01_multipart_upload_preserves_origin_redirect_and_attachment_restrictions` 因固定 150ms 等待在繁忙主机偶发未捕获重定向拦截事件；单独复跑通过（1.75s），并将该等待改为有界轮询（最长 2s，不降低断言标准）后重新全量回归通过。
   - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（全部通过，报告刷新，敏感泄漏 0）。
+- **评审结论 / 验收人**：2026-12-17 负责人确认并指示「先完成 Gate D」；`S04-03`、`S04-04`、`S04-05` 标记 **Done**。
 - **交付物 / 遗留问题**：完整 GUI 闭环已通过真实 Electron E2E；新增截图 `gate-c-01-resume-pending.png`、`gate-c-02-profile.png`、`gate-c-03-human-answer.png`、`gate-c-04-review.png`、`gate-c-05-approved-result.png`、`gate-c-06-applications.png`、`gate-c-07-memories.png`、`gate-c-08-memory-reuse.png`、`gate-c-10-stale-review.png`、`gate-c-09-companies.png` 并刷新 `01-workbench.png`、`02-tasks.png`、`03-task-detail-queued.png`、`04-task-detail-waiting-human.png`。遗留：真实故障注入（响应丢失→verifying→只读核验且不自动重提）GUI E2E、Electron 全面安全加固、安装包评估与最终交付验收留待 Gate D。工作区两个 fixture 文件 EOL 脏标记未纳入提交；既有安全测试的固定 150ms 等待已改为有界轮询以消除时序抖动（断言标准不变）。
