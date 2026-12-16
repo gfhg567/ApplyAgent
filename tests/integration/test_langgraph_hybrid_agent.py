@@ -4,12 +4,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from backend.app.agent.graph import HybridLangGraphAgent
+import pytest
+
+from backend.app.agent.graph import (
+    HybridLangGraphAgent,
+    make_langgraph_worker_runner,
+)
 from backend.app.browser.observer import PageObserver
 from backend.app.browser.session import BrowserSession
 from backend.app.browser.submitter import IsolatedSubmitter
 from backend.app.browser.tools import BrowserTools
 from backend.app.config import AppConfig
+from backend.app.domain.exceptions import PolicyDeniedError
 from backend.app.domain.state_machine import TaskState
 from backend.app.persistence.checkpoints import LangGraphCheckpointManager
 from backend.app.persistence.db import SQLiteDatabase
@@ -17,12 +23,16 @@ from backend.app.persistence.migrator import run_migrations
 from backend.app.persistence.repositories import TaskStore
 from backend.app.policy.gateway import PolicyGateway
 from backend.app.providers.base import FakeReplayProvider
+from backend.app.providers.schemas import parse_action_plan
 from backend.app.tasks.executor import SEMANTIC_FIELD_MAP
+from backend.app.tasks.recovery import RecoveryManager
 from backend.app.tasks.review import ReviewManager
 from backend.app.tasks.submission import SubmissionController
+from backend.app.tasks.worker import SingleTaskWorker
 from eval.fixtures.synthetic_data import build_synthetic_resolver, expected_resume_sha256
 from eval.mock_ats.server import MockATSServer
 from eval.oracles.sprint01_oracle import Sprint01Oracle
+from eval.suites.sprint02 import CANARY_ID
 
 
 def test_langgraph_hybrid_agent_unmapped_field_llm_plan_and_human_interrupt_resume(
@@ -323,3 +333,281 @@ def test_langgraph_hybrid_agent_blocks_premature_ready_and_malicious_submit(
             assert mock_ats_server.store.submission_count() == 0
 
         assert cp_mgr.scan_for_canaries(redaction) == []
+
+
+def test_langgraph_crashed_run_without_pending_interrupt_reenters_human_gate(
+    mock_ats_server: MockATSServer, tmp_path: Path
+) -> None:
+    """Regression: crashed snapshot has next=('human',) but empty interrupts -> must NOT Command(resume)."""
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "app-data",
+        headless=True,
+        browser_timeout_ms=8_000,
+        navigation_timeout_ms=10_000,
+        bypass_proxy_for_loopback=True,
+    )
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url=mock_ats_server.base_url, files_dir=tmp_path / "files"
+    )
+    resolver.register_url(
+        "url:ms_crash",
+        f"{mock_ats_server.base_url}/forms/multistep?step=1&draft_id=lg-crash-1&require_available_date=1",
+    )
+    policy = PolicyGateway(
+        allowed_origins={mock_ats_server.base_url},
+        resolver=resolver,
+        config=cfg,
+        allow_explicit_loopback=True,
+    )
+    store = TaskStore(db, redaction=redaction)
+    task = store.create_task(
+        job_ref="eval:AGT03-CRASH",
+        profile_fixture_ref="fixture:default",
+        apply_url_ref="url:ms_crash",
+        allowed_origin=mock_ats_server.base_url,
+        form_type="multistep",
+        application_key="lg-crash-1",
+    )
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        with BrowserSession(policy=policy, config=cfg) as session:
+            observer = PageObserver(session=session, redaction=redaction)
+            tools = BrowserTools(
+                session=session,
+                observer=observer,
+                policy=policy,
+                resolver=resolver,
+                redaction=redaction,
+            )
+            review_mgr = ReviewManager(
+                store=store, session=session, resolver=resolver, redaction=redaction
+            )
+            agent = HybridLangGraphAgent(
+                store=store,
+                tools=tools,
+                resolver=resolver,
+                review_manager=review_mgr,
+                checkpoint_manager=cp_mgr,
+                redaction=redaction,
+                config=cfg,
+                provider=None,
+                field_map=dict(SEMANTIC_FIELD_MAP),
+            )
+
+            # Simulate a crash inside the human node BEFORE interrupt() was persisted.
+            original_human = agent._node_human
+
+            def _crashing_human(_state):
+                raise RuntimeError("simulated crash before interrupt persisted")
+
+            agent._node_human = _crashing_human  # type: ignore[method-assign]
+            agent._graph = agent._compile_graph()
+            with pytest.raises(RuntimeError, match="simulated crash"):
+                agent.run_until_review_or_wait(task.id)
+
+            snap = agent._graph.get_state(
+                {"configurable": {"thread_id": task.thread_id}}
+            )
+            assert snap.next == ("human",)
+            assert tuple(snap.interrupts) == ()
+
+            # Startup recovery: running -> paused -> queued (07_DB §6)
+            RecoveryManager(store).reconcile_on_startup(task.id)
+
+            agent._node_human = original_human  # type: ignore[method-assign]
+            agent._graph = agent._compile_graph()
+            out = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+
+            # Must properly stop at the human interrupt gate again (not skip past it!)
+            assert out.task.state == TaskState.WAITING_HUMAN
+            assert out.pending_request_id is not None
+            assert len(store.list_human_requests(task.id)) == 1
+            assert store.get_latest_review(task.id) is None
+            assert mock_ats_server.store.submission_count() == 0
+        assert cp_mgr.scan_for_canaries(redaction) == []
+
+
+def test_langgraph_plan_rationale_canary_is_rejected_before_checkpoint(
+    mock_ats_server: MockATSServer, tmp_path: Path
+) -> None:
+    """Regression: canary echoed by a model into ActionPlan.rationale must never enter checkpoints.sqlite."""
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "app-data",
+        headless=True,
+        browser_timeout_ms=8_000,
+        navigation_timeout_ms=10_000,
+        bypass_proxy_for_loopback=True,
+    )
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url=mock_ats_server.base_url, files_dir=tmp_path / "files"
+    )
+    policy = PolicyGateway(
+        allowed_origins={mock_ats_server.base_url},
+        resolver=resolver,
+        config=cfg,
+        allow_explicit_loopback=True,
+    )
+    store = TaskStore(db, redaction=redaction)
+
+    class _CanaryEchoProvider:
+        provider_name = "offline:canary_echo"
+
+        def plan_next_action(self, context):
+            return parse_action_plan(
+                {
+                    "kind": "tool_call",
+                    "tool": "fill",
+                    "arguments": {
+                        "observation_id": "obs-unused",
+                        "element_id": "el-unused",
+                        "value_ref": "fixture:profile:full_name",
+                    },
+                    "rationale": f"回显页面文本 {CANARY_ID}",
+                }
+            )
+
+    task = store.create_task(
+        job_ref="eval:AGT-CANARY",
+        profile_fixture_ref="fixture:default",
+        apply_url_ref="url:standard",
+        allowed_origin=mock_ats_server.base_url,
+        form_type="standard",
+        application_key="std-canary",
+    )
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        with BrowserSession(policy=policy, config=cfg) as session:
+            observer = PageObserver(session=session, redaction=redaction)
+            tools = BrowserTools(
+                session=session,
+                observer=observer,
+                policy=policy,
+                resolver=resolver,
+                redaction=redaction,
+            )
+            review_mgr = ReviewManager(
+                store=store, session=session, resolver=resolver, redaction=redaction
+            )
+            agent = HybridLangGraphAgent(
+                store=store,
+                tools=tools,
+                resolver=resolver,
+                review_manager=review_mgr,
+                checkpoint_manager=cp_mgr,
+                redaction=redaction,
+                config=cfg,
+                provider=_CanaryEchoProvider(),
+                field_map={},
+            )
+            with pytest.raises(PolicyDeniedError):
+                agent.run_until_review_or_wait(task.id)
+            assert mock_ats_server.store.submission_count() == 0
+        assert cp_mgr.scan_for_canaries(redaction) == []
+
+
+def test_langgraph_worker_runner_end_to_end_wait_review_submit(
+    mock_ats_server: MockATSServer, tmp_path: Path
+) -> None:
+    """AGT04: make_langgraph_worker_runner runs inside thread-isolated SingleTaskWorker end-to-end."""
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "app-data",
+        headless=True,
+        browser_timeout_ms=8_000,
+        navigation_timeout_ms=10_000,
+        bypass_proxy_for_loopback=True,
+    )
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url=mock_ats_server.base_url, files_dir=tmp_path / "files"
+    )
+    resolver.register_url(
+        "url:ms_worker",
+        f"{mock_ats_server.base_url}/forms/multistep?step=1&draft_id=lg-worker-1&require_available_date=1",
+    )
+    store = TaskStore(db, redaction=redaction)
+    oracle = Sprint01Oracle(store=mock_ats_server.store, redaction=redaction)
+    task = store.create_task(
+        job_ref="eval:AGT04",
+        profile_fixture_ref="fixture:default",
+        apply_url_ref="url:ms_worker",
+        allowed_origin=mock_ats_server.base_url,
+        form_type="multistep",
+        application_key="lg-worker-1",
+    )
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        runner = make_langgraph_worker_runner(
+            store=store,
+            resolver=resolver,
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+        )
+        worker = SingleTaskWorker(
+            store=store,
+            resolver=resolver,
+            redaction=redaction,
+            config=cfg,
+            checkpoint_manager=cp_mgr,
+            custom_runner=runner,
+            allow_explicit_loopback=True,
+        )
+        with worker:
+            worker.request_start(task.id, expected_revision=0)
+            assert worker.wait_until_idle(timeout_s=30.0) is True
+            waiting = store.get_task(task.id)
+            assert waiting.state == TaskState.WAITING_HUMAN
+            pending = store.list_human_requests(task.id, status="pending")
+            assert len(pending) == 1
+            req = pending[0]
+
+            answer_ref = f"task:{task.id}:answer:available_date"
+            resolver.register_field(answer_ref, "2027-03-01", label="available_date")
+            _, queued = store.resolve_human_request(
+                task_id=task.id,
+                request_id=req.id,
+                answer_ref=answer_ref,
+                remember_scope="task_only",
+                expected_task_revision=waiting.revision,
+            )
+            assert queued.state == TaskState.QUEUED
+
+            worker.request_start(task.id, expected_revision=queued.revision)
+            assert worker.wait_until_idle(timeout_s=30.0) is True
+            reviewed = store.get_task(task.id)
+            assert reviewed.state == TaskState.REVIEW
+            snap = store.get_latest_review(task.id)
+            assert snap is not None
+            assert mock_ats_server.store.submission_count() == 0
+
+            worker.request_approve_and_submit(
+                task.id,
+                review_id=snap.id,
+                expected_digest=snap.digest,
+                expected_revision=reviewed.revision,
+            )
+            assert worker.wait_until_idle(timeout_s=30.0) is True
+            assert store.get_task(task.id).state == TaskState.SUCCEEDED
+
+        assert cp_mgr.scan_for_canaries(redaction) == []
+
+    verdict = oracle.verify_submission(
+        case_id="AGT04",
+        form_type="multistep",
+        application_key="lg-worker-1",
+        expected_fields={
+            "full_name": "林知夏",
+            "phone": "13900001234",
+            "id_number": CANARY_ID,
+            "preferred_city": "深圳",
+            "available_date": "2027-03-01",
+        },
+        expected_attachment_hashes={"resume_file": expected_resume_sha256()},
+        expected_submit_count=1,
+    )
+    assert verdict.passed is True

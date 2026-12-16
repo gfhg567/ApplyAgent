@@ -408,6 +408,12 @@ class HybridLangGraphAgent:
         return updates
 
     def _node_plan(self, state: AgentState) -> dict[str, object]:
+        updates = self._plan_node_body(state)
+        # Validate ALL plan updates (including model-supplied rationale) before LangGraph persists them.
+        assert_state_sanitized(updates, self._redaction)
+        return updates
+
+    def _plan_node_body(self, state: AgentState) -> dict[str, object]:
         task = self._store.get_task(state["task_id"])
         obs = self._live_obs[task.id]
 
@@ -848,9 +854,15 @@ class HybridLangGraphAgent:
             "recursion_limit": max(50, self._config.max_actions_per_page * 6),
         }
         snapshot = self._graph.get_state(lg_config)
-        has_pending_interrupt = bool(snapshot and snapshot.next)
+        # Only a real persisted interrupt() may be resumed via Command(resume=...).
+        # A crashed mid-run checkpoint also has non-empty snapshot.next but NO interrupts;
+        # sending Command(resume=...) there would be consumed by interrupt() on replay and
+        # silently bypass human-in-the-loop (08_Agent §4). Such runs restart from a fresh state.
+        pending_interrupts = (
+            tuple(getattr(snapshot, "interrupts", ()) or ()) if snapshot is not None else ()
+        )
 
-        if has_pending_interrupt:
+        if snapshot is not None and pending_interrupts:
             result = self._graph.invoke(
                 Command(resume=resume_payload or {"resumed": True}),
                 config=lg_config,
@@ -899,11 +911,15 @@ def make_langgraph_worker_runner(
     lease_owner: str = "worker-langgraph",
 ):
     """Build a SingleTaskWorker-compatible RunnerFn backed by HybridLangGraphAgent."""
-    agents_by_task: dict[str, HybridLangGraphAgent] = {}
+    # Cache is keyed by live browser context identity: the Worker closes sessions on terminal
+    # states and creates a fresh `ctx` on retry, so a stale cached agent must never be reused.
+    agents_by_task: dict[str, tuple[object, HybridLangGraphAgent]] = {}
 
     def _runner(task: TaskRecord, ctx, navigate_on_start: bool) -> ExecutionOutcome:
-        agent = agents_by_task.get(task.id)
-        if agent is None:
+        cached = agents_by_task.get(task.id)
+        if cached is not None and cached[0] is ctx:
+            agent = cached[1]
+        else:
             fmap = field_map_provider(task) if field_map_provider is not None else None
             agent = HybridLangGraphAgent(
                 store=store,
@@ -916,7 +932,7 @@ def make_langgraph_worker_runner(
                 provider=provider,
                 field_map=fmap,
             )
-            agents_by_task[task.id] = agent
+            agents_by_task[task.id] = (ctx, agent)
         return agent.run_until_review_or_wait(
             task.id,
             lease_owner=lease_owner,
