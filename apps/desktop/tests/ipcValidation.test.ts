@@ -1,0 +1,488 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest';
+import { IPC, type AppEnvironment } from '../shared/protocol';
+import { registerIpcHandlers } from '../electron/ipc';
+
+interface ApiEnvelope {
+  ok: boolean;
+  status?: number;
+  data?: Record<string, unknown>;
+  error?: { code: string; message: string };
+}
+
+interface RecordedCall {
+  method: string;
+  path: string;
+  opts: Record<string, unknown>;
+}
+
+type Handler = (event: unknown, ...args: unknown[]) => unknown;
+
+function createHarness(overrideRequest?: (method: string, path: string) => Promise<unknown>) {
+  const handlers = new Map<string, Handler>();
+  const calls: RecordedCall[] = [];
+  const ipcMain = {
+    handle(channel: string, listener: Handler) {
+      handlers.set(channel, listener);
+    },
+    removeHandler(channel: string) {
+      handlers.delete(channel);
+    },
+  };
+  const client = {
+    async request(method: string, path: string, opts: Record<string, unknown> = {}) {
+      calls.push({ method, path, opts });
+      if (overrideRequest) return overrideRequest(method, path);
+      return { ok: true, status: 200, data: { path } };
+    },
+    async openStream(_path: string, opts: { signal: AbortSignal }) {
+      return new Promise<Response>((_resolve, reject) => {
+        opts.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    },
+  };
+  const env: AppEnvironment = {
+    appVersion: '0.4.0',
+    mode: 'local-mock',
+    mockAtsBaseUrl: 'http://127.0.0.1:9',
+  };
+  const registration = registerIpcHandlers({
+    ipcMain: ipcMain as never,
+    client: client as never,
+    env,
+    maxUploadBytes: 5 * 1024 * 1024,
+    getWindow: () => null,
+  });
+  const invoke = async (channel: string, ...args: unknown[]): Promise<ApiEnvelope> => {
+    const listener = handlers.get(channel);
+    if (!listener) throw new Error(`no handler registered for ${channel}`);
+    return (await listener(null, ...args)) as ApiEnvelope;
+  };
+  return { handlers, calls, invoke, registration, env };
+}
+
+async function expectInvalid(
+  harness: ReturnType<typeof createHarness>,
+  channel: string,
+  ...args: unknown[]
+): Promise<void> {
+  const before = harness.calls.length;
+  const res = await harness.invoke(channel, ...args);
+  expect(res.ok, `${channel} should reject ${JSON.stringify(args)}`).toBe(false);
+  expect(res.error?.code).toBe('INVALID_INPUT');
+  expect(harness.calls.length).toBe(before);
+}
+
+const VALID_KEY = 'idem-key-12345678';
+const BYTES = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]);
+
+describe('IPC handler whitelist', () => {
+  it('registers exactly the fixed business channels and no generic proxy', () => {
+    const harness = createHarness();
+    const channels = [...harness.handlers.keys()].sort();
+    const expected = Object.values(IPC)
+      .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
+      .sort();
+    expect(channels).toEqual(expected);
+    expect(channels).toHaveLength(33);
+    for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
+      expect(channels).not.toContain(forbidden);
+    }
+    harness.registration.dispose();
+    expect(harness.handlers.size).toBe(0);
+  });
+});
+
+describe('IPC malicious / out-of-range / oversized input rejection', () => {
+  it('rejects malformed identifiers on every id-taking channel', async () => {
+    const h = createHarness();
+    const badIds: unknown[] = ['../secrets', 'a/b', 'a b', '', 123, null, 'a'.repeat(121), 'a.b', ['task-1']];
+    const channels = [
+      IPC.resumesGet,
+      IPC.profileConfirmRevision,
+      IPC.memoriesGet,
+      IPC.memoriesDelete,
+      IPC.tasksGet,
+      IPC.tasksStart,
+      IPC.tasksPause,
+      IPC.tasksResume,
+      IPC.tasksCancel,
+      IPC.tasksRetry,
+      IPC.tasksVerify,
+      IPC.tasksListRequests,
+      IPC.tasksAnswer,
+      IPC.tasksGetReview,
+      IPC.tasksApprove,
+    ];
+    for (const channel of channels) {
+      for (const bad of badIds) {
+        await expectInvalid(h, channel, bad, { expected_revision: 0 }, VALID_KEY);
+      }
+    }
+    h.registration.dispose();
+  });
+
+  it('rejects out-of-range, fractional, non-integer and missing expected_revision', async () => {
+    const h = createHarness();
+    const badInputs: unknown[] = [
+      null,
+      undefined,
+      [],
+      {},
+      { expected_revision: -1 },
+      { expected_revision: 1.5 },
+      { expected_revision: Number.NaN },
+      { expected_revision: Number.POSITIVE_INFINITY },
+      { expected_revision: 1_000_000_001 },
+      { expected_revision: '0' },
+    ];
+    for (const channel of [
+      IPC.tasksStart,
+      IPC.tasksPause,
+      IPC.tasksResume,
+      IPC.tasksCancel,
+      IPC.tasksRetry,
+      IPC.tasksVerify,
+    ]) {
+      for (const bad of badInputs) {
+        await expectInvalid(h, channel, 'task-abc123', bad);
+      }
+    }
+    for (const bad of badInputs) {
+      await expectInvalid(h, IPC.profilePatchField, 'field-1', { value: '深圳', ...(bad as object) });
+      await expectInvalid(h, IPC.tasksApprove, 'task-abc123', {
+        review_id: 'rev-1',
+        digest: 'abcdef1234567890',
+        ...(bad as object),
+      });
+    }
+    h.registration.dispose();
+  });
+
+  it('rejects oversized strings, invalid enums and missing fields across payload channels', async () => {
+    const h = createHarness();
+
+    // tasksCreate
+    const longUrl = `https://example.com/${'a'.repeat(2100)}`;
+    await expectInvalid(h, IPC.tasksCreate, { apply_url: 'short' }, VALID_KEY);
+    await expectInvalid(h, IPC.tasksCreate, { apply_url: longUrl }, VALID_KEY);
+    await expectInvalid(h, IPC.tasksCreate, {}, VALID_KEY);
+    await expectInvalid(h, IPC.tasksCreate, { apply_url: 123 }, VALID_KEY);
+    await expectInvalid(h, IPC.tasksCreate, null, VALID_KEY);
+    await expectInvalid(h, IPC.tasksCreate, [], VALID_KEY);
+    await expectInvalid(h, IPC.tasksCreate, { apply_url: 'https://example.com/apply' }, 'short');
+    await expectInvalid(h, IPC.tasksCreate, { apply_url: 'https://example.com/apply' }, 'bad/key/with/slash');
+    await expectInvalid(
+      h,
+      IPC.tasksCreate,
+      {
+        apply_url: 'https://example.com/apply',
+        title: 'x'.repeat(201),
+      },
+      VALID_KEY,
+    );
+    await expectInvalid(
+      h,
+      IPC.tasksCreate,
+      { apply_url: 'https://example.com/apply', form_type: 'evil' },
+      VALID_KEY,
+    );
+    await expectInvalid(
+      h,
+      IPC.tasksCreate,
+      { apply_url: 'https://example.com/apply', resume_version_id: '../secrets' },
+      VALID_KEY,
+    );
+    await expectInvalid(
+      h,
+      IPC.tasksCreate,
+      { apply_url: 'https://example.com/apply', confirm_duplicate: 'true' },
+      VALID_KEY,
+    );
+
+    // answers
+    await expectInvalid(h, IPC.tasksAnswer, 'task-1', { request_id: 'req-1', answer: '' }, VALID_KEY);
+    await expectInvalid(
+      h,
+      IPC.tasksAnswer,
+      'task-1',
+      { request_id: 'req-1', answer: 'x'.repeat(4001), expected_revision: 0 },
+      VALID_KEY,
+    );
+    await expectInvalid(
+      h,
+      IPC.tasksAnswer,
+      'task-1',
+      { request_id: 'req-1', answer: 'ok', remember_scope: 'everywhere', expected_revision: 0 },
+      VALID_KEY,
+    );
+    await expectInvalid(
+      h,
+      IPC.tasksAnswer,
+      'task-1',
+      { request_id: 'req-1', answer: 'ok', sensitivity: 'top-secret', expected_revision: 0 },
+      VALID_KEY,
+    );
+    await expectInvalid(
+      h,
+      IPC.tasksAnswer,
+      'task-1',
+      { request_id: 'req-1', answer: 'ok', expected_revision: 0 },
+      'bad key',
+    );
+
+    // approve
+    await expectInvalid(
+      h,
+      IPC.tasksApprove,
+      'task-1',
+      { review_id: 'rev-1', digest: 'short', expected_revision: 0 },
+      VALID_KEY,
+    );
+    await expectInvalid(
+      h,
+      IPC.tasksApprove,
+      'task-1',
+      { review_id: 'rev-1', digest: 'a'.repeat(129), expected_revision: 0 },
+      VALID_KEY,
+    );
+
+    // memories
+    await expectInvalid(h, IPC.memoriesCreate, { mem_key: 'k'.repeat(121), value: 'v' });
+    await expectInvalid(h, IPC.memoriesCreate, { mem_key: 'k', kind: 'evil', value: 'v' });
+    await expectInvalid(h, IPC.memoriesCreate, { mem_key: 'k', scope_type: 'evil', value: 'v' });
+    await expectInvalid(h, IPC.memoriesCreate, { mem_key: 'k', value: 'x'.repeat(4001) });
+    await expectInvalid(h, IPC.memoriesCreate, { mem_key: 'k', value: 'v', sensitivity: 'evil' });
+    await expectInvalid(h, IPC.memoriesPatch, 'mem-1', { expected_revision: 1 });
+    await expectInvalid(h, IPC.memoriesPatch, 'mem-1', { expected_revision: 1, value: 'x'.repeat(4001) });
+    await expectInvalid(h, IPC.memoriesPatch, 'mem-1', { expected_revision: 1, accept_conflict: 'yes' });
+    await expectInvalid(h, IPC.memoriesPatch, 'mem-1', { expected_revision: 0, value: 'ok' });
+
+    // profile
+    await expectInvalid(h, IPC.profilePatchField, 'field-1', { value: '', expected_revision: 0 });
+    await expectInvalid(h, IPC.profilePatchField, 'field-1', { value: 'x'.repeat(4001), expected_revision: 0 });
+    await expectInvalid(h, IPC.profilePatchField, 'field-1', {
+      value: 'ok',
+      expected_revision: 0,
+      sensitivity: 'evil',
+    });
+
+    // registry
+    await expectInvalid(h, IPC.companiesCreate, { name: '', category: 'c', industry: 'i', career_url: 'https://example.com' });
+    await expectInvalid(h, IPC.companiesCreate, { name: 'n', category: 'c', industry: 'i', career_url: 'short' });
+    await expectInvalid(h, IPC.jobsImport, { company_name: 'n', title: 'x'.repeat(201), apply_url: 'https://example.com/a' });
+    await expectInvalid(h, IPC.jobsImport, { company_name: 'n', title: 't', apply_url: 'short' });
+
+    // SSE
+    await expectInvalid(h, IPC.eventsSubscribe, {
+      taskId: '../secrets',
+      subscriptionId: 'sub-abcdef12',
+    });
+    await expectInvalid(h, IPC.eventsSubscribe, {
+      taskId: 'task-1',
+      subscriptionId: 'short',
+    });
+    await expectInvalid(h, IPC.eventsSubscribe, {
+      taskId: 'task-1',
+      subscriptionId: 'sub-abcdef12',
+      lastEventId: -1,
+    });
+    await expectInvalid(h, IPC.eventsSubscribe, {
+      taskId: 'task-1',
+      subscriptionId: 'sub-abcdef12',
+      lastEventId: 1.5,
+    });
+    await expectInvalid(h, IPC.eventsSubscribe, {
+      taskId: 'task-1',
+      subscriptionId: 'sub-abcdef12',
+      lastEventId: 2_000_000_000_000,
+    });
+    expect(h.calls).toHaveLength(0);
+    h.registration.dispose();
+  });
+
+  it('rejects invalid list params and oversized cursors', async () => {
+    const h = createHarness();
+    for (const channel of [IPC.companiesList, IPC.jobsList, IPC.memoriesList, IPC.tasksList, IPC.applicationsList]) {
+      await expectInvalid(h, channel, { limit: 0 });
+      await expectInvalid(h, channel, { limit: 101 });
+      await expectInvalid(h, channel, { limit: 1.5 });
+      await expectInvalid(h, channel, { limit: '10' });
+      await expectInvalid(h, channel, { cursor: 'c'.repeat(201) });
+      await expectInvalid(h, channel, 'not-an-object');
+    }
+    await expectInvalid(h, IPC.jobsList, { company_id: '../secrets' });
+    await expectInvalid(h, IPC.memoriesList, { kind: 'evil' });
+    await expectInvalid(h, IPC.tasksList, { state: 'evil' });
+    await expectInvalid(h, IPC.tasksListRequests, 'task-1', 'pending; drop table');
+    expect(h.calls).toHaveLength(0);
+    h.registration.dispose();
+  });
+
+  it('validates resume uploads: MIME, filename, emptiness and byte limits', async () => {
+    const h = createHarness();
+    await expectInvalid(h, IPC.resumesUpload, { fileName: 'resume.pdf', mimeType: 'text/html', bytes: BYTES });
+    await expectInvalid(h, IPC.resumesUpload, { fileName: '   ', mimeType: 'application/pdf', bytes: BYTES });
+    await expectInvalid(h, IPC.resumesUpload, { fileName: '..', mimeType: 'application/pdf', bytes: BYTES });
+    await expectInvalid(h, IPC.resumesUpload, {
+      fileName: 'resume.pdf',
+      mimeType: 'application/pdf',
+      bytes: new Uint8Array(0),
+    });
+    await expectInvalid(h, IPC.resumesUpload, {
+      fileName: 'resume.pdf',
+      mimeType: 'application/pdf',
+      bytes: new Uint8Array(5 * 1024 * 1024 + 1),
+    });
+    await expectInvalid(h, IPC.resumesUpload, { fileName: 'resume.pdf', mimeType: 'application/pdf', bytes: 'abc' });
+    await expectInvalid(h, IPC.resumesUpload, {
+      fileName: 'resume.pdf',
+      mimeType: 'application/pdf',
+      bytes: { length: 5 },
+    });
+    expect(h.calls).toHaveLength(0);
+
+    const res = await h.invoke(IPC.resumesUpload, {
+      fileName: '..\\..\\evil/resume.pdf',
+      mimeType: 'application/pdf',
+      bytes: BYTES,
+    });
+    expect(res.ok).toBe(true);
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0].method).toBe('POST');
+    expect(h.calls[0].path).toBe('/api/v1/resumes');
+    expect(h.calls[0].opts.timeoutMs).toBe(60000);
+    const form = h.calls[0].opts.formData as FormData;
+    const file = form.get('file') as File;
+    expect(file.name).toBe('resume.pdf');
+    expect(file.type).toBe('application/pdf');
+    harnessDispose(h);
+  });
+});
+
+function harnessDispose(h: ReturnType<typeof createHarness>): void {
+  h.registration.dispose();
+}
+
+describe('IPC valid request mapping and envelope hygiene', () => {
+  it('maps valid business calls to fixed routes and strips unknown fields', async () => {
+    const h = createHarness();
+
+    const env = await h.invoke(IPC.env);
+    expect(env).toEqual(h.env);
+    expect(JSON.stringify(env)).not.toContain('token');
+
+    await h.invoke(IPC.health);
+    expect(h.calls.at(-1)).toMatchObject({ method: 'GET', path: '/api/v1/health' });
+
+    await h.invoke(IPC.tasksGet, 'task-abc123');
+    expect(h.calls.at(-1)).toMatchObject({ method: 'GET', path: '/api/v1/tasks/task-abc123' });
+
+    await h.invoke(IPC.tasksStart, 'task-abc123', { expected_revision: 4 });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/tasks/task-abc123/start',
+      opts: { body: { expected_revision: 4 } },
+    });
+
+    await h.invoke(IPC.tasksCreate, {
+      apply_url: 'https://example.com/apply/1',
+      company_name: '示例企业',
+      title: '后端工程师',
+      form_type: 'multistep',
+      token: 'should-not-forward',
+      evil_extra: 'x',
+    }, VALID_KEY);
+    const createCall = h.calls.at(-1);
+    expect(createCall).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/tasks',
+      opts: { idempotencyKey: VALID_KEY },
+    });
+    const createBody = createCall?.opts.body as Record<string, unknown>;
+    expect(createBody).toEqual({
+      apply_url: 'https://example.com/apply/1',
+      company_name: '示例企业',
+      title: '后端工程师',
+      form_type: 'multistep',
+      confirm_duplicate: false,
+    });
+    expect(JSON.stringify(createCall)).not.toContain('should-not-forward');
+
+    await h.invoke(IPC.tasksAnswer, 'task-abc123', {
+      request_id: 'req-1',
+      answer: '2027-03-01',
+      remember_scope: 'profile',
+      sensitivity: 'private',
+      expected_revision: 2,
+    }, VALID_KEY);
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/tasks/task-abc123/answers',
+      opts: {
+        idempotencyKey: VALID_KEY,
+        body: {
+          request_id: 'req-1',
+          answer: '2027-03-01',
+          remember_scope: 'profile',
+          sensitivity: 'private',
+          expected_revision: 2,
+        },
+      },
+    });
+
+    await h.invoke(IPC.tasksApprove, 'task-abc123', {
+      review_id: 'review-1',
+      digest: 'abcdef1234567890',
+      expected_revision: 3,
+    }, VALID_KEY);
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/tasks/task-abc123/approve',
+      opts: { idempotencyKey: VALID_KEY },
+    });
+
+    await h.invoke(IPC.memoriesPatch, 'mem-1', { expected_revision: 2, value: '云原生后端' });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'PATCH',
+      path: '/api/v1/memories/mem-1',
+      opts: { body: { expected_revision: 2, value: '云原生后端' } },
+    });
+
+    await h.invoke(IPC.tasksList, { state: 'review', limit: 10, cursor: null });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/tasks',
+      opts: { query: { state: 'review', limit: 10 } },
+    });
+
+    const garbageUnsubscribe = await h.invoke(IPC.eventsUnsubscribe, { subscriptionId: 123 });
+    expect(garbageUnsubscribe.ok).toBe(true);
+    h.registration.dispose();
+  });
+
+  it('subscribes SSE only with sanitized ids and cleans up on dispose', async () => {
+    const h = createHarness();
+    const res = await h.invoke(IPC.eventsSubscribe, {
+      taskId: 'task-abc123',
+      subscriptionId: 'sub-abcdef12',
+      lastEventId: 5,
+    });
+    expect(res.ok).toBe(true);
+    await h.registration.dispose();
+    expect(h.handlers.size).toBe(0);
+  });
+
+  it('wraps unexpected client failures without leaking tokens or raw errors', async () => {
+    const h = createHarness(async () => {
+      throw new Error('Authorization: Bearer super-secret-session-token');
+    });
+    const res = await h.invoke(IPC.health);
+    expect(res.ok).toBe(false);
+    expect(res.error?.code).toBe('BRIDGE_ERROR');
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('super-secret-session-token');
+    expect(serialized).not.toContain('Bearer');
+    h.registration.dispose();
+  });
+});

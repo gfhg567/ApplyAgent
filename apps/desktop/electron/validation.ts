@@ -127,7 +127,7 @@ export function assertFileName(value: unknown): string {
     .split(/[\\/]/)
     .pop()
     ?.trim();
-  if (!cleaned || cleaned.length > 200) {
+  if (!cleaned || cleaned.length > 200 || cleaned === '.' || cleaned === '..') {
     throw new BridgeValidationError('fileName is invalid');
   }
   return cleaned;

@@ -57,19 +57,25 @@ function parseLimit(raw: unknown, max = 100): number | undefined {
   return V.optionalInt(raw, 'limit', { min: 1, max });
 }
 
+const MAX_REVISION = 1_000_000_000;
+
 function parseExpectedRevision(raw: unknown): number {
   const rec = V.assertRecord(raw, 'control input');
-  return V.assertInt(rec.expected_revision, 'expected_revision', { min: 0 });
+  return V.assertInt(rec.expected_revision, 'expected_revision', { min: 0, max: MAX_REVISION });
 }
 
 function parseTaskCreate(raw: unknown): Record<string, unknown> {
   const r = V.assertRecord(raw, 'task input');
+  let confirmDuplicate = false;
+  if (r.confirm_duplicate !== undefined && r.confirm_duplicate !== null) {
+    confirmDuplicate = V.assertBoolean(r.confirm_duplicate, 'confirm_duplicate');
+  }
   const out: Record<string, unknown> = {
     apply_url: V.assertString(r.apply_url, 'apply_url', { min: 8, max: 2048 }),
     company_name: V.optionalString(r.company_name, 'company_name', { max: 200 }) ?? '未知企业',
     title: V.optionalString(r.title, 'title', { max: 200 }) ?? '校招岗位',
     form_type: V.optionalEnum(r.form_type, 'form_type', V.FORM_TYPES) ?? 'standard',
-    confirm_duplicate: r.confirm_duplicate === true,
+    confirm_duplicate: confirmDuplicate,
   };
   if (r.resume_version_id !== undefined && r.resume_version_id !== null) {
     out.resume_version_id = V.assertId(r.resume_version_id, 'resume_version_id');
@@ -93,7 +99,10 @@ function parseHumanAnswer(raw: unknown): Record<string, unknown> {
     answer: V.assertString(r.answer, 'answer', { min: 1, max: 4000 }),
     remember_scope: V.optionalEnum(r.remember_scope, 'remember_scope', V.REMEMBER_SCOPES) ?? 'task_only',
     sensitivity: V.optionalEnum(r.sensitivity, 'sensitivity', V.SENSITIVITY_LEVELS) ?? 'public',
-    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', { min: 0 }),
+    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', {
+      min: 0,
+      max: MAX_REVISION,
+    }),
   };
   const expiresAt = V.optionalString(r.expires_at, 'expires_at', { max: 40 });
   if (expiresAt) out.expires_at = expiresAt;
@@ -105,7 +114,10 @@ function parseApproveInput(raw: unknown): Record<string, unknown> {
   return {
     review_id: V.assertString(r.review_id, 'review_id', { max: 120 }),
     digest: V.assertString(r.digest, 'digest', { min: 8, max: 128 }),
-    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', { min: 0 }),
+    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', {
+      min: 0,
+      max: MAX_REVISION,
+    }),
   };
 }
 
@@ -113,7 +125,10 @@ function parseProfilePatch(raw: unknown): Record<string, unknown> {
   const r = V.assertRecord(raw, 'profile patch');
   const out: Record<string, unknown> = {
     value: V.assertString(r.value, 'value', { min: 1, max: 4000 }),
-    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', { min: 0 }),
+    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', {
+      min: 0,
+      max: MAX_REVISION,
+    }),
   };
   const sens = V.optionalEnum(r.sensitivity, 'sensitivity', V.SENSITIVITY_LEVELS);
   if (sens) out.sensitivity = sens;
@@ -140,7 +155,10 @@ function parseMemoryCreate(raw: unknown): Record<string, unknown> {
 function parseMemoryPatch(raw: unknown): Record<string, unknown> {
   const r = V.assertRecord(raw, 'memory patch');
   const out: Record<string, unknown> = {
-    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', { min: 1 }),
+    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', {
+      min: 1,
+      max: MAX_REVISION,
+    }),
   };
   const value = V.optionalString(r.value, 'value', { min: 1, max: 4000 });
   if (value !== undefined) out.value = value;
@@ -153,17 +171,20 @@ function parseMemoryPatch(raw: unknown): Record<string, unknown> {
     const expiresAt = V.optionalString(r.expires_at, 'expires_at', { max: 40 });
     if (expiresAt !== undefined) out.expires_at = expiresAt;
   }
+  if (Object.keys(out).length <= 1) {
+    throw new V.BridgeValidationError('memory patch must include at least one mutable field');
+  }
   return out;
 }
 
-function parseUploadResume(raw: unknown): FormData {
+function parseUploadResume(raw: unknown, maxUploadBytes: number): FormData {
   const r = V.assertRecord(raw, 'resume upload');
   const fileName = V.assertFileName(r.fileName);
   const mimeType = V.assertString(r.mimeType, 'mimeType', { max: 100 });
   if (mimeType !== 'application/pdf') {
     throw new V.BridgeValidationError('只支持 PDF 简历上传');
   }
-  const bytes = V.assertBytes(r.bytes, 5 * 1024 * 1024);
+  const bytes = V.assertBytes(r.bytes, maxUploadBytes);
   const form = new FormData();
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
@@ -299,7 +320,7 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
 
   handle(IPC.resumesUpload, (_e, raw) =>
     wrap(() => {
-      const formData = parseUploadResume(raw);
+      const formData = parseUploadResume(raw, deps.maxUploadBytes);
       return client.request('POST', '/api/v1/resumes', { formData, timeoutMs: 60000 });
     }),
   );
@@ -503,7 +524,10 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
       const subscriptionId = V.assertSubscriptionId(r.subscriptionId);
       let lastEventId: number | null = null;
       if (r.lastEventId !== undefined && r.lastEventId !== null) {
-        lastEventId = V.assertInt(r.lastEventId, 'lastEventId', { min: 0 });
+        lastEventId = V.assertInt(r.lastEventId, 'lastEventId', {
+          min: 0,
+          max: 1_000_000_000_000,
+        });
       }
       streams.subscribe(taskId, subscriptionId, lastEventId);
       return { ok: true, status: 200, data: { subscriptionId } };

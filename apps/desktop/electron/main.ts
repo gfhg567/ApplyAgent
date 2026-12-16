@@ -1,34 +1,23 @@
 /** Electron main process: owns the local backend, session token, and window security (ADR-009). */
 
-import { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session } from 'electron';
-import { readFile } from 'node:fs/promises';
+import { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session, type WebContents } from 'electron';
+import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { AppEnvironment } from '../shared/protocol';
 import { BackendClient } from './backendClient';
 import { LocalRuntimeManager, type BackendRuntimeInfo } from './backend';
 import { registerIpcHandlers, type IpcRegistration } from './ipc';
-
-const APP_SCHEME = 'app';
-const APP_HOST = 'applyagent';
-const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
-const RENDERER_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-  "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; " +
-  "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-
-const MIME_TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.map': 'application/json; charset=utf-8',
-};
+import {
+  APP_ENTRY_URL,
+  APP_SCHEME,
+  SECURITY_HEADERS,
+  buildHardenedWebPreferences,
+  isAllowedAppNavigation,
+  isAllowedRendererRequest,
+  isDevToolsAllowed,
+  isPathWithin,
+  resolveAppAssetPath,
+} from './security';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -43,34 +32,32 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-function registerAppProtocol(rendererDir: string): void {
-  const root = path.resolve(rendererDir);
-  const rootPrefix = root + path.sep;
+function registerAppProtocol(rendererDir: string, realRoot: string): void {
   protocol.handle(APP_SCHEME, async (request) => {
     try {
-      if (request.method !== 'GET') {
-        return new Response('Method Not Allowed', { status: 405 });
+      const resolved = resolveAppAssetPath(rendererDir, request.url, request.method);
+      if (resolved.status !== 200 || !resolved.filePath || !resolved.contentType) {
+        const label =
+          resolved.status === 405
+            ? 'Method Not Allowed'
+            : resolved.status === 404
+              ? 'Not Found'
+              : 'Forbidden';
+        return new Response(label, {
+          status: resolved.status,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
       }
-      const url = new URL(request.url);
-      if (url.host !== APP_HOST) {
+      const realFile = await realpath(resolved.filePath);
+      if (!isPathWithin(realRoot, realFile)) {
         return new Response('Forbidden', { status: 403 });
       }
-      let rel = decodeURIComponent(url.pathname);
-      if (rel === '/' || rel === '') rel = '/index.html';
-      const normalized = path.normalize(rel).replace(/^([/\\])+/, '');
-      const filePath = path.resolve(root, normalized);
-      if (!filePath.startsWith(rootPrefix)) {
-        return new Response('Forbidden', { status: 403 });
-      }
-      const data = await readFile(filePath);
-      const ext = path.extname(filePath).toLowerCase();
+      const data = await readFile(realFile);
       return new Response(new Uint8Array(data), {
         status: 200,
         headers: {
-          'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
-          'Content-Security-Policy': RENDERER_CSP,
-          'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': 'no-cache',
+          'Content-Type': resolved.contentType,
+          ...SECURITY_HEADERS,
         },
       });
     } catch {
@@ -100,7 +87,35 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
 
+  // Apply navigation/new-window/webview hardening to every WebContents Electron ever creates.
+  app.on('web-contents-created', (_event, contents: WebContents) => {
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.on('will-navigate', (event, url) => {
+      if (!isAllowedAppNavigation(url)) event.preventDefault();
+    });
+    contents.on('will-redirect', (event, url) => {
+      if (!isAllowedAppNavigation(url)) event.preventDefault();
+    });
+    contents.on('will-frame-navigate', (event) => {
+      if (!isAllowedAppNavigation(event.url)) event.preventDefault();
+    });
+    contents.on('will-attach-webview', (event, webPreferences) => {
+      event.preventDefault();
+      delete webPreferences.preload;
+      webPreferences.nodeIntegration = false;
+      webPreferences.nodeIntegrationInSubFrames = false;
+      webPreferences.contextIsolation = true;
+      webPreferences.sandbox = true;
+      webPreferences.webSecurity = true;
+      webPreferences.allowRunningInsecureContent = false;
+    });
+    contents.on('render-process-gone', (_evt, details) => {
+      console.error('[applyagent] renderer process gone:', details.reason);
+    });
+  });
+
   const createWindow = (): BrowserWindow => {
+    const devTools = isDevToolsAllowed(app.isPackaged, process.env.APPLYAGENT_DEVTOOLS);
     const win = new BrowserWindow({
       width: 1440,
       height: 900,
@@ -110,34 +125,9 @@ if (!app.requestSingleInstanceLock()) {
       backgroundColor: '#ffffff',
       title: 'ApplyAgent',
       autoHideMenuBar: true,
-      webPreferences: {
-        preload: path.join(__dirname, 'preload.js'),
-        contextIsolation: true,
-        sandbox: true,
-        nodeIntegration: false,
-        nodeIntegrationInWorker: false,
-        nodeIntegrationInSubFrames: false,
-        webSecurity: true,
-        allowRunningInsecureContent: false,
-        spellcheck: false,
-        webviewTag: false,
-        safeDialogs: true,
-        devTools: true,
-      },
+      webPreferences: buildHardenedWebPreferences(path.join(__dirname, 'preload.js'), devTools),
     });
     win.once('ready-to-show', () => win.show());
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    win.webContents.on('will-navigate', (event, url) => {
-      if (!url.startsWith(`${APP_ORIGIN}/`)) {
-        event.preventDefault();
-      }
-    });
-    win.webContents.on('will-attach-webview', (event) => {
-      event.preventDefault();
-    });
-    win.webContents.on('render-process-gone', (_event, details) => {
-      console.error('[applyagent] renderer process gone:', details.reason);
-    });
     return win;
   };
 
@@ -145,10 +135,16 @@ if (!app.requestSingleInstanceLock()) {
     .whenReady()
     .then(async () => {
       Menu.setApplicationMenu(null);
-      session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => {
+      const ses = session.defaultSession;
+      ses.setPermissionRequestHandler((_wc, _permission, callback) => {
         callback(false);
       });
-      session.defaultSession.setPermissionCheckHandler(() => false);
+      ses.setPermissionCheckHandler(() => false);
+      ses.setDevicePermissionHandler(() => false);
+      // Defense in depth on top of CSP `connect-src 'none'`: renderer can never issue remote/file requests.
+      ses.webRequest.onBeforeRequest((details, callback) => {
+        callback({ cancel: !isAllowedRendererRequest(details.url) });
+      });
 
       const appDir = app.getAppPath();
       const repoRoot = path.resolve(appDir, '..', '..');
@@ -156,7 +152,13 @@ if (!app.requestSingleInstanceLock()) {
       const dataDir =
         process.env.APPLYAGENT_APP_DATA_DIR || path.join(app.getPath('userData'), 'app-data');
 
-      registerAppProtocol(rendererDir);
+      let realRendererRoot = path.resolve(rendererDir);
+      try {
+        realRendererRoot = await realpath(rendererDir);
+      } catch {
+        // keep resolved path; protocol handler will return 404 until files exist
+      }
+      registerAppProtocol(rendererDir, realRendererRoot);
 
       const env: AppEnvironment = {
         appVersion: app.getVersion(),
@@ -190,7 +192,7 @@ if (!app.requestSingleInstanceLock()) {
       mainWindow.on('closed', () => {
         mainWindow = null;
       });
-      await mainWindow.loadURL(`${APP_ORIGIN}/index.html`);
+      await mainWindow.loadURL(APP_ENTRY_URL);
     })
     .catch((exc) => {
       console.error('[applyagent] fatal startup error:', exc);
