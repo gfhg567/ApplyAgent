@@ -108,3 +108,20 @@ class MemoryConflictError(ApplyAgentError):
 
     def __init__(self, safe_message: str = "Memory conflict detected; user confirmation required") -> None:
         super().__init__(code="MEMORY_CONFLICT", safe_message=safe_message, retryable=False)
+
+
+class IdempotencyConflictError(ApplyAgentError):
+    """Raised when an Idempotency-Key is reused with a different request payload (07_DB §7)."""
+
+    def __init__(
+        self,
+        safe_message: str = "Idempotency-Key already used with a different request body",
+    ) -> None:
+        super().__init__(code="IDEMPOTENCY_CONFLICT", safe_message=safe_message, retryable=False)
+
+
+class AuthRequiredError(ApplyAgentError):
+    """Raised when local session authentication token is missing or invalid (07_DB §7)."""
+
+    def __init__(self, safe_message: str = "Valid local session token required") -> None:
+        super().__init__(code="AUTH_REQUIRED", safe_message=safe_message, retryable=False)
