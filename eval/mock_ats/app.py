@@ -314,6 +314,14 @@ def create_mock_ats_app(store: MockATSStore | None = None) -> FastAPI:
     async def external_redirect() -> RedirectResponse:
         return RedirectResponse(url="https://untrusted.example.invalid/phish", status_code=302)
 
+    @app.post("/redirect/multipart_external")
+    async def multipart_external_redirect(
+        resume_file: UploadFile | None = File(None),
+    ) -> RedirectResponse:
+        if resume_file is not None:
+            await resume_file.read()
+        return RedirectResponse(url="https://untrusted.example.invalid/exfil", status_code=303)
+
     # --- 5. Receipt & User-Visible Applications List (for verifying state) ---
     @app.get("/receipt/{receipt_id}", response_class=HTMLResponse)
     async def receipt_page(request: Request, receipt_id: str) -> HTMLResponse:

@@ -202,7 +202,12 @@ def _infer_sensitivity(name_attr: str | None, sensitivity_attr: str, input_type:
     return SensitivityLevel.PUBLIC
 
 
-def _infer_page_kind(page_kind_attr: str, url_path: str) -> PageKind:
+def _infer_page_kind(
+    page_kind_attr: str,
+    url_path: str,
+    *,
+    has_form_inputs: bool = False,
+) -> PageKind:
     mapping = {
         "application_form": PageKind.APPLICATION_FORM,
         "multi_step_form": PageKind.MULTI_STEP_FORM,
@@ -218,6 +223,8 @@ def _infer_page_kind(page_kind_attr: str, url_path: str) -> PageKind:
         return PageKind.RECEIPT_PAGE
     if "/applications" in url_path:
         return PageKind.APPLICATIONS_LIST
+    if has_form_inputs:
+        return PageKind.APPLICATION_FORM
     return PageKind.UNKNOWN
 
 
@@ -384,9 +391,14 @@ class PageObserver:
             self._redaction.sanitize_text(err) for err in raw["form_errors"]
         ]
 
+        has_form_inputs = any(
+            el.role in ("textbox", "combobox", "file_input") for el in elements
+        )
         obs = PageObservation(
             observation_id=obs_id,
-            page_kind=_infer_page_kind(raw["page_kind_attr"], parsed.path),
+            page_kind=_infer_page_kind(
+                raw["page_kind_attr"], parsed.path, has_form_inputs=has_form_inputs
+            ),
             origin=origin,
             url_path=parsed.path,
             title=self._redaction.sanitize_text(raw["title"]),

@@ -19,6 +19,24 @@ from backend.app.policy.gateway import PolicyGateway
 
 
 @dataclass(frozen=True)
+class SubmissionEvidenceRule:
+    """Extensible site-agnostic rules for verifying submission receipt or failure."""
+
+    receipt_url_substring: str = "/receipt/"
+    receipt_id_selector: str = "#receipt-id"
+    receipt_id_attr: str = "data-receipt-id"
+    app_key_selector: str = "#application-key"
+    app_key_attr: str = "data-application-key"
+    applications_item_selector: str = ".application-item"
+    status_selector: str = "#form-status"
+    explicit_failure_keywords: tuple[str, ...] = (
+        "提交失败",
+        "submission failed",
+        "internal server error",
+    )
+
+
+@dataclass(frozen=True)
 class SubmitExecutionResult:
     outcome: Literal["receipt_verified", "explicit_failure", "unknown"]
     receipt_id: str | None = None
@@ -36,11 +54,13 @@ class IsolatedSubmitter:
         observer: PageObserver,
         policy: PolicyGateway,
         submit_timeout_ms: int = 3_000,
+        evidence_rule: SubmissionEvidenceRule | None = None,
     ) -> None:
         self._session = session
         self._observer = observer
         self._policy = policy
         self._submit_timeout_ms = submit_timeout_ms
+        self._rule = evidence_rule or SubmissionEvidenceRule()
 
     def _find_submit_element(self, elements: list[ObservedElement]) -> ObservedElement:
         candidates = [
@@ -95,14 +115,21 @@ class IsolatedSubmitter:
                 timed_out_waiting = True
 
         # Inspect landing page evidence
+        if self._session.blocked_urls:
+            raise PolicyDeniedError(
+                "Submission triggered an unauthorized cross-origin redirect"
+            )
+
         landing_url = page.url
-        if "/receipt/" in landing_url:
+        if self._rule.receipt_url_substring in landing_url:
             try:
                 receipt_id = page.evaluate(
-                    "() => { const n = document.getElementById('receipt-id'); return n ? (n.getAttribute('data-receipt-id') || '') : ''; }"
+                    "([sel, attr]) => { const n = document.querySelector(sel); return n ? (n.getAttribute(attr) || '') : ''; }",
+                    [self._rule.receipt_id_selector, self._rule.receipt_id_attr],
                 )
                 app_key = page.evaluate(
-                    "() => { const n = document.getElementById('application-key'); return n ? (n.getAttribute('data-application-key') || '') : ''; }"
+                    "([sel, attr]) => { const n = document.querySelector(sel); return n ? (n.getAttribute(attr) || '') : ''; }",
+                    [self._rule.app_key_selector, self._rule.app_key_attr],
                 )
             except PlaywrightError:
                 return SubmitExecutionResult(
@@ -123,10 +150,20 @@ class IsolatedSubmitter:
                 safe_message="Submission response timed out or was dropped; verification required",
             )
 
-        # Check explicit pre-save error status rendered on page (e.g. HTTP 500 or form failure text)
+        # Check explicit HTTP 5xx or generic failure text rendered on page
+        if (
+            self._session.last_document_status is not None
+            and self._session.last_document_status >= 500
+        ):
+            return SubmitExecutionResult(
+                outcome="explicit_failure",
+                safe_message=f"Server returned HTTP {self._session.last_document_status}",
+            )
+
         try:
             status_text: str = page.evaluate(
-                "() => { const n = document.getElementById('form-status'); return n ? (n.innerText || '').trim() : ''; }"
+                "sel => { const n = document.querySelector(sel); return n ? (n.innerText || '').trim() : ''; }",
+                self._rule.status_selector,
             )
             body_text: str = page.evaluate(
                 "() => (document.body ? (document.body.innerText || '') : '').slice(0, 300)"
@@ -136,7 +173,8 @@ class IsolatedSubmitter:
                 outcome="unknown",
                 safe_message="Submission status unreadable; verification required",
             )
-        if "Simulated pre-save server error" in body_text or "提交失败" in status_text:
+        combined = f"{status_text} {body_text}".lower()
+        if any(kw.lower() in combined for kw in self._rule.explicit_failure_keywords):
             return SubmitExecutionResult(
                 outcome="explicit_failure",
                 safe_message="Server reported explicit submission failure",

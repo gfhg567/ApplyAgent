@@ -20,6 +20,7 @@ class AppConfig(BaseModel):
 
     # Browser settings
     headless: bool = Field(default=True)
+    slow_mo_ms: int = Field(default=0, ge=0, le=5_000)
     browser_timeout_ms: int = Field(default=10_000, ge=500, le=120_000)
     navigation_timeout_ms: int = Field(default=15_000, ge=500, le=120_000)
     bypass_proxy_for_loopback: bool = Field(default=True)

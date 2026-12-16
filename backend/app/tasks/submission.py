@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Callable
+
 from backend.app.browser.observer import PageObserver
 from backend.app.browser.submitter import IsolatedSubmitter
 from backend.app.domain.exceptions import InvalidStateTransitionError, ReviewStaleError
@@ -20,11 +22,13 @@ class SubmissionController:
         observer: PageObserver,
         review_manager: ReviewManager,
         submitter: IsolatedSubmitter,
+        on_event_hook: Callable[[str, dict[str, object]], None] | None = None,
     ) -> None:
         self._store = store
         self._observer = observer
         self._review_manager = review_manager
         self._submitter = submitter
+        self._on_event_hook = on_event_hook
 
     def submit_approved_task(
         self,
@@ -66,6 +70,12 @@ class SubmissionController:
                     expected_task_revision=latest.revision,
                 )
             raise
+
+        if self._on_event_hook is not None:
+            self._on_event_hook(
+                "after_submission_intent_persisted",
+                {"task_id": submitting_task.id, "attempt_id": attempt.id},
+            )
 
         # Execute external submit EXACTLY ONCE (outside any DB transaction)
         exec_res = self._submitter.execute_single_submit(

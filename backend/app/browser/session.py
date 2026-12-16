@@ -82,6 +82,7 @@ class BrowserSession:
         self._context: BrowserContext | None = None
         self._page: Page | None = None
         self._blocked_urls: list[str] = []
+        self._last_document_status: int | None = None
 
     @property
     def is_open(self) -> bool:
@@ -91,8 +92,32 @@ class BrowserSession:
     def blocked_urls(self) -> list[str]:
         return list(self._blocked_urls)
 
+    @property
+    def last_document_status(self) -> int | None:
+        return self._last_document_status
+
     def clear_blocked_urls(self) -> None:
         self._blocked_urls.clear()
+        self._last_document_status = None
+
+    def _on_response_guard(self, response: Any) -> None:
+        """Inspect responses for 5xx status and unauthorized 3xx Location headers (including multipart POSTs)."""
+        try:
+            req = response.request
+            if req.is_navigation_request():
+                self._last_document_status = int(response.status)
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.headers.get("location")
+                if location:
+                    target_url = urljoin(response.url, location)
+                    try:
+                        self._policy.authorize_url(target_url)
+                    except PolicyDeniedError:
+                        stripped = _strip_url_query(target_url)
+                        if stripped not in self._blocked_urls:
+                            self._blocked_urls.append(stripped)
+        except Exception:
+            pass
 
     @property
     def page(self) -> Page:
@@ -203,6 +228,7 @@ class BrowserSession:
             self._pw = sync_playwright().start()
             self._browser = self._pw.chromium.launch(
                 headless=self._config.headless,
+                slow_mo=self._config.slow_mo_ms,
                 args=launch_args,
             )
             self._context = self._browser.new_context(
@@ -212,6 +238,7 @@ class BrowserSession:
             self._context.add_init_script(_SUBMIT_GUARD_INIT_SCRIPT)
             self._context.route("**/*", self._route_guard)
             self._page = self._context.new_page()
+            self._page.on("response", self._on_response_guard)
             self._page.set_default_timeout(self._config.browser_timeout_ms)
             self._page.set_default_navigation_timeout(self._config.navigation_timeout_ms)
             # Disallow unexpected popup windows

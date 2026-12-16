@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Callable
 
 from backend.app.browser.tools import BrowserTools
 from backend.app.config import AppConfig
@@ -88,21 +89,33 @@ class DeterministicTaskExecutor:
         resolver: FixtureValueResolver,
         review_manager: ReviewManager,
         config: AppConfig | None = None,
+        field_map: dict[str, tuple[str, str]] | None = None,
+        review_button_labels: tuple[str, ...] = ("前往审核", "Review"),
+        next_button_labels: tuple[str, ...] = ("下一步", "Next"),
+        on_event_hook: Callable[[str, dict[str, object]], None] | None = None,
     ) -> None:
         self._store = store
         self._tools = tools
         self._resolver = resolver
         self._review_manager = review_manager
         self._config = config or AppConfig()
+        self._field_map = dict(field_map) if field_map is not None else dict(SEMANTIC_FIELD_MAP)
+        self._review_button_labels = review_button_labels
+        self._next_button_labels = next_button_labels
+        self._on_event_hook = on_event_hook
+
+    def _emit_hook(self, event_name: str, payload: dict[str, object]) -> None:
+        if self._on_event_hook is not None:
+            self._on_event_hook(event_name, payload)
 
     def _resolve_semantic(self, el: ObservedElement) -> tuple[str, str | None]:
-        """Map an observed form element to (field_key, default_ref) using deterministic rules."""
-        if el.name_attr and el.name_attr in SEMANTIC_FIELD_MAP:
-            return SEMANTIC_FIELD_MAP[el.name_attr]
+        """Map an observed form element to (field_key, default_ref) using configurable rules."""
+        if el.name_attr and el.name_attr in self._field_map:
+            return self._field_map[el.name_attr]
         label = (el.label or "").strip()
-        if label in SEMANTIC_FIELD_MAP:
-            return SEMANTIC_FIELD_MAP[label]
-        for key, pair in SEMANTIC_FIELD_MAP.items():
+        if label in self._field_map:
+            return self._field_map[label]
+        for key, pair in self._field_map.items():
             if key and key in label:
                 return pair
         fallback_key = el.name_attr or el.label or el.element_id
@@ -175,9 +188,9 @@ class DeterministicTaskExecutor:
         for el in obs.elements:
             if el.role != "button" or el.is_submit_like or el.disabled or not el.visible:
                 continue
-            if "前往审核" in el.label:
+            if any(lbl in el.label for lbl in self._review_button_labels):
                 return el, SafeClickIntent.REVIEW_FORM
-            if "下一步" in el.label:
+            if any(lbl in el.label for lbl in self._next_button_labels):
                 return el, SafeClickIntent.NEXT_STEP
         return None
 
@@ -484,11 +497,19 @@ class DeterministicTaskExecutor:
                         value_ref=value_ref,
                     )
                 )
+                self._emit_hook(
+                    "after_fill_before_journal_confirm",
+                    {"task_id": task.id, "field_key": field_key, "journal_id": act.id},
+                )
                 self._store.record_action_outcome(
                     act.id,
                     status="verified" if res.status == "ok" else ("denied" if res.status == "denied" else "failed"),
                     evidence=res.model_dump(),
                     observation_id=res.observation_id,
+                )
+                self._emit_hook(
+                    "after_fill_confirmed",
+                    {"task_id": task.id, "field_key": field_key, "actions_taken": actions_taken + 1},
                 )
                 actions_taken += 1
                 if res.status == "ok" and res.code == "FIELD_VERIFIED":
