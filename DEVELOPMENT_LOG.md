@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 Gate A 已批准（`plans/SPRINT_04.md`），Gate B 实施中（分支 `feat/s04-gate-b`）。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 Gate A 已批准，Gate B 已完成并处于 **In Review**（分支 `feat/s04-gate-b`，评审材料 `plans/SPRINT_04_GATE_B_REVIEW.md`，待负责人验收后进入 Gate C）。
 
 ## 当前迭代
-Sprint 04 / Gate B（分支 `feat/s04-gate-b`，基于 `v0.3.0-sprint03` 合入后的 `main` 基线）：S04-01（前端骨架 + 统一 API 客户端 + Electron 主进程代理桥/后端托管/认证隔离）+ S04-02（求职工作台 + 投递任务中心 + SSE 时间线）；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
+Sprint 04 / Gate B **In Review**（分支 `feat/s04-gate-b`，基于 `v0.3.0-sprint03` 合并基线）：S04-01（前端骨架 + 统一 API 客户端 + Electron 主进程代理桥/后端托管/认证隔离）+ S04-02（求职工作台 + 投递任务中心 + SSE 时间线）已实现并自测通过；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -22,7 +22,7 @@ Sprint 04 / Gate B（分支 `feat/s04-gate-b`，基于 `v0.3.0-sprint03` 合入�
 - 仓库路径：`D:\网申助手\ApplyAgent`（Sprint 03 已合入 `main` 并打标签 `v0.3.0-sprint03`；Sprint 04 Gate B 在分支 `feat/s04-gate-b` 开发）
 - OS：Windows 11 (`10.0.26200.0`)
 - Python：`3.11.14`（项目独立 `.venv`）
-- Node / npm：`v24.14.0` / `11.9.0`（前端依赖版本以安装验证后锁定为准；环境变量 `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:7892` 指向的代理未运行，安装依赖时仅在命令级清空代理变量直连官方源，不修改用户全局配置）
+- Node / npm：`v24.14.0` / `11.9.0`（桌面端依赖已安装验证并精确锁定：`electron@40.10.6`、`react@18.3.1`、`react-dom@18.3.1`、`antd@5.29.3`、`@ant-design/icons@5.6.1`、`@tanstack/react-query@5.108.7`、`vite@7.3.8`、`@vitejs/plugin-react@5.2.0`、`typescript@5.9.3`、`vitest@3.2.7`、`playwright@1.66.0`、`jsdom@29.1.1`；环境变量 `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:7892` 指向的代理未运行，安装依赖时仅在命令级清空代理变量直连官方源，不修改用户全局配置）
 - SQLite：`3.51.1`（已验证 WAL、外键、FTS5 `trigram`、`BEGIN IMMEDIATE`、`backup()`）
 - 锁定核心依赖：`fastapi==0.168.1`、`uvicorn==0.57.0`、`pydantic==2.14.4`、`playwright==1.66.0`（Chromium Headless Shell `160.0.8195.19`）、`cryptography==46.0.7`、`keyring==25.7.0`、`pymupdf==1.28.2`、`langgraph==1.3.3`、`langgraph-checkpoint-sqlite==3.2.0`、`pytest==8.4.2`、`httpx==0.29.0`（完整清单见 `requirements.lock`）
 
@@ -239,3 +239,22 @@ Sprint 04 / Gate B（分支 `feat/s04-gate-b`，基于 `v0.3.0-sprint03` 合入�
   7. **核心验收**：GUI 完成简历上传→档案确认→创建投递任务→实时查看 Agent 执行→补充缺失信息→记忆保存→人工审核→模拟提交→结果查询；验证 SSE 断线重连去重、重复点击幂等、409 版本冲突、审核快照失效、verifying 禁止自动重提、IPC 权限与令牌隔离、关闭后子进程清理、记忆跨任务复用。
 - **文档更新**：`plans/SPRINT_04.md` 状态改为 Gate A 已批准 / Gate B 实施中，同步决策记录、页面优先级、顺序调整与验收矩阵；`plans/SPRINT_03.md` 更新为已合入 `main` 并打标签 `v0.3.0-sprint03`。
 - **下一步**：Gate B 实现 S04-01 + S04-02 + 最小 Electron 主进程/Preload 白名单桥/认证隔离与后端托管，完成后提交测试报告、桌面运行命令、实际界面截图与 Gate C 评审材料。
+
+### Sprint 04 Gate B 实现记录（桌面工作台骨架、Electron 主进程代理桥与投递任务中心）
+- **日期 / 状态 / commit**：2026-12-16 / `S04-01`, `S04-02` **In Review**（待负责人验收后进入 Gate C） / `dbfce7a`（后端配套）、`504eb3e`（桌面端实现）、文档提交见本节末尾。
+- **实际改动与设计依据**：
+  - **Electron 主进程与后端托管（`apps/desktop/electron/main.ts`、`backend.ts`）**：自定义 `app://applyagent` 协议提供 `dist/` 静态资源并下发严格 CSP（`connect-src 'none'`、`frame-ancestors 'none'` 等）；`BrowserWindow` 启用 `contextIsolation + sandbox + 禁用 Node integration + webSecurity + 禁用 webview`，拒绝新窗口/外部导航/权限请求；`LocalRuntimeManager` 选择随机回环端口，启动 `python -m backend.app.api.server`（`--local-mock` 模式额外启动 `python -m eval.mock_ats` 并允许回环 URL），从 stdout 解析随机会话令牌并仅保存在主进程内存，轮询 `/api/v1/health` 就绪，`before-quit` 中止 SSE 并 `taskkill /T /F` 清理子进程树；支持 `APPLYAGENT_APP_DATA_DIR`、`APPLYAGENT_PYTHON`、`APPLYAGENT_RUNTIME_INFO_FILE`（不含令牌的诊断信息）。
+  - **Preload 白名单通信桥（ADR-009，`electron/preload.ts`、`ipc.ts`、`validation.ts`、`shared/protocol.ts`）**：sandboxed preload 仅依赖 `electron`（通道字面量内联并与 `shared/protocol.ts` 常量由单测校验一致），通过 `contextBridge` 暴露 33 个业务级方法（健康、企业/岗位、简历/档案、记忆 CRUD、任务创建/控制/人工回答/审核/审批/核验、投递记录、事件订阅/取消），不暴露任意 HTTP 或通用 IPC 转发；主进程每个通道独立 `ipcMain.handle` 并严格校验入参（ID 正则防路径遍历、枚举、长度、上传大小与 PDF MIME、幂等键格式），映射到固定后端路由；文件上传经主进程 multipart 转发，错误统一返回错误信封。
+  - **主进程 SSE 代理（`electron/streamManager.ts`、`shared/sse.ts`）**：增量 SSE 解析（心跳注释、CRLF、跨 chunk）；持有带鉴权流，按事件 id 去重（忽略 ≤ 游标的重放）、断线/空闲超时后带 `Last-Event-ID` 重连、指数退避（上限 3s）、400/401/403/404 立即终止、终态探测后自动关闭；渲染层 `taskStreamStore` 按 taskId 共享单一订阅（引用计数），事件到达后触发 React Query 刷新，游标缓存在 store 供重订阅续传。
+  - **React 三栏工作台（`apps/desktop/src/`）**：Ant Design 5 定制中性主题（参考 Cursor/Claude Desktop 的克制风格，无渐变/装饰卡片）；左侧功能导航（含运行状态与演示模式标记）、中间业务区、右侧可折叠「任务协作」面板（实时事件、待处理请求、状态协作提示，全部由真实任务/事件数据驱动）；**求职工作台**（真实待处理事项/指标/投递准备/最近任务/最近投递）、**投递任务中心**（真实列表筛选/本页筛选/游标分页/创建弹窗/乐观锁控制/409 刷新提示/任务详情/SSE 时间线/人工请求只读/审核快照只读）、任务详情页与创建任务弹窗（`Idempotency-Key` 按请求体签名复用、重复投递 409 提示并可跳转已有任务或确认新建）；其余 6 个页面为诚实占位页（Gate C 接入）。
+  - **后端配套**：`ProfileService.list_resume_versions()` + `GET /api/v1/resumes`（脱敏简历版本元数据：display_name/parse_status/page_count/size_bytes/pending_count/created_at，供桌面选择简历版本，测试断言无 canary 泄漏）；`eval/mock_ats/__main__.py` 独立 Mock ATS 入口；`.gitignore` 忽略 `node_modules/`、`dist-electron/`、`apps/desktop/artifacts/`。
+  - **依赖与环境记录**：前端依赖安装需命令级清空失效代理变量；Electron 二进制安装与真实启动需写入系统缓存/桌面会话（沙箱外执行）；`vitest@4.1.12` 在本机 Node 24.14.0 下最简用例即报 `Cannot read properties of undefined (reading 'config')`，回退锁定 `vitest@3.2.7` 后正常。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 类型检查：`npm --prefix apps/desktop run typecheck` → 退出码 `0` → 通过（renderer + electron 两个 tsconfig）。
+  - 构建：`npm --prefix apps/desktop run build` → 退出码 `0` → 通过（Vite 7.3.8 构建 3088 modules，体积提示非阻断；`tsc` 输出 `dist-electron/`）。
+  - 前端单测：`npm --prefix apps/desktop run test` → 退出码 `0` → **17 passed / 4 files**（`sse.test.ts` 4、`streamManager.test.ts` 3、`bridgeLogic.test.ts` 6、`taskStreamStore.test.ts` 4）。
+  - Electron E2E：`npm --prefix apps/desktop run test:e2e` → 退出码 `0` → **PASS**：真实 Electron + 本地 FastAPI + Mock ATS 启动健康；安全断言（`app://applyagent` 源、33 业务方法无通用转发键、无 `require`/`process`、CSP 阻断 `fetch`、DOM 无 Bearer、无未预期 console error）；GUI 创建任务→SSE 历史事件→开始执行→实时推进至待人工（时间线 8 条事件、待处理请求出现）；桥接断言（过期 revision 返回 `409 VERSION_CONFLICT`、`../secrets` 路径式 ID 被拒绝 `INVALID_INPUT`）；重复投递警告并跳转已有任务；关闭后 `backend_pid` 与 `mock_ats_pid` 均退出且端口释放；产出 4 张实际截图与 `artifacts/gate-b-e2e-summary.json`。
+  - 后端配套测试：`.venv/Scripts/python.exe -m pytest tests/integration/test_api_rest_and_sse.py tests/e2e/test_mock_ats_entry.py -q` → 退出码 `0` → **5 passed**（20.89s）。
+  - 后端全量回归：`.venv/Scripts/python.exe -m pytest -q` → 退出码 `0` → **77 passed, 0 failed, 0 skipped**（286.86s）。
+  - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（全部退出码 `0`，报告刷新，敏感泄漏 0）。
+- **交付物 / 遗留问题**：运行命令 `npm --prefix apps/desktop run desktop`（及 `desktop:demo`）；截图位于 `apps/desktop/artifacts/screenshots/{01-workbench,02-tasks,03-task-detail-queued,04-task-detail-waiting-human}.png`；评审材料 `plans/SPRINT_04_GATE_B_REVIEW.md`。遗留：Gate C 页面（人工介入与投递审核、我的简历、个人档案、AI 记忆、企业岗位、投递记录）尚未实现；尚未产出安装包；Gate D 做全面安全加固与完整 GUI 闭环 E2E。工作区两个 fixture 文件存在纯 EOL 脏标记，未纳入提交。

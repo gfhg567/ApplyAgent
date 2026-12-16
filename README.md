@@ -1,4 +1,4 @@
-# ApplyAgent — 本地优先个人网申助手（Sprint 01 + Sprint 02 + Sprint 03）
+# ApplyAgent — 本地优先个人网申助手（Sprint 01 + Sprint 02 + Sprint 03 + Sprint 04 Gate B）
 
 > 面向中国大陆校招与实习的本地优先个人 AI 求职助手。核心理念：**一次录入，持续记忆，跨网站复用；用户掌控事实、隐私及最终提交**。
 
@@ -25,9 +25,18 @@
 - **线程隔离单任务 Worker（ADR-007，解决 ADR-004 风险）**：所有 Playwright Sync API 严格在唯一后台工作线程执行，不阻塞 FastAPI 异步事件循环；SQLite `BEGIN IMMEDIATE` + lease 独占单槽（并发 `start` 仅一个领取），在安全动作边界响应 `pause`/`cancel`，`submitting`/`verifying` 拒绝普通暂停/取消，启动时自动执行 `RecoveryManager` 与 checkpoint 跨库对账。
 - **LangGraph 混合 Agent（ADR-008 / 08_Agent）**：`StateGraph` + `interrupt()`/`Command(resume=...)` 管理人工等待与恢复，确定性字段映射优先，未映射/复杂控件委派脱敏 `ContextBuilder` + 可插拔 `BasePlannerProvider`；脱敏 `AgentState` 仅存受控引用并二次 canary 校验；独立 `verify_ready_for_review()` 门禁拦截过早审核与越权 `submit`；最终提交严格位于 Agent 图之外由独立 `SubmissionController` 执行；浏览器关闭/进程重启后自动重新导航、感知并回读比对已填字段。
 
+### 已完成（Sprint 04 Gate B — 本地桌面工作台骨架、Electron 主进程代理桥与投递任务中心）
+- **桌面工程 `apps/desktop/`（Electron 40 + React 18 + TypeScript 5.9 + Vite 7 + Ant Design 5 + TanStack Query 5）**：依赖版本精确锁定于 `package-lock.json`；一条命令启动完整桌面应用，Electron 主进程自动拉起本地 FastAPI（随机回环端口、解析随机会话令牌并仅保存在主进程内存）、`/api/v1/health` 就绪探测，退出时清理后端与 Mock ATS 子进程树。
+- **ADR-009 主进程代理桥与安全边界**：preload 仅暴露 33 个明确的业务级白名单方法（无任意 HTTP/通用 IPC 转发），所有入参在主进程严格校验后映射到固定路由；renderer 通过自定义 `app://applyagent` 协议加载，启用 `contextIsolation + sandbox + 禁用 Node integration + 严格 CSP（connect-src 'none'）+ 禁新窗口/外部导航/权限请求`，不持有会话令牌、不直接访问本地网络。
+- **主进程 SSE 转发器**：持有带鉴权的 SSE 连接，支持 `Last-Event-ID` 重连、事件 id 去重、终态探测（任务结束后自动停止重连）、非重试错误立即终止；渲染层共享单个任务事件流并按事件版本驱动查询刷新。
+- **桌面界面（三栏 AI 原生布局）**：左侧功能导航、中间业务工作区、右侧「任务协作」面板（实时事件、待处理请求与状态提示，均可折叠）。已交付**求职工作台**（真实后端数据的待处理事项/指标/准备清单/最近任务与投递）与**投递任务中心**（真实列表筛选、游标分页、创建任务弹窗、本地 Mock ATS 快捷填充、重复投递 409 提示与跳转已有任务、`Idempotency-Key` 重试复用、任务详情、基于乐观锁的控制按钮与 409 刷新提示、SSE 实时事件时间线、人工请求只读视图、脱敏审核快照只读视图）。
+- **后端配套**：新增 `GET /api/v1/resumes` 脱敏简历版本列表（供桌面选择简历版本）；新增 `python -m eval.mock_ats` 独立本地 Mock ATS 入口供桌面演示模式使用。
+- **测试**：前端/桥接逻辑 vitest 17 passed；真实 Electron + 本地 FastAPI + Mock ATS 的端到端脚本 `npm run test:e2e` 通过（GUI 创建任务→开始执行→等待人工→重复投递拦截→子进程清理→CSP/令牌隔离断言），并产出实际界面截图。
+
 ### 明确不在当前范围（后续迭代规划）
 - 尚未接入真实外部云端 LLM API 进行真实招聘网站泛化测试（模型契约仅通过本地 Replay 与 `httpx.MockTransport` 离线验证，不虚报真实 LLM 准确率）。
-- 尚未实现桌面客户端工作台（Electron + React）、P1 多任务并发调度/自动岗位发现与真实企业 ATS（北森/Moka/大易等）适配。
+- 桌面端其余页面（人工介入与投递审核、我的简历、个人档案、AI 记忆、企业岗位、投递记录）与完整 GUI 提交闭环将在 Sprint 04 Gate C / Gate D 交付；本轮不产出安装包。
+- 尚未实现 P1 多任务并发调度/自动岗位发现与真实企业 ATS（北森/Moka/大易等）适配。
 - 严禁在当前测试阶段访问真实招聘网站或录入真实个人隐私资料。
 
 ## 2. 目录结构
@@ -42,7 +51,16 @@ ApplyAgent/
 ├── plans/
 │   ├── SPRINT_01.md                     # Sprint 01 计划与验收状态
 │   ├── SPRINT_02.md                     # Sprint 02 计划与验收状态
-│   └── SPRINT_03.md                     # Sprint 03 计划与验收状态
+│   ├── SPRINT_03.md                     # Sprint 03 计划与验收状态
+│   ├── SPRINT_04.md                     # Sprint 04 计划、决策与验收矩阵
+│   └── SPRINT_04_GATE_B_REVIEW.md       # Sprint 04 Gate B 评审材料（测试报告/截图/待评审项）
+├── apps/desktop/                        # Sprint 04 桌面工作台（Electron 主进程代理桥 + React + TS）
+│   ├── electron/                        # main / preload（白名单 IPC）/ backend 进程托管 / SSE 管理器 / 校验
+│   ├── shared/                          # 主进程与渲染层共享协议类型、SSE 增量解析器
+│   ├── src/                             # React 三栏工作台（工作台/任务中心/任务详情/协作面板）
+│   ├── tests/                           # vitest 单元测试（SSE 重连、事件去重、幂等键、IPC 校验）
+│   ├── scripts/e2e-electron.mjs         # 真实 Electron + 本地后端 + Mock ATS 端到端验证与截图
+│   └── artifacts/                       # 本地运行产物（截图、E2E 摘要，已 gitignore）
 ├── backend/app/
 │   ├── config.py                        # 运行配置（loopback、超时、慢动作、代理绕过）
 │   ├── domain/                          # 严格 Pydantic 模型、异常、10 态任务状态机
@@ -74,7 +92,7 @@ ApplyAgent/
 
 ## 3. 环境准备（Windows PowerShell）
 
-> 已验证运行环境：Windows 11 + Python `3.11.14` + SQLite `3.51.1`（WAL/FK/FTS5 `trigram`）+ Playwright `1.66.0` + `cryptography==46.0.7` + `keyring==25.7.0` + `pymupdf==1.28.2`。
+> 已验证运行环境：Windows 11 + Python `3.11.14` + SQLite `3.51.1`（WAL/FK/FTS5 `trigram`）+ Playwright `1.66.0` + `cryptography==46.0.7` + `keyring==25.7.0` + `pymupdf==1.28.2`；桌面端 Node `v24.14.0` / npm `11.9.0` + Electron `40.10.6` + React `18.3.1` + Vite `7.3.8` + TypeScript `5.9.3` + Ant Design `5.29.3` + TanStack Query `5.108.7` + Vitest `3.2.7`（版本精确锁定见 `apps/desktop/package.json` 与 `package-lock.json`）。
 
 ```powershell
 # 1. 进入项目根目录
@@ -89,11 +107,30 @@ C:\Users\admin\.conda\envs\torch311\python.exe -m venv .venv
 
 # 4. 安装 Playwright 独立 Chromium（不共享个人日常浏览器）
 .\.venv\Scripts\python.exe -m playwright install chromium
+
+# 5. 安装桌面端依赖（Electron + React + Vite 等，版本由 lockfile 锁定）
+# 若本机 HTTP_PROXY/HTTPS_PROXY 指向未运行的代理，请先在当前窗口临时清空后再执行：
+# $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""
+npm --prefix apps\desktop install
 ```
 
 > **代理提示**：代码已默认强制本地 `127.0.0.1` 回环直连（绕过 `HTTP_PROXY` / `HTTPS_PROXY`），无需手动关闭系统代理即可运行本地测试与演示；若自行用脚本访问本地 API，请对回环地址禁用代理（如 `httpx.Client(trust_env=False)`）。
 
-## 4. 本地 REST/SSE 服务与可视化 CLI 演示
+## 4. 桌面应用、本地 REST/SSE 服务与可视化 CLI 演示
+
+### 方式零之前：启动桌面应用（Sprint 04 Gate B，推荐体验任务中心）
+
+```powershell
+Set-Location D:\网申助手\ApplyAgent
+
+# 一条命令启动完整桌面应用：自动构建并拉起本地后端（随机回环端口 + 会话令牌仅保存在主进程）
+npm --prefix apps\desktop run desktop
+
+# 本地 Mock ATS 演示模式：额外拉起本地模拟招聘站，允许回环 URL 以演示完整任务流程
+npm --prefix apps\desktop run desktop:demo
+```
+
+> 说明：桌面端通过 Electron 主进程代理桥访问本地后端，渲染层不持有令牌、不直接访问网络；在 `desktop:demo` 模式下，创建任务弹窗会显示本地 Mock ATS 地址与「标准表单 / 动态联动表单 / 多步草稿表单」快捷填充按钮（仍写入真实后端并走真实 Agent 执行）。其他业务页面（人工介入与审核、我的简历、个人档案、AI 记忆、企业岗位、投递记录）将在 Gate C 交付。**桌面端依赖已锁定在 `apps/desktop/package-lock.json`；如本机 `HTTP_PROXY/HTTPS_PROXY` 指向未运行的代理，安装依赖时请仅在命令级清空代理变量（不要改全局配置）。**
 
 ### 方式零：启动本地 REST/SSE API 服务（Sprint 03）
 
@@ -156,6 +193,14 @@ Set-Location D:\网申助手\ApplyAgent
 
 # 4. 运行 Sprint 03 独立 14 案例评测（产出 eval/reports/sprint03_report.{md,json}）
 .\.venv\Scripts\python.exe -m eval.run --suite sprint03
+
+# 5. 桌面端类型检查、单元测试与真实 Electron 端到端验证（需要可交互 Windows 桌面会话）
+npm --prefix apps\desktop run typecheck
+npm --prefix apps\desktop run test
+npm --prefix apps\desktop run test:e2e   # 产出 apps/desktop/artifacts/screenshots/*.png 与 gate-b-e2e-summary.json
+
+# 若本机代理环境变量指向未运行的代理，执行 npm 前请在本终端临时清空（不修改全局配置）：
+# $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""
 ```
 
 ## 6. 已知问题与演进约束
@@ -166,3 +211,7 @@ Set-Location D:\网申助手\ApplyAgent
 4. **模拟站与真实 ATS 差异**：Mock ATS 用于稳定回归验证底座与记忆闭环，真实企业招聘门户（北森、Moka、大易、飞书招聘、央国企自建站等）的适配、登录接管与验证码暂停将在后续迭代逐站实测。
 5. **SSE 客户端约束**：SSE 服务端支持 `Last-Event-ID` 断线补齐与心跳；每个事件 `data` 帧包含事件时刻任务 `revision`（`0004` 迁移为 `task_events` 增加 `revision` 列，与状态迁移同事务记录）；`follow=false` 会排空全部历史批次（不受单批 200 条限制），非数字 `Last-Event-ID` 返回 `400 INVALID_INPUT`；默认空闲超时（30s）会主动断开无事件连接，客户端应按 `Last-Event-ID` 自动重连去重。浏览器原生 `EventSource` 无法自定义 Authorization 头，桌面端接入时需使用 fetch 流式读取并附加会话令牌（或后续评审后调整鉴权通道）。
 6. **本地服务单用户边界**：API 服务强制 `127.0.0.1` + 随机会话令牌 + Host/Origin 校验，不面向公网暴露；Idempotency-Key 在单进程内通过单飞锁串行化「lookup → 副作用 → save」，并发同 key 同体请求仅执行一次并回放同一结果、同 key 异体返回 409（适用于当前单进程本地服务；未来多进程部署需引入数据库唯一约束预留或分布式锁）；`PATCH /api/v1/memories/{id}` 原地更新并保持资源 id 稳定、version 递增且刷新 FTS5；`/docs` 与 `/openapi.json` 仅暴露接口 schema（无业务数据），同样受 Host/Origin 校验保护。
+7. **桌面端通信与令牌隔离（ADR-009）**：renderer 不持有会话令牌、不直接访问 FastAPI；preload 只暴露业务级白名单方法，新增接口必须同步扩展 `shared/protocol.ts`、`electron/ipc.ts`（含严格参数校验）与 `electron/preload.ts`；renderer 由自定义 `app://applyagent` 协议加载并受 `connect-src 'none'` 等严格 CSP 约束，因此不能在普通浏览器中运行（仅由 Electron 启动）。`npm --prefix apps/desktop run test:e2e` 需要可交互 Windows 桌面会话并写入 Electron/Chromium 本地缓存，受限沙箱环境需在普通终端运行。
+8. **桌面端依赖与环境**：前端依赖精确锁定在 `apps/desktop/package-lock.json`（Node `v24.14.0` / npm `11.9.0` 已验证；`vitest` 因 4.x 在当前环境无法运行已锁定为 `3.2.7`）；系统环境变量指向未运行的 `127.0.0.1:7892` 代理，仅影响 `npm install` 下载，命令级清空代理即可直连官方源；Electron 主进程调用本地后端时强制忽略代理。
+9. **Gate B 页面范围**：当前仅「求职工作台」「投递任务中心」「任务详情」「右侧任务协作面板」接入真实后端数据；人工介入与审核、我的简历、个人档案、AI 记忆、企业岗位、投递记录页面为占位页，将在 Gate C 实现；本轮不产出安装包。
+10. **桌面配套接口**：`GET /api/v1/resumes` 返回脱敏简历版本元数据（供创建任务选择简历版本），不含私密字段明文。

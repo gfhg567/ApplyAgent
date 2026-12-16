@@ -1,5 +1,5 @@
 # Sprint 04 — 本地桌面工作台（Electron 主进程代理桥 + React + TypeScript）
-状态：Gate A 已批准，Gate B 实施中（分支 `feat/s04-gate-b`，基于 `v0.3.0-sprint03` 合入后的 `main` 基线）。负责人：用户（产品/技术验收）；Agent：实施与自测。
+状态：Gate A 已批准；Gate B 已完成并处于 **In Review**（分支 `feat/s04-gate-b`，基于 `v0.3.0-sprint03` 合入后的 `main` 基线；评审材料见 `plans/SPRINT_04_GATE_B_REVIEW.md`，待负责人验收后进入 Gate C）。负责人：用户（产品/技术验收）；Agent：实施与自测。
 
 ## 1. 目标与范围
 在 Sprint 01（浏览器底座）、Sprint 02（私密库/PDF 档案/持续记忆/目录/Provider 契约）与 Sprint 03（本地 REST/SSE 服务、线程隔离 Worker、LangGraph 混合 Agent）基础上，落实 `docs/06` 阶段 D 与 `docs/03` §4 的本地工作台：
@@ -28,8 +28,8 @@
 ## 3. Backlog 与依赖
 | ID | 任务 | 依赖 | 验收证据 | 状态 |
 |---|---|---|---|---|
-| S04-01 | 前端工程骨架（Vite + React + TS + antd 三栏布局）、统一 API 客户端（经 preload 桥；错误/幂等/SSE 重连去重）、**最小 Electron 主进程 + 后端进程托管/就绪/关闭 + preload 业务级白名单 IPC + 认证隔离**（Gate B 提前项） | 无 | `npm run build`、类型检查与 vitest（401/409/SSE 去重/幂等键）通过；一条命令启动桌面应用并自动拉起/关闭后端 | In Progress |
-| S04-02 | 求职工作台 + 投递任务中心：真实数据概览与待办、创建任务（幂等键/重复投递确认）、列表筛选与分页、任务详情与控制（乐观锁 revision）、SSE 实时时间线（`Last-Event-ID` 重连去重与连接状态）、右侧任务协作面板 | 01 | 真实本地后端 + Mock ATS：创建任务→执行→等待人工/审核，UI 状态与事件与后端一致；409 与断线重连正确 | Todo |
+| S04-01 | 前端工程骨架（Vite + React + TS + antd 三栏布局）、统一 API 客户端（经 preload 桥；错误/幂等/SSE 重连去重）、**最小 Electron 主进程 + 后端进程托管/就绪/关闭 + preload 业务级白名单 IPC + 认证隔离**（Gate B 提前项） | 无 | `npm run build`、类型检查与 vitest（401/409/SSE 去重/幂等键）通过；一条命令启动桌面应用并自动拉起/关闭后端 | In Review |
+| S04-02 | 求职工作台 + 投递任务中心：真实数据概览与待办、创建任务（幂等键/重复投递确认）、列表筛选与分页、任务详情与控制（乐观锁 revision）、SSE 实时时间线（`Last-Event-ID` 重连去重与连接状态）、右侧任务协作面板 | 01 | 真实本地后端 + Mock ATS：创建任务→执行→等待人工/审核，UI 状态与事件与后端一致；409 与断线重连正确 | In Review |
 | S04-03 | 人工介入与投递审核页面：待回答请求列表、答案提交（`remember_scope` 显式选择）、审核清单脱敏展示、approve/verify 与状态反馈（明确「授权≠提交成功」）、审核快照失效提示 | 02 | 经 UI 完成 waiting_human → 回答 → review → 批准 → 待核验/结果提示；快照失效/过期有明确提示 | Todo |
 | S04-04 | 我的简历与个人档案页面：PDF 上传、解析待确认字段确认/修订、档案列表与 PATCH（`expected_revision` 冲突提示） | 02 | 上传合成 PDF→确认→编辑；过期 revision 409 有明确提示且不覆盖 | Todo |
 | S04-05 | AI 记忆、企业岗位与投递记录页面：记忆搜索/编辑/删除/冲突确认，企业筛选与岗位导入，投递记录展示；核心流程稳定后完成企业岗位与投递记录 | 02 | CRUD 与 409 冲突/删除后不可见等交互正确；页面不展示私密明文；记忆跨任务真实复用 | Todo |
@@ -62,3 +62,10 @@ Gate B 完成后交付：测试报告、一条命令桌面运行方式、实际�
 4. **真实网站边界**：仍只对接本地 Mock ATS；不访问真实招聘网站、不录入真实个人隐私数据。
 5. **状态诚实**：审核批准仅代表授权接受，UI 不得把 202「已接受授权」误显示为提交成功；`verifying`/未知状态需要明确提示并提供核验入口，禁止自动重提。
 6. **既有约束**：本地 API 仅 `127.0.0.1`；`/docs` schema 无需令牌的边界继续保持记录；私密数据仅在受控后端解密，前端仅展示脱敏信息；所有正式页面不得伪造统计或模拟数据。
+
+## 7. Gate B 交付记录（In Review）
+- **日期 / 分支**：2026-12-16 / `feat/s04-gate-b`（基于 `feat/s04-gate-a` 的 Gate A 批准提交 `0b239c5`，其基线包含 `v0.3.0-sprint03`）。
+- **交付范围**：S04-01（Electron 最小主进程、preload 业务级白名单 IPC、认证隔离、本地后端进程托管/就绪/关闭、React + TS + antd 三栏布局骨架、共享 API 客户端与 SSE 重连去重）+ S04-02（求职工作台、投递任务中心、任务详情、右侧任务协作面板，全部接入真实后端数据）。
+- **运行方式**：`npm --prefix apps/desktop run desktop`（标准本地模式）或 `npm --prefix apps/desktop run desktop:demo`（本地 Mock ATS 演示模式）。
+- **证据位置**：`apps/desktop/artifacts/screenshots/*.png`（实际界面截图）、`apps/desktop/artifacts/gate-b-e2e-summary.json`（E2E 结果摘要）、`plans/SPRINT_04_GATE_B_REVIEW.md`（测试报告与 Gate C 评审材料）。
+- **未完成边界（Gate C 范围）**：人工介入与投递审核页面、我的简历、个人档案、AI 记忆、企业岗位、投递记录页面仍为占位页；Electron 全面安全加固/完整闭环 E2E、安装包不在 Gate B 范围内。

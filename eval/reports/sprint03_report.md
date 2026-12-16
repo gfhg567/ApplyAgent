@@ -1,7 +1,7 @@
 # ApplyAgent Sprint 03 独立评测报告
 
-- **生成时间（UTC）**：`2026-12-16T14:09:10.275031+00:00`
-- **Git**：`feat/s03-gate-c` @ `812e84c`
+- **生成时间（UTC）**：`2026-12-16T15:43:39.214925+00:00`
+- **Git**：`feat/s04-gate-b` @ `504eb3e`
 - **运行环境**：`Windows-10-10.0.26200-SP0` | Python `3.11.14` | SQLite `3.51.1` | Playwright `1.66.0` | FastAPI `0.168.1` | LangGraph `1.3.3`
 - **汇总**：**14 / 14 passed**（failed: `0`，skipped: `0`，not_run: `0`）
 
@@ -13,18 +13,18 @@
 |---|---|---|---|---|---:|---|
 | SEC01 | 安全 | 本地 API 401/403、错误信封与上传/URL 校验 | **PASS** | `0` | 0.25 | OK |
 | API01 | API | REST CRUD：简历/档案/企业/岗位/记忆/附件与脱敏 | **PASS** | `0` | 0.66 | OK |
-| IDEM01 | 幂等 | 同 key 重放/异体 409 与重复投递 409（含不重复创建） | **PASS** | `0` | 0.45 | OK |
+| IDEM01 | 幂等 | 同 key 重放/异体 409 与重复投递 409（含不重复创建） | **PASS** | `0` | 0.47 | OK |
 | REV01 | 并发 | 过期 revision 修改 409 且无静默覆盖 | **PASS** | `0` | 0.62 | OK |
-| ANS01 | 人工 | 回答重复发送仅单次确认与单条记忆写入 | **PASS** | `0` | 4.64 | OK |
-| CONC01 | 并发 | 6 并发 start 仅一个 Worker 领取并线程隔离执行 | **PASS** | `0` | 4.95 | OK |
-| SSE01 | SSE | SSE 断线重连 Last-Event-ID 补齐事件无重复 + 心跳 | **PASS** | `0` | 5.66 | OK |
-| LEAK01 | 安全 | 私密值在 HTTP/SSE/FTS5/日志/磁盘/checkpoint 零泄漏 | **PASS** | `0` | 4.94 | OK |
-| AUTH01 | 审核 | 审核后修改页面字段使旧授权失效且零提交 | **PASS** | `0` | 2.91 | OK |
-| CRASH01 | 恢复 | 提交点击后真实进程崩溃进入 verifying 且不重放 | **PASS** | `0` | 5.28 | OK |
-| REC01 | 恢复 | 浏览器关闭+进程重启后重新感知并完成 API+Worker+LangGraph 全链路 | **PASS** | `0` | 8.58 | OK |
-| CP01 | 对账 | checkpoint 与业务库不一致时按 journal 对账 | **PASS** | `0` | 3.05 | OK |
-| MIG01 | 持久化 | 迁移失败停止启动、事务回滚并保留可恢复备份 | **PASS** | `0` | 0.14 | OK |
-| AGT01 | Agent | LangGraph 混合 Agent 拦截过早审核/越权 submit 且上下文脱敏 | **PASS** | `0` | 1.45 | OK |
+| ANS01 | 人工 | 回答重复发送仅单次确认与单条记忆写入 | **PASS** | `0` | 4.53 | OK |
+| CONC01 | 并发 | 6 并发 start 仅一个 Worker 领取并线程隔离执行 | **PASS** | `0` | 4.33 | OK |
+| SSE01 | SSE | SSE 断线重连 Last-Event-ID 补齐事件无重复 + 心跳 | **PASS** | `0` | 4.72 | OK |
+| LEAK01 | 安全 | 私密值在 HTTP/SSE/FTS5/日志/磁盘/checkpoint 零泄漏 | **PASS** | `0` | 4.62 | OK |
+| AUTH01 | 审核 | 审核后修改页面字段使旧授权失效且零提交 | **PASS** | `0` | 2.66 | OK |
+| CRASH01 | 恢复 | 提交点击后真实进程崩溃进入 verifying 且不重放 | **PASS** | `0` | 5.11 | OK |
+| REC01 | 恢复 | 浏览器关闭+进程重启后重新感知并完成 API+Worker+LangGraph 全链路 | **PASS** | `0` | 8.03 | OK |
+| CP01 | 对账 | checkpoint 与业务库不一致时按 journal 对账 | **PASS** | `0` | 2.89 | OK |
+| MIG01 | 持久化 | 迁移失败停止启动、事务回滚并保留可恢复备份 | **PASS** | `0` | 0.11 | OK |
+| AGT01 | Agent | LangGraph 混合 Agent 拦截过早审核/越权 submit 且上下文脱敏 | **PASS** | `0` | 1.38 | OK |
 
 ## 复现命令（Windows PowerShell）
 

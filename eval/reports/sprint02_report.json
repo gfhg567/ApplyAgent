@@ -1,9 +1,9 @@
 {
   "suite": "sprint02",
-  "generated_at": "2026-12-16T13:07:22.854897+00:00",
+  "generated_at": "2026-12-16T15:42:52.966595+00:00",
   "environment": {
-    "git_commit": "812e84c",
-    "git_branch": "feat/s03-gate-c",
+    "git_commit": "504eb3e",
+    "git_branch": "feat/s04-gate-b",
     "os": "Windows-10-10.0.26200-SP0",
     "python": "3.11.14",
     "sqlite": "3.51.1",
@@ -28,7 +28,7 @@
       "title": "AES-GCM 独立 nonce、AAD 防篡改、OS Keyring 与零明文落盘",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.47,
+      "duration_s": 0.53,
       "notes": "OK"
     },
     {
@@ -46,7 +46,7 @@
       "title": "PyMuPDF 文本简历解析含页码证据、多段教育与未知日期不编造",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.47,
+      "duration_s": 0.48,
       "notes": "OK"
     },
     {
@@ -64,7 +64,7 @@
       "title": "重复导入幂等且产出差异预览，不覆盖用户已确认字段",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.47,
+      "duration_s": 0.48,
       "notes": "OK"
     },
     {
@@ -73,7 +73,7 @@
       "title": "跨任务复用已确认且有效记忆",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.02,
+      "duration_s": 0.03,
       "notes": "OK"
     },
     {
@@ -154,7 +154,7 @@
       "title": "真实浏览器双岗闭环（PDF→Vault→跨岗记忆复用→岗位隔离→全盘 canary 零泄漏）",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 11.48,
+      "duration_s": 11.7,
       "notes": "OK"
     }
   ]
