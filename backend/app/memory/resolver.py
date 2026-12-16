@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
 
 from backend.app.domain.exceptions import FixtureResolutionError
 from backend.app.memory.memory_service import MemoryService
