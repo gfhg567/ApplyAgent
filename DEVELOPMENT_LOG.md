@@ -1,5 +1,5 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 已全部验收并以 `--no-ff` 合入 `main`（合并提交见 `plans/SPRINT_05.md` 基线记录），标签 `v0.4.0-sprint04`；**Sprint 05 Gate A 提案中**（分支 `feat/s05-gate-a`，BOSS 直聘受限试点方案与 ADR-010 待负责人批准）。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 已全部验收并以 `--no-ff` 合入 `main`（合并提交 `530e26e`），标签 `v0.4.0-sprint04`；**Sprint 05 Gate A 提案中**（分支 `feat/s05-gate-a`，BOSS 直聘受限试点方案与 ADR-010 待负责人批准）。
 
 ## 当前迭代
 Sprint 05 / Gate A **Proposed**（分支 `feat/s05-gate-a`，基于 `v0.4.0-sprint04`）：提案为「BOSS 直聘受限试点 — 可见浏览器人工接管登录/验证码 + 岗位信息读取/人工操作停点，不自动打招呼/发送/提交、不接手机自动读验证码」；Gate A 决策（ADR-010、PRD 受限范围变更、Sprint 05 Backlog 与评审门）落档待负责人批准，批准前不进入实现。Sprint 04 全部 **Done**（Gate B 验收 S04-01/02、Gate C 验收 S04-03~05、Gate D 验收 S04-06~08）；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
@@ -17,19 +17,20 @@ Sprint 05 / Gate A **Proposed**（分支 `feat/s05-gate-a`，基于 `v0.4.0-spri
 | ADR-007 | 线程隔离单任务 Worker 承载 Playwright Sync API + SQLite `BEGIN IMMEDIATE` lease 独占槽 | 彻底解决 ADR-004 同步 Playwright 阻塞 FastAPI 异步事件循环与线程绑定风险，保障并发 `start` 单一领取及安全边界 `pause`/`cancel` | 已批准（Sprint 03 Gate A） |
 | ADR-008 | 引入并锁定 `langgraph` + `langgraph-checkpoint-sqlite` 构建 `08_Agent` 状态图与独立 `checkpoints.sqlite`（方案 B） | 负责人拍板采用官方 LangGraph 生态统一 Agent 编排底座，通过脱敏 `AgentState` + `interrupt()`/`Command` 管理工作流，业务 `action_journal` 始终作为外部副作用事实来源 | 已批准（Sprint 03 Gate A） |
 | ADR-009 | Electron 主进程代理桥：renderer 不持有会话令牌、不直接访问 FastAPI；preload 仅暴露业务级白名单 IPC（禁止任意 HTTP/通用 IPC 转发）；主进程持有令牌并代理 REST 与 SSE 流式事件转发 | 避免 renderer 暴露会话令牌与绕过沙箱直连本地 API，规避 `file://`/`null` Origin 与 CORS 限制；遵循 TDD §2 Electron 安全边界（contextIsolation + sandbox + 禁 Node integration + 严格 CSP） | 已批准（Sprint 04 Gate A） |
+| ADR-010 | 真实站点受限准入与登录人工接管：BOSS 直聘仅作 Sprint 05 受限试点；专用 headed Chromium + 独立持久化 profile（`app-data/browser-profiles/boss`）；登录/验证码/安全校验进入 `waiting_human` 由用户在可见浏览器亲自处理（扫码优先、短信手动输入），桌面通知/提示音/AI 文案提醒；禁止接手机自动读验证码、禁止 stealth/绕过、禁止验证码/密码/完整 cookie 进入 DB/日志/事件/记忆/IPC/快照；真实站点模式默认关闭且需显式授权；首版仅岗位信息读取+人工操作停点，不自动打招呼/发送/提交 | 落实负责人 2026-12-17 决策「按推荐方案」；遵循 AGENTS/PRD/08 禁止绕过验证码与人工接管边界，在控制账号风控、隐私与平台协议风险的前提下启动阶段 E 真实站点适配 | Proposed（Sprint 05 Gate A 待批准） |
 
 ## 已验证运行环境
-- 仓库路径：`D:\网申助手\ApplyAgent`（Sprint 03 已合入 `main` 并打标签 `v0.3.0-sprint03`；Sprint 04 Gate B 在分支 `feat/s04-gate-b` 开发）
+- 仓库路径：`D:\网申助手\ApplyAgent`（Sprint 04 已合入 `main` 并打标签 `v0.4.0-sprint04`，合并提交 `530e26e`；Sprint 05 Gate A 方案在分支 `feat/s05-gate-a`）
 - OS：Windows 11 (`10.0.26200.0`)
 - Python：`3.11.14`（项目独立 `.venv`）
 - Node / npm：`v24.14.0` / `11.9.0`（桌面端依赖已安装验证并精确锁定：`electron@40.10.6`、`react@18.3.1`、`react-dom@18.3.1`、`antd@5.29.3`、`@ant-design/icons@5.6.1`、`@tanstack/react-query@5.108.7`、`vite@7.3.8`、`@vitejs/plugin-react@5.2.0`、`typescript@5.9.3`、`vitest@3.2.7`、`playwright@1.66.0`、`jsdom@29.1.1`；环境变量 `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:7892` 指向的代理未运行，安装依赖时仅在命令级清空代理变量直连官方源，不修改用户全局配置）
 - SQLite：`3.51.1`（已验证 WAL、外键、FTS5 `trigram`、`BEGIN IMMEDIATE`、`backup()`）
-- 锁定核心依赖：`fastapi==0.168.1`、`uvicorn==0.57.0`、`pydantic==2.14.4`、`playwright==1.66.0`（Chromium Headless Shell `160.0.8195.19`）、`cryptography==46.0.7`、`keyring==25.7.0`、`pymupdf==1.28.2`、`langgraph==1.3.3`、`langgraph-checkpoint-sqlite==3.2.0`、`pytest==8.4.2`、`httpx==0.29.0`（完整清单见 `requirements.lock`）
+- 锁定核心依赖：`fastapi==0.168.1`、`uvicorn==0.57.0`、`pydantic==2.14.4`、`playwright==1.66.0`（本机已安装完整 `chromium-1259` 与 Chromium Headless Shell `160.0.8195.19`）、`cryptography==46.0.7`、`keyring==25.7.0`、`pymupdf==1.28.2`、`langgraph==1.3.3`、`langgraph-checkpoint-sqlite==3.2.0`、`pytest==8.4.2`、`httpx==0.29.0`（完整清单见 `requirements.lock`）
 
 ## 已知问题与开放项
 1. **ADR-004 同步 Playwright 隔离风险**：后续 Sprint 03 接入异步 FastAPI REST/SSE、LangGraph 或 P1 多任务并发时，必须将浏览器操作隔离在独立工作线程/进程或迁移至 Async API（在 Windows `ProactorEventLoop` 下重验）。
 2. **离线模型契约边界**：`OpenAICompatibleProvider` 当前仅通过本地 `FakeReplayProvider` 与 `httpx.MockTransport` 完成 schema、预算裁剪与出站 canary 防火墙契约验证，未配置真实云端 API Key，不声称已验证真实 LLM 准确率。
-3. **模拟环境非真实 ATS**：Mock ATS 三类表单用于可重复验证底座与跨任务记忆闭环，不等价于北森/Moka/大易/飞书招聘/央国企自建站等真实招聘网站；真实网站适配与验证码接管留待后续迭代实测。
+3. **模拟环境非真实 ATS**：Mock ATS 三类表单用于可重复验证底座与跨任务记忆闭环，不等价于北森/Moka/大易/飞书招聘/央国企自建站等真实招聘网站；Sprint 05 Gate A 提案仅将 BOSS 直聘作为受限试点（登录人工接管 + 只读岗位信息 + 人工操作停点），尚未实现或访问真实站点，真实适配与验证码人工接管按 Gate B/C/D 逐步实测；不绕过验证码、不接手机自动读验证码、不自动沟通/提交。
 4. **本地明文范围边界**：AES-256-GCM Private Vault 保护私密字段与加密附件（且上传采用内存 `FilePayload` 零临时明文落盘），但非私密档案、浏览器运行缓存仍位于本机磁盘，须依赖本机操作系统账户权限保护；当前测试阶段严禁录入真实个人隐私资料。
 
 ## 任务实施记录
@@ -305,3 +306,13 @@ Sprint 05 / Gate A **Proposed**（分支 `feat/s05-gate-a`，基于 `v0.4.0-spri
   - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（退出码均 `0`，报告已刷新，敏感泄漏 0）。
 - **评审结论 / 验收人**：2026-12-17 负责人确认「按推荐方案，先收口 Gate D 再开 Gate A」；`S04-06`、`S04-07`、`S04-08` 标记 **Done**；`feat/s04-gate-d` 以 `--no-ff` 合入 `main` 并打附注标签 `v0.4.0-sprint04`（未推送远程）。
 - **遗留问题与边界**：本轮不产出安装包/签名/自动更新（需独立评审 Python 运行时与 Chromium 分发等工程问题）；`%2e%2e` 由 Chromium 先归一化（404 不越界，协议处理器直接入参仍 403 有单测）；工作区两个 fixture 文件历史 EOL 脏标记未纳入提交。
+
+### Sprint 05 Gate A（方案提案，Proposed，待负责人批准）
+- **日期 / 阶段 / 状态 / commit**：2026-12-17 / Gate A / **Proposed（待批准）** / 本提交（分支 `feat/s05-gate-a`，基于 `main` 标签 `v0.4.0-sprint04` / 合并提交 `530e26e`）。
+- **依据**：负责人 2026-12-17 确认「按推荐方案，先收口 Gate D 再开 Gate A」：BOSS 直聘仅做登录接管 + 可见浏览器人工接管 + 岗位信息读取/人工操作停点；扫码优先、短信由用户手动输入，不接手机自动读取验证码，验证码/密码不进入系统任何存储/日志/记忆/IPC；记录 PRD 受限范围变更与 ADR-010。
+- **落档内容**：
+  - 新增 `plans/SPRINT_05.md`：目标与边界、Gate A 决策提案（ADR-010 / PRD 受限范围变更 / headed Chromium + 独立持久化 profile / Electron 安全边界不变 / 阶段门 Gate B→C→D）、Backlog S05-01 ~ S05-05、验收矩阵（BOSS-L01/L02、BOSS-P01/P02、PRIV-R01、SEC-R01、REG-R01、MANUAL-R01）、风险约束与版本基线记录。
+  - 更新 `docs/03_PRD.md` §2：招聘沟通仍为 P2；新增 BOSS 直聘 Sprint 05 受限试点范围变更注记（不自动打招呼/发送/提交，不绕过验证码/风控）。
+  - 更新 `DEVELOPMENT_LOG.md`：新增 ADR-010（Proposed）、运行环境（确认本机完整 `chromium-1259` 可支持 headed 接管）、已知问题与状态基线。
+- **测试命令 / 结果**：本阶段仅文档与方案变更，未改动代码、未访问真实站点、未录入真实账号或隐私数据；不触发测试。
+- **下一步**：待负责人批准 Gate A（ADR-010、PRD 范围注记、Sprint 05 Backlog 与阶段门）后进入 Gate B：仅实现可见浏览器/持久化隔离 profile 底座、登录/验证码人工接管闭环与本地模拟登录站 E2E，不访问真实 BOSS。
