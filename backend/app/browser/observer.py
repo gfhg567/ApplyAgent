@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -22,13 +21,8 @@ from backend.app.domain.models import (
     PageObservation,
     SensitivityLevel,
 )
-from backend.app.policy.gateway import canonical_origin
+from backend.app.policy.gateway import SUBMIT_TEXT_PATTERN, canonical_origin
 from backend.app.policy.redaction import RedactionGuard, sha256_text
-
-_SUBMIT_TEXT_RE = re.compile(
-    r"(提交|投递|确认申请|完成申请|立即申请|确认提交|submit|apply\s+now|confirm\s+application|final\s+submit)",
-    re.IGNORECASE,
-)
 
 _SECRET_FIELD_NAMES = {"id_number", "idcard", "identity", "password", "passwd", "ssn"}
 _PRIVATE_FIELD_NAMES = {"phone", "mobile", "telephone", "tel"}
@@ -144,19 +138,13 @@ _EXTRACT_JS = r"""
     const implicitButtonSubmit = tag === 'button' && inForm && (!el.hasAttribute('type') || inputType === 'submit');
     const explicitInputSubmit = tag === 'input' && inputType === 'submit';
 
-    // Note: multistep nav buttons call this.form.submit() after setting next_step;
-    // distinguish true submit actions vs explicit multistep save forms
-    const formEl = el.closest('form');
-    const formTargetAction = formEl ? (formEl.getAttribute('action') || '').toLowerCase() : '';
-    const onclickSubmitsToFinal = onclickAttr.includes('.submit(') && !formTargetAction.includes('/save');
-
     const isSubmitAttr = Boolean(
       attrSubmit ||
       attrAction === 'submit' ||
       explicitInputSubmit ||
       implicitButtonSubmit ||
       formActionAttr.includes('submit') ||
-      onclickSubmitsToFinal
+      onclickAttr.includes('.submit(')
     );
 
     elements.push({
@@ -234,8 +222,13 @@ def _infer_page_kind(page_kind_attr: str, url_path: str) -> PageKind:
 
 
 def _compute_structural_fingerprint(raw: dict[str, Any]) -> str:
-    """Compute deterministic structural fingerprint of page URL and interactive DOM."""
+    """Compute deterministic structural fingerprint of page origin, URL path, and interactive DOM."""
     parsed = urlsplit(raw["url"])
+    origin = (
+        canonical_origin(raw["url"])
+        if parsed.scheme in ("http", "https")
+        else f"{parsed.scheme}://"
+    )
     sig_elements = [
         {
             "uid": e["dom_uid"],
@@ -246,11 +239,15 @@ def _compute_structural_fingerprint(raw: dict[str, Any]) -> str:
             "req": e["required"],
             "dis": e["disabled"],
             "vis": e["visible"],
-            "opts": [o["label"] for o in e["options"]],
+            "opts": [
+                {"l": o["label"], "vh": sha256_text(o["value"])}
+                for o in e["options"]
+            ],
         }
         for e in raw["elements"]
     ]
     payload = {
+        "origin": origin,
         "path": parsed.path,
         "step": raw["step_index"],
         "kind": raw["page_kind_attr"],
@@ -341,13 +338,23 @@ class PageObserver:
                 item["is_submit_attr"]
                 or (
                     item["role"] in ("button", "link")
-                    and _SUBMIT_TEXT_RE.search(label_clean)
+                    and SUBMIT_TEXT_PATTERN.search(label_clean)
                 )
             )
 
             val_err = (
                 self._redaction.sanitize_text(item["validation_error"])
                 if item["validation_error"]
+                else None
+            )
+            safe_name = (
+                self._redaction.sanitize_text(item["name_attr"])
+                if item["name_attr"]
+                else None
+            )
+            safe_upload = (
+                self._redaction.sanitize_text(item["uploaded_filename"])
+                if item["uploaded_filename"]
                 else None
             )
 
@@ -358,7 +365,7 @@ class PageObserver:
                     role=item["role"],
                     tag=item["tag"],
                     input_type=item["input_type"],
-                    name_attr=item["name_attr"],
+                    name_attr=safe_name,
                     required=item["required"],
                     filled=item["filled"],
                     disabled=item["disabled"],
@@ -368,7 +375,7 @@ class PageObserver:
                     is_submit_like=is_submit_like,
                     value_hash=val_hash,
                     masked_preview=preview,
-                    uploaded_filename=item["uploaded_filename"],
+                    uploaded_filename=safe_upload,
                     dom_uid=item["dom_uid"],
                 )
             )
@@ -440,3 +447,13 @@ class PageObserver:
                 f"Option '{option_id}' is not bound to current observation"
             )
         return self._option_raw_values[key]
+
+    def read_live_validation_error(self, dom_uid: str) -> str | None:
+        """Read current live validation error message for an element (sanitized)."""
+        page = self._session.page
+        live_raw: dict[str, Any] = page.evaluate(_EXTRACT_JS, False)
+        for item in live_raw["elements"]:
+            if item["dom_uid"] == dom_uid:
+                err = item["validation_error"]
+                return self._redaction.sanitize_text(err) if err else None
+        return None

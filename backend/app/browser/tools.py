@@ -134,7 +134,9 @@ class BrowserTools:
                 code="NAVIGATED",
                 observation_id=obs.observation_id,
                 evidence_ref=self._new_evidence_ref(),
-                safe_message=f"Navigated to authorized path {obs.url_path}",
+                safe_message=self._redaction.sanitize_text(
+                    f"Navigated to authorized path {obs.url_path}"
+                ),
             )
         except ApplyAgentError as exc:
             return self._safe_error(exc)
@@ -152,17 +154,27 @@ class BrowserTools:
                 validated.observation_id, validated.element_id
             )
             field = self._policy.authorize_fill(element, validated.value_ref)
+            if element.tag == "input" and ("\n" in field.value or "\r" in field.value):
+                raise PolicyDeniedError(
+                    f"Newline characters are forbidden when filling single-line input '{element.element_id}'"
+                )
 
-            locator.fill(field.value)
-            # Trigger blur so async validation listeners run
-            locator.evaluate("el => el.blur()")
             try:
-                self._session.page.wait_for_load_state("networkidle", timeout=1500)
-            except PlaywrightError:
-                pass
-
-            # Mandatory local read-back verification (B02)
-            actual_val = locator.input_value()
+                locator.fill(field.value)
+                # Trigger blur so async validation listeners run
+                locator.evaluate("el => el.blur()")
+                try:
+                    self._session.page.wait_for_load_state("networkidle", timeout=1500)
+                except PlaywrightError:
+                    pass
+                # Mandatory local read-back verification (B02)
+                actual_val = locator.input_value()
+            except PlaywrightError as exc:
+                raise ApplyAgentError(
+                    code="FILL_FAILED",
+                    safe_message=f"Failed to fill field '{element.label}': {type(exc).__name__}",
+                    retryable=True,
+                ) from exc
             obs = self._observer.observe()
 
             # Check if element now has a validation error or read-back mismatch
@@ -216,14 +228,20 @@ class BrowserTools:
                 validated.element_id, validated.option_id
             )
 
-            locator.select_option(value=raw_opt_value)
-            # Wait briefly for any cascading SPA options fetch to complete
             try:
-                self._session.page.wait_for_load_state("networkidle", timeout=2000)
-            except PlaywrightError:
-                pass
-
-            actual_val = locator.input_value()
+                locator.select_option(value=raw_opt_value)
+                # Wait briefly for any cascading SPA options fetch to complete
+                try:
+                    self._session.page.wait_for_load_state("networkidle", timeout=2000)
+                except PlaywrightError:
+                    pass
+                actual_val = locator.input_value()
+            except PlaywrightError as exc:
+                raise ApplyAgentError(
+                    code="SELECT_FAILED",
+                    safe_message=f"Failed to select option for '{element.label}': {type(exc).__name__}",
+                    retryable=True,
+                ) from exc
             if actual_val != raw_opt_value:
                 raise VerificationFailedError(
                     f"Select read-back failed for field '{element.label}'"
@@ -267,7 +285,9 @@ class BrowserTools:
 
             try:
                 locator.click()
+                # Allow async click handlers (e.g., fetch -> location navigation) to initiate
                 try:
+                    self._session.page.wait_for_timeout(100)
                     self._session.page.wait_for_load_state("domcontentloaded", timeout=2000)
                     self._session.page.wait_for_load_state("networkidle", timeout=1500)
                 except PlaywrightError:
@@ -324,12 +344,18 @@ class BrowserTools:
                 validated.observation_id, validated.element_id
             )
             att = self._policy.authorize_upload(element, validated.attachment_ref)
-            locator.set_input_files(str(att.path))
-
-            # Local read-back of attached filename
-            attached_name: str = locator.evaluate(
-                "el => (el.files && el.files.length > 0) ? el.files[0].name : ''"
-            )
+            try:
+                locator.set_input_files(str(att.path))
+                # Local read-back of attached filename
+                attached_name: str = locator.evaluate(
+                    "el => (el.files && el.files.length > 0) ? el.files[0].name : ''"
+                )
+            except PlaywrightError as exc:
+                raise ApplyAgentError(
+                    code="UPLOAD_FAILED",
+                    safe_message=f"Failed to upload attachment to '{element.label}': {type(exc).__name__}",
+                    retryable=True,
+                ) from exc
             obs = self._observer.observe()
             if attached_name != att.path.name:
                 raise VerificationFailedError(
@@ -341,7 +367,9 @@ class BrowserTools:
                 code="FILE_UPLOADED",
                 observation_id=obs.observation_id,
                 evidence_ref=self._new_evidence_ref(),
-                safe_message=f"Uploaded authorized attachment '{att.display_name}'",
+                safe_message=self._redaction.sanitize_text(
+                    f"Uploaded authorized attachment '{att.display_name}'"
+                ),
             )
         except ApplyAgentError as exc:
             return self._safe_error(
@@ -370,20 +398,28 @@ class BrowserTools:
             )
             field = self._resolver.resolve_field(validated.value_ref)
 
-            if element.tag == "select":
-                actual_text: str = locator.evaluate(
-                    "el => el.options[el.selectedIndex] ? el.options[el.selectedIndex].text.trim() : ''"
-                )
-                actual_val: str = locator.input_value()
-                matched = (
-                    sha256_text(actual_text) == sha256_text(field.value)
-                    or sha256_text(actual_val) == sha256_text(field.value)
-                )
-            else:
-                actual_val = locator.input_value()
-                matched = sha256_text(actual_val) == sha256_text(field.value)
+            try:
+                if element.tag == "select":
+                    actual_text: str = locator.evaluate(
+                        "el => el.options[el.selectedIndex] ? el.options[el.selectedIndex].text.trim() : ''"
+                    )
+                    actual_val: str = locator.input_value()
+                    matched = (
+                        sha256_text(actual_text) == sha256_text(field.value)
+                        or sha256_text(actual_val) == sha256_text(field.value)
+                    )
+                else:
+                    actual_val = locator.input_value()
+                    matched = sha256_text(actual_val) == sha256_text(field.value)
+            except PlaywrightError as exc:
+                raise ApplyAgentError(
+                    code="VERIFY_FAILED",
+                    safe_message=f"Failed to verify field '{element.label}': {type(exc).__name__}",
+                    retryable=True,
+                ) from exc
 
-            if not matched or element.validation_error:
+            live_error = self._observer.read_live_validation_error(element.dom_uid)
+            if not matched or element.validation_error or live_error:
                 raise VerificationFailedError(
                     f"Local verification failed for '{element.label}'"
                 )

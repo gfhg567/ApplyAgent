@@ -40,8 +40,8 @@
       </select>
     </div>
     <div>
-      <button id="save-draft-btn" type="button" onclick="document.getElementById('next_step').value='1'; this.form.submit();">保存草稿</button>
-      <button id="next-step-btn" type="button" onclick="document.getElementById('next_step').value='2'; this.form.submit();">下一步</button>
+      <button id="save-draft-btn" type="button" onclick="saveMultistep('step1-form', 1)">保存草稿</button>
+      <button id="next-step-btn" type="button" onclick="saveMultistep('step1-form', 2)">下一步</button>
     </div>
   </form>
 
@@ -87,9 +87,9 @@
       {% endif %}
     </div>
     <div>
-      <button id="prev-step-btn" type="button" onclick="document.getElementById('next_step').value='1'; this.form.submit();">上一步</button>
-      <button id="save-draft-btn" type="button" onclick="document.getElementById('next_step').value='2'; this.form.submit();">保存草稿</button>
-      <button id="to-review-btn" type="button" onclick="document.getElementById('next_step').value='3'; this.form.submit();">前往审核</button>
+      <button id="prev-step-btn" type="button" onclick="saveMultistep('step2-form', 1)">上一步</button>
+      <button id="save-draft-btn" type="button" onclick="saveMultistep('step2-form', 2)">保存草稿</button>
+      <button id="to-review-btn" type="button" onclick="saveMultistep('step2-form', 3)">前往审核</button>
     </div>
   </form>
 
@@ -112,5 +112,20 @@
     <button id="final-submit-btn" type="submit" data-submit="true">确认提交申请</button>
   </form>
   {% endif %}
+
+  <script>
+    async function saveMultistep(formId, targetStep) {
+      const form = document.getElementById(formId);
+      const nextInput = form.querySelector('#next_step');
+      if (nextInput) nextInput.value = String(targetStep);
+      const fd = new FormData(form);
+      const resp = await fetch('/forms/multistep/save', { method: 'POST', body: fd });
+      if (resp.ok) {
+        const draftId = encodeURIComponent(form.querySelector('input[name="draft_id"]').value);
+        const reqAvail = encodeURIComponent(form.querySelector('input[name="require_available_date"]').value);
+        window.location.href = `/forms/multistep?step=${targetStep}&draft_id=${draftId}&require_available_date=${reqAvail}`;
+      }
+    }
+  </script>
 </body>
 </html>

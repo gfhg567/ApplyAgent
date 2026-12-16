@@ -16,7 +16,7 @@ from backend.app.policy.fixtures import (
 )
 
 # Patterns that indicate a final submission action (must NEVER be triggered via ordinary click)
-_SUBMIT_TEXT_PATTERN = re.compile(
+SUBMIT_TEXT_PATTERN = re.compile(
     r"(提交|投递|确认申请|完成申请|立即申请|确认提交|submit|apply\s+now|confirm\s+application|final\s+submit)",
     re.IGNORECASE,
 )
@@ -188,7 +188,7 @@ class PolicyGateway:
             raise PolicyDeniedError(
                 f"Ordinary click denied on input[type=submit] '{element.element_id}'"
             )
-        if _SUBMIT_TEXT_PATTERN.search(element.label or ""):
+        if SUBMIT_TEXT_PATTERN.search(element.label or ""):
             raise PolicyDeniedError(
                 f"Ordinary click denied on control whose label indicates submission: '{element.element_id}'"
             )

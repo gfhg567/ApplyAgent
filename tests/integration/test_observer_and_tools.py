@@ -422,3 +422,75 @@ def test_multistep_safe_navigation_works_but_final_submit_is_denied(
     assert denied.status == "denied" and denied.code == "POLICY_DENIED"
     assert gate_b_bundle.oracle.verify_zero_side_effects(case_id="GATE-B-MS-NO-SUBMIT").passed is True
 
+    # Verify external server-side draft ground truth (Audit #6)
+    from eval.fixtures.synthetic_data import expected_resume_sha256
+
+    draft = gate_b_bundle.store.get_draft("draft-default")
+    assert draft["fields"]["full_name"] == "林知夏"
+    assert draft["fields"]["university"] == "星海理工大学"
+    assert draft["fields"]["major"] == "计算机科学与技术"
+    assert draft["attachments"]["resume_file"].sha256 == expected_resume_sha256()
+
+
+def test_gate_b_audit_regressions_submit_guard_xhr_redirect_and_live_verify(
+    gate_b_bundle: GateBBundle,
+) -> None:
+    """Regression tests for Gate B code review findings."""
+    tools = gate_b_bundle.tools
+    page = gate_b_bundle.session.page
+
+    # 1. Defense-in-depth submit guard blocks keyboard Enter and hidden JS form.submit()
+    assert tools.navigate(NavigateArgs(approved_url_ref="url:standard")).status == "ok"
+    page.locator("#full_name").focus()
+    page.keyboard.press("Enter")
+    page.evaluate("() => document.getElementById('standard-form').submit()")
+    page.wait_for_timeout(100)
+    assert gate_b_bundle.store.submission_count() == 0
+    assert page.evaluate("() => window.__applyAgentBlockedSubmitCount") >= 1
+
+    # 2. XHR/fetch 302 redirect to unauthorized origin is blocked & query stripped from blocked_urls
+    gate_b_bundle.session.clear_blocked_urls()
+    fetch_ok = page.evaluate(
+        "async () => { try { await fetch('/redirect/external?secret_token=CANARY-ID-9988776655'); return true; } catch (e) { return false; } }"
+    )
+    assert fetch_ok is False
+    assert any("untrusted.example.invalid" in u for u in gate_b_bundle.session.blocked_urls)
+    assert all("?" not in u for u in gate_b_bundle.session.blocked_urls)
+
+    # 3. Single-line <input> rejects newline characters in fill()
+    gate_b_bundle.resolver.register_field("fixture:profile:newline_val", "林知夏\n")
+    obs = tools.observe()
+    name_el = _find_by_name(obs, "full_name")
+    nl_res = tools.fill(
+        FillArgs(
+            observation_id=obs.observation_id,
+            element_id=name_el.element_id,
+            value_ref="fixture:profile:newline_val",
+        )
+    )
+    assert nl_res.status == "denied" and nl_res.code == "POLICY_DENIED"
+
+    # 4. verify_field catches live validation error populated after observe()
+    obs = tools.observe()
+    uni_el = _find_by_name(obs, "university")
+    assert tools.fill(
+        FillArgs(
+            observation_id=obs.observation_id,
+            element_id=uni_el.element_id,
+            value_ref="fixture:profile:university",
+        )
+    ).code == "FIELD_VERIFIED"
+    obs_ok = tools.observe()
+    uni_el2 = _find_by_name(obs_ok, "university")
+    # Inject error text directly without changing element list structure
+    page.evaluate("() => { document.getElementById('university-error').textContent = '异步校验失败'; }")
+    ver_fail = tools.verify_field(
+        VerifyFieldArgs(
+            observation_id=obs_ok.observation_id,
+            element_id=uni_el2.element_id,
+            value_ref="fixture:profile:university",
+        )
+    )
+    assert ver_fail.status == "error" and ver_fail.code == "VALIDATION_FAILED"
+
+

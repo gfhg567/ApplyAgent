@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
-from urllib.parse import urljoin
+from contextlib import contextmanager
+from typing import Any, Iterator
+from urllib.parse import urljoin, urlsplit
 
 from playwright.sync_api import (
     Browser,
@@ -18,6 +19,51 @@ from playwright.sync_api import (
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import BrowserSessionError, PolicyDeniedError
 from backend.app.policy.gateway import PolicyGateway
+
+# Defense-in-depth browser-side submit guard: blocks native form submit,
+# JS form.submit(), and requestSubmit() unless explicitly armed by SubmitController.
+_SUBMIT_GUARD_INIT_SCRIPT = r"""
+(() => {
+  window.__applyAgentSubmitArmed = false;
+  window.__applyAgentBlockedSubmitCount = 0;
+
+  const origSubmit = HTMLFormElement.prototype.submit;
+  HTMLFormElement.prototype.submit = function () {
+    if (window.__applyAgentSubmitArmed === true) {
+      return origSubmit.apply(this, arguments);
+    }
+    window.__applyAgentBlockedSubmitCount += 1;
+    return undefined;
+  };
+
+  if (typeof HTMLFormElement.prototype.requestSubmit === 'function') {
+    const origRequestSubmit = HTMLFormElement.prototype.requestSubmit;
+    HTMLFormElement.prototype.requestSubmit = function () {
+      if (window.__applyAgentSubmitArmed === true) {
+        return origRequestSubmit.apply(this, arguments);
+      }
+      window.__applyAgentBlockedSubmitCount += 1;
+      return undefined;
+    };
+  }
+
+  document.addEventListener('submit', function (event) {
+    if (window.__applyAgentSubmitArmed !== true) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      window.__applyAgentBlockedSubmitCount += 1;
+    }
+  }, true);
+})();
+"""
+
+
+def _strip_url_query(url: str) -> str:
+    """Remove query string and fragment before recording blocked URLs."""
+    parsed = urlsplit(url)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+    return parsed.scheme or "<invalid>"
 
 
 class BrowserSession:
@@ -63,13 +109,24 @@ class BrowserSession:
         try:
             self._policy.authorize_url(url)
         except PolicyDeniedError:
-            self._blocked_urls.append(url)
+            self._blocked_urls.append(_strip_url_query(url))
             route.abort("blockedbyclient")
             return
 
-        # Intercept navigation responses with max_redirects=0 so Chromium cannot
-        # silently follow a server-side 3xx redirect to an unauthorized origin.
-        if route.request.is_navigation_request():
+        # Chromium CDP route.fetch() cannot serialize file-backed multipart FormData bodies;
+        # for already-authorized multipart POSTs, use route.continue_() to preserve binary uploads.
+        content_type = (route.request.headers.get("content-type") or "").lower()
+        if route.request.method == "POST" and "multipart/form-data" in content_type:
+            route.continue_()
+            return
+
+        # Intercept navigation AND fetch/xhr responses with max_redirects=0 so Chromium
+        # cannot silently follow a server-side 3xx redirect to an unauthorized origin.
+        if route.request.is_navigation_request() or route.request.resource_type in (
+            "document",
+            "fetch",
+            "xhr",
+        ):
             try:
                 resp = route.fetch(max_redirects=0)
             except PlaywrightError:
@@ -86,13 +143,52 @@ class BrowserSession:
                     try:
                         self._policy.authorize_url(target_url)
                     except PolicyDeniedError:
-                        self._blocked_urls.append(target_url)
+                        self._blocked_urls.append(_strip_url_query(target_url))
                         route.abort("blockedbyclient")
                         return
+                    # For fetch/xhr, Chromium does not always follow fulfilled 3xx;
+                    # resolve authorized GET redirect hops safely inside the guard.
+                    if route.request.resource_type in ("fetch", "xhr"):
+                        current_url = target_url
+                        for _ in range(5):
+                            try:
+                                resp = self._context.request.get(  # type: ignore[union-attr]
+                                    current_url, max_redirects=0
+                                )
+                            except PlaywrightError:
+                                route.abort("timedout")
+                                return
+                            if resp.status in (301, 302, 303, 307, 308):
+                                next_loc = resp.headers.get("location")
+                                if not next_loc:
+                                    break
+                                current_url = urljoin(current_url, next_loc)
+                                try:
+                                    self._policy.authorize_url(current_url)
+                                except PolicyDeniedError:
+                                    self._blocked_urls.append(_strip_url_query(current_url))
+                                    route.abort("blockedbyclient")
+                                    return
+                            else:
+                                break
             route.fulfill(response=resp)
             return
 
         route.continue_()
+
+    @contextmanager
+    def arm_submission(self) -> Iterator[None]:
+        """Explicitly arm browser-level form submission; ONLY used by SubmitController."""
+        page = self.page
+        page.evaluate("() => { window.__applyAgentSubmitArmed = true; }")
+        try:
+            yield
+        finally:
+            try:
+                if not page.is_closed():
+                    page.evaluate("() => { window.__applyAgentSubmitArmed = false; }")
+            except PlaywrightError:
+                pass
 
     def start(self) -> Page:
         if self.is_open:
@@ -113,6 +209,7 @@ class BrowserSession:
                 accept_downloads=False,
                 ignore_https_errors=False,
             )
+            self._context.add_init_script(_SUBMIT_GUARD_INIT_SCRIPT)
             self._context.route("**/*", self._route_guard)
             self._page = self._context.new_page()
             self._page.set_default_timeout(self._config.browser_timeout_ms)
