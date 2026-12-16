@@ -46,6 +46,7 @@ def test_migration_0003_lossless_upgrade_from_0002_with_backup(tmp_path: Path) -
     # Now upgrade to full migrations (including 0003+)
     applied_upgrade = run_migrations(db)
     assert "0003_sprint03_events_and_idempotency.sql" in applied_upgrade
+    assert "0004_sprint03_event_revision.sql" in applied_upgrade
 
     # Backup file must exist
     backups = list(tmp_path.glob("business.pre_mig_*.sqlite"))
@@ -68,6 +69,11 @@ def test_migration_0003_lossless_upgrade_from_0002_with_backup(tmp_path: Path) -
             for r in con.execute("PRAGMA table_info(tasks);").fetchall()
         }
         assert "checkpoint_ref" in cols
+        event_cols = {
+            r["name"]
+            for r in con.execute("PRAGMA table_info(task_events);").fetchall()
+        }
+        assert "revision" in event_cols
         preserved = con.execute(
             "SELECT id, state FROM tasks WHERE id = ?;", (old_task.id,)
         ).fetchone()

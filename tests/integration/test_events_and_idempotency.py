@@ -127,6 +127,12 @@ def test_transactional_task_events_monotonic_and_zero_canary(tmp_path: Path) -> 
     assert ids == sorted(ids) and len(set(ids)) == len(ids)
     assert store.get_latest_event_id(t.id) == ids[-1]
 
+    # Event-time task revision is captured per event and matches the final task revision
+    revisions = [e.revision for e in events]
+    assert events[0].revision == 0
+    assert revisions == sorted(revisions)
+    assert events[-1].revision == t.revision
+
     mid_id = ids[5]
     tail = store.list_events(t.id, after_event_id=mid_id)
     assert [e.event_id for e in tail] == ids[6:]

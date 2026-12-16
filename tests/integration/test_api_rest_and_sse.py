@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -191,9 +194,40 @@ def test_api_security_idempotency_validation_and_crud(tmp_path: Path) -> None:
         )
         assert r_mem_stale.status_code == 409
 
+        # Successful PATCH keeps the resource id stable, bumps version and refreshes FTS5
+        r_mem_ok = client.patch(
+            f"/api/v1/memories/{mem_id}",
+            headers=headers,
+            json={"expected_revision": 1, "value": "擅长高并发分布式系统架构"},
+        )
+        assert r_mem_ok.status_code == 200
+        assert r_mem_ok.json()["id"] == mem_id
+        assert r_mem_ok.json()["version"] == 2
+        assert r_mem_ok.json()["masked_value"] == "擅长高并发分布式系统架构"
+        r_search2 = client.get("/api/v1/memories", headers=headers, params={"q": "分布式系统"})
+        assert len(r_search2.json()["items"]) == 1
+        assert r_search2.json()["items"][0]["id"] == mem_id
+        r_mem_old_rev = client.patch(
+            f"/api/v1/memories/{mem_id}",
+            headers=headers,
+            json={"expected_revision": 1, "value": "过期版本覆盖"},
+        )
+        assert r_mem_old_rev.status_code == 409
+        assert r_mem_old_rev.json()["error"]["code"] == "VERSION_CONFLICT"
+
         r_mem_del = client.delete(f"/api/v1/memories/{mem_id}", headers=headers)
         assert r_mem_del.status_code == 200
         assert client.get("/api/v1/memories", headers=headers, params={"q": "分布式系统"}).json()["items"] == []
+        # Deleted memory must stay inaccessible and cannot be resurrected via PATCH
+        r_del_get = client.get(f"/api/v1/memories/{mem_id}", headers=headers)
+        assert r_del_get.status_code == 404
+        r_del_patch = client.patch(
+            f"/api/v1/memories/{mem_id}",
+            headers=headers,
+            json={"expected_revision": 2, "value": "复活已删除记忆"},
+        )
+        assert r_del_patch.status_code == 404
+        assert r_del_patch.json()["error"]["code"] == "RESOURCE_NOT_FOUND"
 
         # API02: POST /api/v1/tasks with Idempotency-Key replay & 409 conflict + duplicate check
         task_payload = {
@@ -447,6 +481,10 @@ def test_api_full_e2e_rest_sse_resume_and_oracle(
         assert "review.ready" in ev2_types
         assert "submission.intent" in ev2_types
         assert "submission.verified" in ev2_types
+        # 07_DB §8: every SSE data frame carries the event-time task revision
+        all_events = events_part1 + events_part2
+        assert all(isinstance(e["data"].get("revision"), int) for e in all_events)
+        assert max(int(e["data"]["revision"]) for e in events_part2) == t_done["revision"]
 
         # 9. Verified application record exposed via GET /api/v1/applications
         r_apps = client.get("/api/v1/applications", headers=headers)
@@ -483,3 +521,108 @@ def test_api_full_e2e_rest_sse_resume_and_oracle(
             assert CANARY_ID.encode("utf-8") not in raw, f"Canary leaked in {fpath}"
             assert CANARY_PHONE.encode("utf-8") not in raw, f"Phone canary leaked in {fpath}"
             assert runtime.session_token.encode("utf-8") not in raw, f"Token leaked in {fpath}"
+
+
+def test_idempotency_key_concurrent_same_key_creates_exactly_one_task(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Concurrent same-key POSTs execute the side effect once and replay the same result."""
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data")
+    runtime = AppRuntime(
+        config=cfg, keyring_store=InMemoryKeyringStore(), allow_explicit_loopback=False
+    )
+    app = create_app(runtime, allow_testserver_host=True)
+    headers = {"Authorization": f"Bearer {runtime.session_token}"}
+    payload = {
+        "apply_url": "https://careers.example.invalid/jobs/concurrent-1",
+        "company_name": "星海科技",
+        "title": "后端工程师",
+        "external_id": "concurrent-1",
+    }
+
+    # Expand the lookup -> side-effect window so racing requests would duplicate without single-flight.
+    original_import = runtime.registry.import_job
+
+    def _slow_import(*args, **kwargs):
+        result = original_import(*args, **kwargs)
+        time.sleep(0.15)
+        return result
+
+    monkeypatch.setattr(runtime.registry, "import_job", _slow_import)
+    barrier = threading.Barrier(4)
+
+    with TestClient(app) as client:
+        def _post():
+            barrier.wait()
+            return client.post(
+                "/api/v1/tasks",
+                headers={**headers, "Idempotency-Key": "race-key-1"},
+                json=payload,
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            responses = list(pool.map(lambda _: _post(), range(4)))
+
+    assert all(r.status_code == 201 for r in responses)
+    assert len({r.json()["task_id"] for r in responses}) == 1
+    assert len(runtime.store.list_tasks(limit=100)) == 1
+
+
+def test_sse_follow_false_drains_all_batches_and_rejects_invalid_cursor(
+    tmp_path: Path,
+) -> None:
+    """follow=false must return ALL historical events (>200 batch) and reject bad Last-Event-ID."""
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", sse_heartbeat_seconds=0.1)
+    runtime = AppRuntime(
+        config=cfg, keyring_store=InMemoryKeyringStore(), allow_explicit_loopback=False
+    )
+    headers = {"Authorization": f"Bearer {runtime.session_token}"}
+    task = runtime.store.create_task(
+        job_ref="job:sse-bulk",
+        profile_fixture_ref="fixture:default",
+        apply_url_ref="url:external",
+        allowed_origin="https://careers.example.invalid",
+        form_type="standard",
+        application_key="sse-bulk",
+    )
+    for i in range(205):
+        runtime.store.append_event(
+            task_id=task.id, event_type="action.started", payload={"seq": i}
+        )
+
+    with TestClient(create_app(runtime, allow_testserver_host=True)) as client:
+        r_bad = client.get(
+            f"/api/v1/tasks/{task.id}/events",
+            headers={**headers, "Last-Event-ID": "not-a-number"},
+            params={"follow": "false"},
+        )
+        assert r_bad.status_code == 400
+        assert r_bad.json()["error"]["code"] == "INVALID_INPUT"
+
+        r_all = client.get(
+            f"/api/v1/tasks/{task.id}/events",
+            headers=headers,
+            params={"follow": "false"},
+        )
+        assert r_all.status_code == 200
+        events = _parse_sse_events(r_all.text)
+        assert len(events) == 206  # 1 task.created + 205 appended events
+        seqs = [
+            e["data"]["payload"]["seq"]
+            for e in events
+            if e["event"] == "action.started"
+        ]
+        assert seqs == list(range(205))
+        ids = [int(e["id"]) for e in events]
+        assert ids == sorted(ids) and len(set(ids)) == len(ids)
+
+        mid_cursor = ids[100]
+        r_tail = client.get(
+            f"/api/v1/tasks/{task.id}/events",
+            headers={**headers, "Last-Event-ID": str(mid_cursor)},
+            params={"follow": "false"},
+        )
+        assert r_tail.status_code == 200
+        tail = _parse_sse_events(r_tail.text)
+        assert len(tail) == 206 - 101
+        assert min(int(e["id"]) for e in tail) > mid_cursor

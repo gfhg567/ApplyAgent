@@ -12,7 +12,7 @@ import asyncio
 import json
 import threading
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -197,6 +197,7 @@ def _serialize_task(t: TaskRecord, runtime: AppRuntime) -> dict[str, Any]:
 def _format_sse_frame(ev: TaskEventRecord, runtime: AppRuntime) -> str:
     body = {
         "task_id": ev.task_id,
+        "revision": ev.revision,
         "timestamp": ev.created_at,
         "payload": runtime.redaction.sanitize_payload(ev.payload),
     }
@@ -283,6 +284,8 @@ def create_app(
     app.state.runtime = runtime
     # Serializes human-answer validation + memory write + request resolution within this process.
     _answer_lock = threading.Lock()
+    # Single-flight lock for Idempotency-Key lookup -> side effect -> save (in-process atomicity).
+    _idem_lock = threading.Lock()
 
     app.add_middleware(
         LocalSecurityMiddleware,
@@ -350,33 +353,36 @@ def create_app(
     ):
         route = "POST /api/v1/companies"
         digest = compute_request_digest(req.model_dump())
-        if idempotency_key:
-            cached = runtime.idempotency.lookup(
-                route=route, request_key=idempotency_key, request_digest=digest
-            )
-            if cached is not None:
-                return JSONResponse(status_code=cached.status_code, content=cached.response_body)
+        with (_idem_lock if idempotency_key else nullcontext()):
+            if idempotency_key:
+                cached = runtime.idempotency.lookup(
+                    route=route, request_key=idempotency_key, request_digest=digest
+                )
+                if cached is not None:
+                    return JSONResponse(
+                        status_code=cached.status_code, content=cached.response_body
+                    )
 
-        comp = runtime.registry.register_company(
-            name=req.name,
-            category=req.category,
-            industry=req.industry,
-            career_url=req.career_url,
-            source=req.source,
-            group_name=req.group_name,
-            ats_hint=req.ats_hint,
-            allow_loopback=runtime.allow_explicit_loopback,
-        )
-        body = _serialize_company(comp)
-        if idempotency_key:
-            runtime.idempotency.save(
-                route=route,
-                request_key=idempotency_key,
-                request_digest=digest,
-                status_code=201,
-                response_body=body,
+            comp = runtime.registry.register_company(
+                name=req.name,
+                category=req.category,
+                industry=req.industry,
+                career_url=req.career_url,
+                source=req.source,
+                group_name=req.group_name,
+                ats_hint=req.ats_hint,
+                allow_loopback=runtime.allow_explicit_loopback,
             )
-        return JSONResponse(status_code=201, content=body)
+            body = _serialize_company(comp)
+            if idempotency_key:
+                runtime.idempotency.save(
+                    route=route,
+                    request_key=idempotency_key,
+                    request_digest=digest,
+                    status_code=201,
+                    response_body=body,
+                )
+            return JSONResponse(status_code=201, content=body)
 
     @app.get("/api/v1/jobs")
     def list_jobs(
@@ -607,67 +613,75 @@ def create_app(
     ):
         route = "POST /api/v1/tasks"
         digest = compute_request_digest(req.model_dump())
-        if idempotency_key:
-            cached = runtime.idempotency.lookup(
-                route=route, request_key=idempotency_key, request_digest=digest
-            )
-            if cached is not None:
-                return JSONResponse(status_code=cached.status_code, content=cached.response_body)
+        with (_idem_lock if idempotency_key else nullcontext()):
+            if idempotency_key:
+                cached = runtime.idempotency.lookup(
+                    route=route, request_key=idempotency_key, request_digest=digest
+                )
+                if cached is not None:
+                    return JSONResponse(
+                        status_code=cached.status_code, content=cached.response_body
+                    )
 
-        origin, _ = normalize_apply_url(
-            req.apply_url, allow_loopback=runtime.allow_explicit_loopback
-        )
-        imp = runtime.registry.import_job(
-            company_name=req.company_name,
-            title=req.title,
-            apply_url=req.apply_url,
-            company_id=req.company_id,
-            external_id=req.external_id,
-            batch_name=req.batch_name,
-            allow_loopback=runtime.allow_explicit_loopback,
-        )
-        if imp.duplicate_warning is not None and not req.confirm_duplicate:
-            return _error_response(
-                409,
-                code="DUPLICATE_APPLICATION",
-                message=imp.duplicate_warning.safe_message,
-                details={
-                    "existing_job_id": imp.duplicate_warning.existing_job_id,
-                    "existing_task_id": imp.duplicate_warning.existing_task_id,
-                    "existing_result": imp.duplicate_warning.existing_result,
-                },
+            origin, _ = normalize_apply_url(
+                req.apply_url, allow_loopback=runtime.allow_explicit_loopback
             )
+            if req.resume_version_id:
+                # Validate the referenced resume version exists (404 RESOURCE_NOT_FOUND otherwise)
+                runtime.profile.get_resume_version(req.resume_version_id)
+            imp = runtime.registry.import_job(
+                company_name=req.company_name,
+                title=req.title,
+                apply_url=req.apply_url,
+                company_id=req.company_id,
+                external_id=req.external_id,
+                batch_name=req.batch_name,
+                allow_loopback=runtime.allow_explicit_loopback,
+            )
+            if imp.duplicate_warning is not None and not req.confirm_duplicate:
+                return _error_response(
+                    409,
+                    code="DUPLICATE_APPLICATION",
+                    message=imp.duplicate_warning.safe_message,
+                    details={
+                        "existing_job_id": imp.duplicate_warning.existing_job_id,
+                        "existing_task_id": imp.duplicate_warning.existing_task_id,
+                        "existing_result": imp.duplicate_warning.existing_result,
+                    },
+                )
 
-        task_id = f"task-{uuid.uuid4().hex[:12]}"
-        url_ref = runtime.register_task_urls(task_id, imp.job.apply_url)
-        app_key = req.application_key or _derive_application_key(imp.job.apply_url, imp.job.id)
-        task = runtime.store.create_task(
-            task_id=task_id,
-            job_ref=imp.job.id,
-            profile_fixture_ref=req.resume_version_id or "live:default",
-            apply_url_ref=url_ref,
-            allowed_origin=origin,
-            form_type=req.form_type,
-            application_key=app_key,
-        )
-        body = {
-            "task_id": task.id,
-            "job_id": imp.job.id,
-            "state": task.state.value,
-            "revision": task.revision,
-            "duplicate_warning": (
-                imp.duplicate_warning.code if imp.duplicate_warning else None
-            ),
-        }
-        if idempotency_key:
-            runtime.idempotency.save(
-                route=route,
-                request_key=idempotency_key,
-                request_digest=digest,
-                status_code=201,
-                response_body=body,
+            task_id = f"task-{uuid.uuid4().hex[:12]}"
+            url_ref = runtime.register_task_urls(task_id, imp.job.apply_url)
+            app_key = req.application_key or _derive_application_key(
+                imp.job.apply_url, imp.job.id
             )
-        return JSONResponse(status_code=201, content=body)
+            task = runtime.store.create_task(
+                task_id=task_id,
+                job_ref=imp.job.id,
+                profile_fixture_ref=req.resume_version_id or "live:default",
+                apply_url_ref=url_ref,
+                allowed_origin=origin,
+                form_type=req.form_type,
+                application_key=app_key,
+            )
+            body = {
+                "task_id": task.id,
+                "job_id": imp.job.id,
+                "state": task.state.value,
+                "revision": task.revision,
+                "duplicate_warning": (
+                    imp.duplicate_warning.code if imp.duplicate_warning else None
+                ),
+            }
+            if idempotency_key:
+                runtime.idempotency.save(
+                    route=route,
+                    request_key=idempotency_key,
+                    request_digest=digest,
+                    status_code=201,
+                    response_body=body,
+                )
+            return JSONResponse(status_code=201, content=body)
 
     @app.get("/api/v1/tasks")
     def list_tasks(
@@ -760,93 +774,96 @@ def create_app(
     ):
         route = f"POST /api/v1/tasks/{task_id}/answers"
         digest = compute_request_digest(req.model_dump())
-        if idempotency_key:
-            cached = runtime.idempotency.lookup(
-                route=route, request_key=idempotency_key, request_digest=digest
-            )
-            if cached is not None:
-                return JSONResponse(status_code=cached.status_code, content=cached.response_body)
-
-        source_ref = f"human_answer:{task_id}:{req.request_id}"
-
-        with _answer_lock:
-            task = runtime.store.get_task(task_id)
-            all_reqs = runtime.store.list_human_requests(task_id)
-            target_req = next((r for r in all_reqs if r.id == req.request_id), None)
-            if target_req is None:
-                raise ApplyAgentError(
-                    code="RESOURCE_NOT_FOUND",
-                    safe_message=f"Human request '{req.request_id}' not found",
+        with (_idem_lock if idempotency_key else nullcontext()):
+            if idempotency_key:
+                cached = runtime.idempotency.lookup(
+                    route=route, request_key=idempotency_key, request_digest=digest
                 )
-
-            answer_ref = f"live:{target_req.field_key}"
-
-            if target_req.status == "resolved":
-                # Idempotent duplicate answer guard (07_DB §11): no second memory write; only the
-                # exact same answer is accepted as a replay, a different answer is a 409 conflict.
-                prior = runtime.memory.get_entry_by_source_ref(source_ref)
-                if prior is not None and prior[0] != req.answer:
-                    raise InvalidStateTransitionError(
-                        f"Human request '{req.request_id}' was already resolved with a different answer"
+                if cached is not None:
+                    return JSONResponse(
+                        status_code=cached.status_code, content=cached.response_body
                     )
-                resolved_req, updated_task = runtime.store.resolve_human_request(
-                    task_id=task_id,
-                    request_id=req.request_id,
-                    answer_ref=answer_ref,
-                    remember_scope=target_req.remember_scope or req.remember_scope,
-                    expected_task_revision=req.expected_revision,
-                )
-            else:
-                if target_req.status != "pending":
-                    raise InvalidStateTransitionError(
-                        f"Human request '{req.request_id}' is not pending (status={target_req.status})"
-                    )
-                # Validate optimistic revision BEFORE any memory side effect (07_DB §7/§9).
-                if task.revision != req.expected_revision:
-                    raise RevisionConflictError(
-                        f"Expected revision {req.expected_revision}, got {task.revision}"
-                    )
-                scope_id = (
-                    "global"
-                    if req.remember_scope == "profile"
-                    else (task.job_ref if req.remember_scope == "job_scope" else task_id)
-                )
-                runtime.memory.write_memory(
-                    mem_key=target_req.field_key,
-                    kind="private" if req.sensitivity.value != "public" else "preference",
-                    value=req.answer,
-                    scope_type=req.remember_scope,
-                    scope_id=scope_id,
-                    source_ref=source_ref,
-                    sensitivity=req.sensitivity,
-                    confirm=True,
-                    allow_overwrite=True,
-                    expires_at=req.expires_at,
-                )
-                resolved_req, updated_task = runtime.store.resolve_human_request(
-                    task_id=task_id,
-                    request_id=req.request_id,
-                    answer_ref=answer_ref,
-                    remember_scope=req.remember_scope,
-                    expected_task_revision=req.expected_revision,
-                )
 
-        body = {
-            "request_id": resolved_req.id,
-            "request_status": resolved_req.status,
-            "task_id": updated_task.id,
-            "state": updated_task.state.value,
-            "revision": updated_task.revision,
-        }
-        if idempotency_key:
-            runtime.idempotency.save(
-                route=route,
-                request_key=idempotency_key,
-                request_digest=digest,
-                status_code=202,
-                response_body=body,
-            )
-        return JSONResponse(status_code=202, content=body)
+            source_ref = f"human_answer:{task_id}:{req.request_id}"
+
+            with _answer_lock:
+                task = runtime.store.get_task(task_id)
+                all_reqs = runtime.store.list_human_requests(task_id)
+                target_req = next((r for r in all_reqs if r.id == req.request_id), None)
+                if target_req is None:
+                    raise ApplyAgentError(
+                        code="RESOURCE_NOT_FOUND",
+                        safe_message=f"Human request '{req.request_id}' not found",
+                    )
+
+                answer_ref = f"live:{target_req.field_key}"
+
+                if target_req.status == "resolved":
+                    # Idempotent duplicate answer guard (07_DB §11): no second memory write; only the
+                    # exact same answer is accepted as a replay, a different answer is a 409 conflict.
+                    prior = runtime.memory.get_entry_by_source_ref(source_ref)
+                    if prior is not None and prior[0] != req.answer:
+                        raise InvalidStateTransitionError(
+                            f"Human request '{req.request_id}' was already resolved with a different answer"
+                        )
+                    resolved_req, updated_task = runtime.store.resolve_human_request(
+                        task_id=task_id,
+                        request_id=req.request_id,
+                        answer_ref=answer_ref,
+                        remember_scope=target_req.remember_scope or req.remember_scope,
+                        expected_task_revision=req.expected_revision,
+                    )
+                else:
+                    if target_req.status != "pending":
+                        raise InvalidStateTransitionError(
+                            f"Human request '{req.request_id}' is not pending (status={target_req.status})"
+                        )
+                    # Validate optimistic revision BEFORE any memory side effect (07_DB §7/§9).
+                    if task.revision != req.expected_revision:
+                        raise RevisionConflictError(
+                            f"Expected revision {req.expected_revision}, got {task.revision}"
+                        )
+                    scope_id = (
+                        "global"
+                        if req.remember_scope == "profile"
+                        else (task.job_ref if req.remember_scope == "job_scope" else task_id)
+                    )
+                    runtime.memory.write_memory(
+                        mem_key=target_req.field_key,
+                        kind="private" if req.sensitivity.value != "public" else "preference",
+                        value=req.answer,
+                        scope_type=req.remember_scope,
+                        scope_id=scope_id,
+                        source_ref=source_ref,
+                        sensitivity=req.sensitivity,
+                        confirm=True,
+                        allow_overwrite=True,
+                        expires_at=req.expires_at,
+                    )
+                    resolved_req, updated_task = runtime.store.resolve_human_request(
+                        task_id=task_id,
+                        request_id=req.request_id,
+                        answer_ref=answer_ref,
+                        remember_scope=req.remember_scope,
+                        expected_task_revision=req.expected_revision,
+                    )
+
+            body = {
+                "request_id": resolved_req.id,
+                "request_status": resolved_req.status,
+                "task_id": updated_task.id,
+                "state": updated_task.state.value,
+                "revision": updated_task.revision,
+            }
+            if idempotency_key:
+                runtime.idempotency.save(
+                    route=route,
+                    request_key=idempotency_key,
+                    request_digest=digest,
+                    status_code=202,
+                    response_body=body,
+                )
+            return JSONResponse(status_code=202, content=body)
 
     @app.get("/api/v1/tasks/{task_id}/review")
     def get_task_review(task_id: str):
@@ -876,34 +893,37 @@ def create_app(
     ):
         route = f"POST /api/v1/tasks/{task_id}/approve"
         digest = compute_request_digest(req.model_dump())
-        if idempotency_key:
-            cached = runtime.idempotency.lookup(
-                route=route, request_key=idempotency_key, request_digest=digest
-            )
-            if cached is not None:
-                return JSONResponse(status_code=cached.status_code, content=cached.response_body)
+        with (_idem_lock if idempotency_key else nullcontext()):
+            if idempotency_key:
+                cached = runtime.idempotency.lookup(
+                    route=route, request_key=idempotency_key, request_digest=digest
+                )
+                if cached is not None:
+                    return JSONResponse(
+                        status_code=cached.status_code, content=cached.response_body
+                    )
 
-        approved = runtime.worker.request_approve_and_submit(
-            task_id,
-            review_id=req.review_id,
-            expected_digest=req.digest,
-            expected_revision=req.expected_revision,
-        )
-        body = {
-            "review_id": approved.id,
-            "status": approved.status,
-            "accepted": True,
-            "note": "Authorization accepted; final submission is being executed and verified asynchronously",
-        }
-        if idempotency_key:
-            runtime.idempotency.save(
-                route=route,
-                request_key=idempotency_key,
-                request_digest=digest,
-                status_code=202,
-                response_body=body,
+            approved = runtime.worker.request_approve_and_submit(
+                task_id,
+                review_id=req.review_id,
+                expected_digest=req.digest,
+                expected_revision=req.expected_revision,
             )
-        return JSONResponse(status_code=202, content=body)
+            body = {
+                "review_id": approved.id,
+                "status": approved.status,
+                "accepted": True,
+                "note": "Authorization accepted; final submission is being executed and verified asynchronously",
+            }
+            if idempotency_key:
+                runtime.idempotency.save(
+                    route=route,
+                    request_key=idempotency_key,
+                    request_digest=digest,
+                    status_code=202,
+                    response_body=body,
+                )
+            return JSONResponse(status_code=202, content=body)
 
     @app.post("/api/v1/tasks/{task_id}/verify", status_code=202)
     def verify_task_submission(task_id: str, req: ExpectedRevisionRequest):
@@ -932,8 +952,15 @@ def create_app(
         runtime.store.get_task(task_id)  # 404 check before opening stream
 
         cursor = 0
-        if last_event_id_header and last_event_id_header.strip().isdigit():
-            cursor = int(last_event_id_header.strip())
+        if last_event_id_header is not None and last_event_id_header.strip() != "":
+            raw_cursor = last_event_id_header.strip()
+            if not raw_cursor.isdigit():
+                return _error_response(
+                    400,
+                    code="INVALID_INPUT",
+                    message="Last-Event-ID must be a non-negative integer event cursor",
+                )
+            cursor = int(raw_cursor)
         elif last_event_id is not None:
             cursor = last_event_id
 
@@ -950,23 +977,32 @@ def create_app(
                 if await request.is_disconnected():
                     break
 
-                batch = runtime.store.list_events(
-                    task_id, after_event_id=cursor, limit=200
-                )
-                for ev in batch:
-                    yield _format_sse_frame(ev, runtime)
-                    cursor = ev.event_id
-                    emitted += 1
-                    last_activity = loop.time()
-                    last_heartbeat = loop.time()
-                    if max_events is not None and emitted >= max_events:
+                # Drain ALL pending batches: follow=false returns every historical event
+                # (not capped at the first 200-row batch), follow=true catches up without sleeping.
+                drained_count = 0
+                while True:
+                    batch = runtime.store.list_events(
+                        task_id, after_event_id=cursor, limit=200
+                    )
+                    drained_count = len(batch)
+                    for ev in batch:
+                        yield _format_sse_frame(ev, runtime)
+                        cursor = ev.event_id
+                        emitted += 1
+                        last_activity = loop.time()
+                        last_heartbeat = loop.time()
+                        if max_events is not None and emitted >= max_events:
+                            return
+                    if len(batch) < 200:
+                        break
+                    if await request.is_disconnected():
                         return
 
                 if not follow:
                     return
 
                 task = runtime.store.get_task(task_id)
-                if task.state in _TERMINAL_STATES and not batch:
+                if task.state in _TERMINAL_STATES and drained_count == 0:
                     return
 
                 now = loop.time()

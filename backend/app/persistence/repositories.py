@@ -226,17 +226,25 @@ class ApplicationRecordRow:
 class TaskEventRecord:
     event_id: int
     task_id: str
+    revision: int
     type: str
     payload: dict[str, Any]
     created_at: str
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> TaskEventRecord:
+        payload = json.loads(row["payload_json"])
+        if "revision" in row.keys():
+            revision = int(row["revision"])
+        else:
+            # Backward-compatible fallback for pre-0004 rows
+            revision = int(payload.get("revision") or 0)
         return cls(
             event_id=int(row["event_id"]),
             task_id=row["task_id"],
+            revision=revision,
             type=row["type"],
-            payload=json.loads(row["payload_json"]),
+            payload=payload,
             created_at=row["created_at"],
         )
 
@@ -279,12 +287,17 @@ class TaskStore:
             raise PolicyDeniedError(
                 "Refusing to persist task_event containing sensitive canary data"
             )
+        # Capture event-time task revision in the same transaction (07_DB §8 SSE frame field).
+        rev_row = con.execute(
+            "SELECT revision FROM tasks WHERE id = ?;", (task_id,)
+        ).fetchone()
+        task_revision = int(rev_row["revision"]) if rev_row is not None else 0
         cur = con.execute(
             """
-            INSERT INTO task_events (task_id, type, payload_json, created_at)
-            VALUES (?, ?, ?, ?);
+            INSERT INTO task_events (task_id, type, payload_json, created_at, revision)
+            VALUES (?, ?, ?, ?, ?);
             """,
-            (task_id, event_type, serialized, created_at),
+            (task_id, event_type, serialized, created_at, task_revision),
         )
         return int(cur.lastrowid) if cur.lastrowid is not None else None
 

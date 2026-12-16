@@ -30,6 +30,7 @@ from backend.app.domain.models import (
     SafeClickIntent,
     SelectArgs,
     UploadArgs,
+    VerifyFieldArgs,
 )
 from backend.app.domain.state_machine import TaskState
 from backend.app.persistence.checkpoints import LangGraphCheckpointManager
@@ -198,7 +199,10 @@ class HybridLangGraphAgent:
         return None
 
     def _deterministic_plan(
-        self, task_id: str, obs: PageObservation
+        self,
+        task_id: str,
+        obs: PageObservation,
+        field_progress: dict[str, str] | None = None,
     ) -> tuple[ActionPlan | None, bool, tuple[str, str] | None]:
         """Attempt deterministic next-action selection.
 
@@ -231,10 +235,37 @@ class HybridLangGraphAgent:
                     )
                 continue
 
-            if el.filled:
+            field_key, default_ref = self._resolve_semantic(el)
+
+            if el.role == "file_input" and el.filled:
                 continue
 
-            field_key, default_ref = self._resolve_semantic(el)
+            if el.filled:
+                # Already-filled value on page (draft / recovery / restart): read-back verify it
+                # against the confirmed fact instead of blindly trusting the page (07_DB §11).
+                if default_ref is None:
+                    continue
+                existing_ref = self._lookup_value_ref(task_id, field_key, default_ref)
+                if existing_ref is None:
+                    continue
+                status = (field_progress or {}).get(field_key)
+                if status == "verified":
+                    continue
+                if status != "failed":
+                    return (
+                        VerifyFieldToolCall(
+                            tool="verify_field",
+                            arguments=VerifyFieldArgs(
+                                observation_id=obs.observation_id,
+                                element_id=el.element_id,
+                                value_ref=existing_ref,
+                            ),
+                            rationale=f"回读比对已填写字段 {field_key}",
+                        ),
+                        False,
+                        None,
+                    )
+                # Previous read-back verification failed -> fall through and overwrite with fact.
 
             # File upload control
             if el.role == "file_input":
@@ -418,7 +449,9 @@ class HybridLangGraphAgent:
         obs = self._live_obs[task.id]
 
         # 1. Deterministic-first planning
-        det_plan, has_unmapped, missing_req = self._deterministic_plan(task.id, obs)
+        det_plan, has_unmapped, missing_req = self._deterministic_plan(
+            task.id, obs, state["field_progress"]
+        )
         if det_plan is not None:
             return {
                 "plan_action_json": det_plan.model_dump_json(),
@@ -576,7 +609,11 @@ class HybridLangGraphAgent:
             field_ref = plan.arguments.approved_url_ref
             op = "navigate"
         elif isinstance(plan, VerifyFieldToolCall):
-            field_key = plan.arguments.element_id
+            el = next((e for e in obs.elements if e.element_id == plan.arguments.element_id), None)
+            if el is not None:
+                field_key, _ = self._resolve_semantic(el)
+            else:
+                field_key = plan.arguments.element_id
             field_ref = plan.arguments.value_ref
             op = "verify_field"
         else:
@@ -722,14 +759,16 @@ class HybridLangGraphAgent:
             }
         )
 
-        # Upon resume, immediately re-observe the live page (08_Agent §4)
+        # Upon resume, immediately re-observe the live page (08_Agent §4).
+        # If the browser context was recreated (restart / browser closed), the page must be
+        # navigated again first before re-observing.
         return {
             "pending_request_id": None,
             "pending_field_key": None,
             "pending_field_label": None,
             "pending_request_kind": None,
             "no_progress_count": 0,
-            "next_route": "observe",
+            "next_route": "initialize" if not state["navigated"] else "observe",
         }
 
     def _node_review(self, state: AgentState) -> dict[str, object]:
@@ -825,7 +864,11 @@ class HybridLangGraphAgent:
             self._route_selector,
             {"observe": "observe", "stop_failed": "stop_failed", END: END},
         )
-        builder.add_edge("human", "observe")
+        builder.add_conditional_edges(
+            "human",
+            self._route_selector,
+            {"observe": "observe", "initialize": "initialize"},
+        )
         builder.add_edge("review", END)
         builder.add_edge("stop_failed", END)
         return builder.compile(checkpointer=self._cp_mgr.saver)
@@ -863,6 +906,11 @@ class HybridLangGraphAgent:
         )
 
         if snapshot is not None and pending_interrupts:
+            if navigate_on_start:
+                # Fresh browser context (restart / browser was closed): mark the page as
+                # un-navigated so the resumed human node routes through initialize -> navigate
+                # before re-observing (07_DB §11 browser-closed recovery).
+                self._graph.update_state(lg_config, {"navigated": False})
             result = self._graph.invoke(
                 Command(resume=resume_payload or {"resumed": True}),
                 config=lg_config,

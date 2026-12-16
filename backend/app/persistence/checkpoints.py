@@ -121,10 +121,12 @@ class LangGraphCheckpointManager:
         cp_progress_dict = cp_progress if isinstance(cp_progress, dict) else {}
 
         journal = store.list_journal(task.id)
+        # Navigation is an approved URL action, not a form-field verification; exclude it so
+        # checkpoint field_progress aligns with verified field journal entries.
         verified_keys = {
             j.action_key.split(":", 1)[-1]
             for j in journal
-            if j.status == "verified"
+            if j.status == "verified" and j.operation != "navigate"
         }
         unknown_journal = [j for j in journal if j.status == "unknown"]
         attempts = store.list_submission_attempts(task.id)

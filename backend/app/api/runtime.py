@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
+from backend.app.agent.graph import make_langgraph_worker_runner
 from backend.app.api.security import generate_session_token
 from backend.app.config import AppConfig
+from backend.app.domain.exceptions import ApplyAgentError
 from backend.app.memory.memory_service import MemoryService
 from backend.app.memory.profile_service import ProfileService
 from backend.app.memory.resolver import VaultProfileMemoryResolver, build_live_field_map
@@ -70,6 +72,16 @@ class AppRuntime:
         )
         self._applications_url_by_origin = dict(applications_url_by_origin or {})
 
+        # Gate D: the local API server executes tasks through the LangGraph Hybrid Agent
+        # (deterministic-first + optional sanitized planner provider) on the isolated worker thread.
+        self.worker_runner: RunnerFn = custom_runner or make_langgraph_worker_runner(
+            store=self.store,
+            resolver=self.resolver,
+            checkpoint_manager=self.checkpoints,
+            redaction=self.redaction,
+            config=self.config,
+            field_map_provider=self._build_field_map_for_task,
+        )
         self.worker = SingleTaskWorker(
             store=self.store,
             resolver=self.resolver,
@@ -78,7 +90,7 @@ class AppRuntime:
             memory_service=self.memory,
             checkpoint_manager=self.checkpoints,
             field_map_provider=self._build_field_map_for_task,
-            custom_runner=custom_runner,
+            custom_runner=self.worker_runner,
             allow_explicit_loopback=allow_explicit_loopback,
         )
 
@@ -105,7 +117,24 @@ class AppRuntime:
         return url_ref
 
     def start(self) -> None:
+        self._restore_task_urls()
         self.worker.start()
+
+    def _restore_task_urls(self) -> None:
+        """Re-register approved URL refs for non-terminal tasks after a process restart.
+
+        The resolver URL registry is process-local; without this, resuming a waiting_human
+        task (or re-running after browser close) in a new process would fail policy URL checks.
+        """
+        for state in ("queued", "running", "waiting_human", "paused", "review"):
+            for task in self.store.list_tasks(state=state, limit=100):
+                if self.resolver.has_url(task.apply_url_ref):
+                    continue
+                try:
+                    job = self.registry.get_job(task.job_ref)
+                except ApplyAgentError:
+                    continue
+                self.register_task_urls(task.id, job.apply_url)
 
     def stop(self) -> None:
         self.worker.stop()

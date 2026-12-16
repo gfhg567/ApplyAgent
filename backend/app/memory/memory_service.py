@@ -487,7 +487,7 @@ class MemoryService:
             row = con.execute(
                 "SELECT * FROM memory_entries WHERE id = ?;", (entry_id,)
             ).fetchone()
-            if row is None:
+            if row is None or row["status"] == "deleted":
                 raise ApplyAgentError(
                     code="RESOURCE_NOT_FOUND",
                     safe_message=f"Memory entry '{entry_id}' not found",
@@ -549,7 +549,7 @@ class MemoryService:
         accept_conflict: bool | None = None,
         expires_at: str | None = None,
     ) -> MemoryEntryRecord:
-        """Update a memory entry or resolve a conflict with optimistic version check (07_DB §7)."""
+        """Update a memory entry in place (stable resource id) or resolve a conflict (07_DB §7)."""
         current = self.get_memory(entry_id)
         if current.version != expected_revision:
             raise RevisionConflictError(
@@ -562,16 +562,101 @@ class MemoryService:
                 code="INVALID_INPUT",
                 safe_message="Either 'value' or 'accept_conflict' must be provided",
             )
-        res = self.write_memory(
-            mem_key=current.mem_key,
-            kind=current.kind,  # type: ignore[arg-type]
-            value=value,
-            scope_type=current.scope_type,  # type: ignore[arg-type]
-            scope_id=current.scope_id,
-            source_ref="api:user_edit",
-            sensitivity=current.sensitivity,
-            confirm=True,
-            allow_overwrite=True,
-            expires_at=expires_at if expires_at is not None else current.expires_at,
+        source_ref = "api:user_edit"
+        self._validate_write_policy(
+            current.mem_key, source_ref, current.scope_type, current.scope_id
         )
-        return res.entry
+        self._cache.clear()
+        now = _iso_now()
+        eff_expires = expires_at if expires_at is not None else current.expires_at
+
+        new_plain: str | None = value
+        new_vault_ref: str | None = None
+        old_vault_ref = current.value_vault_ref
+        if current.sensitivity in (SensitivityLevel.PRIVATE, SensitivityLevel.SECRET):
+            stored = self._vault.store_secret(
+                record_key=f"memory:{current.scope_type}:{current.scope_id}:{current.mem_key}",
+                plaintext=value,
+                sensitivity=current.sensitivity,
+            )
+            new_plain = None
+            new_vault_ref = stored.vault_ref
+
+        with self._db.transaction(immediate=True) as con:
+            row = con.execute(
+                "SELECT * FROM memory_entries WHERE id = ?;", (entry_id,)
+            ).fetchone()
+            if row is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message=f"Memory entry '{entry_id}' not found",
+                )
+            live = self._row_to_entry(row)
+            if live.version != expected_revision:
+                raise RevisionConflictError(
+                    f"Memory entry '{entry_id}' version mismatch: expected {expected_revision}, actual {live.version}"
+                )
+            max_v = con.execute(
+                """
+                SELECT COALESCE(MAX(version), 0) AS m FROM memory_entries
+                WHERE mem_key = ? AND scope_type = ? AND scope_id = ?;
+                """,
+                (live.mem_key, live.scope_type, live.scope_id),
+            ).fetchone()["m"]
+            next_v = max(int(max_v), live.version) + 1
+
+            # If a non-confirmed row is promoted to confirmed, supersede other confirmed rows in scope
+            if live.status != "confirmed":
+                others = con.execute(
+                    """
+                    SELECT id FROM memory_entries
+                    WHERE mem_key = ? AND scope_type = ? AND scope_id = ?
+                      AND status = 'confirmed' AND id != ?;
+                    """,
+                    (live.mem_key, live.scope_type, live.scope_id, entry_id),
+                ).fetchall()
+                for other in others:
+                    con.execute(
+                        "UPDATE memory_entries SET status = 'superseded', updated_at = ? WHERE id = ?;",
+                        (now, other["id"]),
+                    )
+                    con.execute(
+                        "DELETE FROM memory_fts WHERE entry_id = ?;", (other["id"],)
+                    )
+
+            con.execute(
+                """
+                UPDATE memory_entries
+                SET value_plain = ?, value_vault_ref = ?, source_ref = ?, status = 'confirmed',
+                    version = ?, expires_at = ?, updated_at = ?
+                WHERE id = ? AND version = ?;
+                """,
+                (
+                    new_plain,
+                    new_vault_ref,
+                    source_ref,
+                    next_v,
+                    eff_expires,
+                    now,
+                    entry_id,
+                    expected_revision,
+                ),
+            )
+            con.execute("DELETE FROM memory_fts WHERE entry_id = ?;", (entry_id,))
+            if current.sensitivity == SensitivityLevel.PUBLIC and new_plain is not None:
+                con.execute(
+                    "INSERT INTO memory_fts (entry_id, mem_key, searchable_text) VALUES (?, ?, ?);",
+                    (entry_id, live.mem_key, new_plain),
+                )
+            self._invalidate_active_reviews(con)
+            updated_row = con.execute(
+                "SELECT * FROM memory_entries WHERE id = ?;", (entry_id,)
+            ).fetchone()
+            updated = self._row_to_entry(updated_row)
+
+        if old_vault_ref and old_vault_ref != new_vault_ref:
+            try:
+                self._vault.delete_secret(old_vault_ref)
+            except Exception:
+                pass
+        return updated
