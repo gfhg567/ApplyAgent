@@ -2,7 +2,7 @@
 状态：Sprint 01 已验收封版并合入 `main`；正式启动 Sprint 02（Gate A 已批准）。
 
 ## 当前迭代
-Sprint 02 / In Progress（`feat/s02-gate-b`）；Sprint 01（`S01-01` ~ `S01-10`）全部 **Done** 并已合入 `main`。
+Sprint 02 / In Progress（`feat/s02-gate-c`，待 Gate C 验收）；Sprint 01（`S01-01` ~ `S01-10`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -71,3 +71,17 @@ Sprint 02 / In Progress（`feat/s02-gate-b`）；Sprint 01（`S01-01` ~ `S01-10`
   - 全量回归（Sprint 01 + Sprint 02 Gate B）：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **47 passed, 0 failed, 0 skipped**（耗时 `95.53s`）
 - **遗留问题与下一步**：Gate C（`S02-05` 执行器接入真实 Vault/Profile/Memory 闭环、`S02-06` 企业官网目录与岗位去重、`S02-07` 脱敏 `ContextBuilder` 与 Provider/`ActionPlan` 契约）待 Gate B 验收后推进。
 - **评审结论 / 验收人**：已由项目负责人批准通过 Sprint 02 Gate B，标记 `S02-01` ~ `S02-04` 为 **Done**，推进 Gate C。
+
+### Sprint 02 Gate C（S02-05 ~ S02-07）
+- **日期 / 任务 ID / 状态 / commit**：
+  - 2026-12-16 / `S02-06` / `In Review` / `4695404`
+  - 2026-12-16 / `S02-05` / `In Review` / `9380eac`
+  - 2026-12-16 / `S02-07` / `In Review` / `199fcf3`
+- **实际改动与设计依据**：
+  - **`S02-06`（`4695404`）**：实现 `backend/app/registry/service.py`（`CompanyRegistryService`、`normalize_apply_url` 仅剥离追踪参数并保留岗位标识查询参数、`build_canonical_job_key` 区分同企不同岗与同企不同批次、回环/私网链接默认拦截、导入重复岗位时基于 `application_records` 与活跃 `tasks` 产出 `DUPLICATE_APPLICATION` 预警），编写 `tests/integration/test_registry_and_dedup.py`（覆盖 **C01 / C02**）。
+  - **`S02-05`（`9380eac`）**：实现 `backend/app/memory/resolver.py`（`VaultProfileMemoryResolver` 与 `build_live_field_map`，按 `task_only → job_scope → confirmed profile → global profile memory` 解析实况数据），接入 `DeterministicTaskExecutor` 与 `PolicyGateway`；**关键工程发现与修复**：Chromium 对 `<input type="file">` 延迟读取，若解密临时文件随后被删会导致 `FormData` 上传缺失；现改为 `read_attachment_payload()` 直接将加密附件解密到内存并传入 Playwright `FilePayload`（`{name, mimeType, buffer}`），既彻底消除磁盘明文临时文件风险，又确保真实上传 SHA-256 100% 匹配。编写 `tests/integration/test_vault_profile_memory_e2e.py`，完整验证「PyMuPDF 解析合成 PDF → Vault 加密存储 → 档案 v2 修订 → 岗位 A `waiting_human` 确认长期记忆 → 岗位 B 零提问自动复用 + `job_scope` 城市隔离 → 独立 Oracle 核验与磁盘/WAL/Vault 零 canary 泄漏」。
+  - **`S02-07`（`199fcf3`）**：实现 `backend/app/providers/{schemas,context_builder,base,openai_compatible}.py`（严格判别联合 `ActionPlan` 在结构层彻底排除 `submit` / 任意脚本 / 任意文件读取 / 记忆写入；`verify_ready_for_review()` 独立校验必填项与报错；`ContextBuilder` 双向脱敏、确定性预算裁剪与出站 canary 防火墙；`FakeReplayProvider` 与 `OpenAICompatibleProvider` 含 schema 重试及出站防火墙）。编写 `tests/unit/test_providers_and_context.py`（覆盖 **A01 / A02** 及 `httpx.MockTransport` 离线契约验证；明确声明未配置真实云端 API Key，不虚报真实 LLM 准确率）。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 全量回归（Sprint 01 + Sprint 02 Gate B + Gate C）：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **53 passed, 0 failed, 0 skipped**（耗时 `105.27s`）
+- **遗留问题与下一步**：Gate C 已进入 `In Review`，等待负责人验收；批准后将 `S02-05` ~ `S02-07` 标记为 `Done` 并推进 Gate D（`S02-08` Sprint 02 全量评测套件与安全回归、`S02-09` `eval.run --suite sprint02` + Sprint 02 有界面 CLI 演示与文档同步）。
+- **评审结论 / 验收人**：待负责人评审。
