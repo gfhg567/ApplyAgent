@@ -51,7 +51,7 @@ export function Sidebar() {
   const tasks = useTasksOverview();
 
   const pendingCount = (tasks.data?.items ?? []).filter((t) =>
-    ['waiting_human', 'review'].includes(t.state),
+    ['waiting_human', 'review', 'verifying'].includes(t.state),
   ).length;
 
   const healthDot = health.isError ? 'err' : health.data ? 'ok' : 'busy';
@@ -89,7 +89,7 @@ export function Sidebar() {
                   {item.icon}
                   <span>{item.label}</span>
                   {badge !== null ? (
-                    <span className="ag-nav-badge alert" title="待人工或待审核任务">
+                    <span className="ag-nav-badge alert" title="待人工 / 待审核 / 待核验任务">
                       {badge}
                     </span>
                   ) : null}

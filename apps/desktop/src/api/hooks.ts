@@ -4,6 +4,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryClient,
 } from '@tanstack/react-query';
 import type { Job } from '../../shared/protocol';
 import { call, getBridge } from './bridge';
@@ -181,4 +182,84 @@ export function useTaskStreamAutoRefresh(taskId: string | null): TaskStreamSnaps
 export function jobHeadline(job: Job | undefined, fallback: string): { title: string; company: string } {
   if (!job) return { title: fallback, company: '未知企业' };
   return { title: job.title, company: job.company_name };
+}
+
+// --- Gate C query hooks & invalidation helpers ---
+
+export function useCompaniesList(params: {
+  q?: string;
+  category?: string;
+  industry?: string;
+  validity_status?: string;
+  limit?: number;
+  cursor?: string | null;
+}) {
+  return useQuery({
+    queryKey: ['companies', 'list', params] as const,
+    queryFn: () => call((b) => b.listCompanies(params)),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useJobsList(params: { company_id?: string; limit?: number; cursor?: string | null }) {
+  return useQuery({
+    queryKey: ['jobs', 'list', params] as const,
+    queryFn: () => call((b) => b.listJobs(params)),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useResumeDetail(resumeId: string | null) {
+  return useQuery({
+    queryKey: ['resume', resumeId] as const,
+    queryFn: () => call((b) => b.getResume(resumeId as string)),
+    enabled: Boolean(resumeId),
+  });
+}
+
+export function useMemoriesList(params: {
+  kind?: string;
+  status?: string;
+  q?: string;
+  limit?: number;
+  cursor?: string | null;
+}) {
+  return useQuery({
+    queryKey: ['memories', 'list', params] as const,
+    queryFn: () => call((b) => b.listMemories(params)),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useApplicationsList(params: { limit?: number; cursor?: string | null }) {
+  return useQuery({
+    queryKey: ['applications', 'list', params] as const,
+    queryFn: () => call((b) => b.listApplications(params)),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function invalidateTaskQueries(qc: QueryClient, taskId?: string | null): void {
+  if (taskId) {
+    void qc.invalidateQueries({ queryKey: ['task', taskId] });
+    void qc.invalidateQueries({ queryKey: ['task-requests', taskId] });
+    void qc.invalidateQueries({ queryKey: ['task-review', taskId] });
+  }
+  void qc.invalidateQueries({ queryKey: ['tasks'] });
+  void qc.invalidateQueries({ queryKey: ['applications'] });
+}
+
+export function invalidateMemoryQueries(qc: QueryClient): void {
+  void qc.invalidateQueries({ queryKey: ['memories'] });
+  void qc.invalidateQueries({ queryKey: ['profile-fields'] });
+}
+
+export function invalidateResumeQueries(qc: QueryClient): void {
+  void qc.invalidateQueries({ queryKey: ['resumes'] });
+  void qc.invalidateQueries({ queryKey: ['profile-fields'] });
+}
+
+export function invalidateRegistryQueries(qc: QueryClient): void {
+  void qc.invalidateQueries({ queryKey: ['companies'] });
+  void qc.invalidateQueries({ queryKey: ['jobs'] });
 }

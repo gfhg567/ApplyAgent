@@ -4,7 +4,12 @@ import { RightPanel } from './components/RightPanel';
 import { WorkbenchPage } from './pages/WorkbenchPage';
 import { TasksPage } from './pages/TasksPage';
 import { TaskDetailPage } from './pages/TaskDetailPage';
-import { ComingSoonPage } from './pages/ComingSoonPage';
+import { HumanReviewPage } from './pages/HumanReviewPage';
+import { ResumesPage } from './pages/ResumesPage';
+import { ProfilePage } from './pages/ProfilePage';
+import { MemoriesPage } from './pages/MemoriesPage';
+import { CompaniesJobsPage } from './pages/CompaniesJobsPage';
+import { ApplicationsPage } from './pages/ApplicationsPage';
 import { isBridgeAvailable } from './api/bridge';
 import { FocusTaskContext } from './state/focusTask';
 import { useAppRoute, type AppRoute } from './state/route';
@@ -55,8 +60,20 @@ function renderPage(route: AppRoute) {
       return <WorkbenchPage />;
     case 'tasks':
       return route.taskId ? <TaskDetailPage taskId={route.taskId} /> : <TasksPage />;
+    case 'human':
+      return <HumanReviewPage />;
+    case 'resumes':
+      return <ResumesPage />;
+    case 'profile':
+      return <ProfilePage />;
+    case 'memories':
+      return <MemoriesPage />;
+    case 'companies':
+      return <CompaniesJobsPage />;
+    case 'applications':
+      return <ApplicationsPage />;
     default:
-      return <ComingSoonPage page={route.page} />;
+      return <WorkbenchPage />;
   }
 }
 

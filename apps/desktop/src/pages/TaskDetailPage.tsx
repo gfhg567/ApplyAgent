@@ -381,7 +381,12 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
                   style={{ marginTop: 12 }}
                   type="info"
                   showIcon
-                  message="任务正在人工介入点等待信息补充；回答界面将在下一阶段开放，当前任务保持等待状态。"
+                  message="任务正在人工介入点等待信息补充；提交回答后 Agent 会自动继续执行。"
+                  action={
+                    <Button size="small" onClick={() => navigate('human')}>
+                      前往人工介入与审核
+                    </Button>
+                  }
                 />
               ) : null}
             </div>
@@ -424,6 +429,13 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
                 type="info"
                 showIcon
                 message="审核清单已脱敏展示；最终提交必须由你针对当前版本明确确认，任何页面或字段变化都会使确认失效。"
+                action={
+                  task.state === 'review' ? (
+                    <Button size="small" onClick={() => navigate('human')}>
+                      前往审核授权
+                    </Button>
+                  ) : undefined
+                }
               />
             </div>
           </div>
