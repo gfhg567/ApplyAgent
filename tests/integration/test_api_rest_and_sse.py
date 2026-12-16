@@ -142,6 +142,16 @@ def test_api_security_idempotency_validation_and_crud(tmp_path: Path) -> None:
         assert r_res_get.status_code == 200
         assert CANARY_ID not in r_res_get.text and CANARY_PHONE not in r_res_get.text
 
+        # Sprint 04 desktop bridge helper: sanitized resume version listing
+        r_res_list = client.get("/api/v1/resumes", headers=headers)
+        assert r_res_list.status_code == 200
+        resume_items = r_res_list.json()["items"]
+        listed = next(item for item in resume_items if item["resume_id"] == res_data["resume_id"])
+        assert listed["display_name"] == "lin_resume.pdf"
+        assert listed["parse_status"] == "parsed"
+        assert listed["pending_count"] >= 1
+        assert CANARY_ID not in r_res_list.text and CANARY_PHONE not in r_res_list.text
+
         for rev_id in res_data["pending_revision_ids"]:
             rc = client.post(
                 "/api/v1/profile/revisions/confirm",

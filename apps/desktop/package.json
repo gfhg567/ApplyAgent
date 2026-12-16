@@ -1,0 +1,41 @@
+{
+  "name": "applyagent-desktop",
+  "version": "0.4.0",
+  "private": true,
+  "description": "ApplyAgent local-first desktop workbench (Electron + React + TypeScript)",
+  "main": "dist-electron/electron/main.js",
+  "scripts": {
+    "dev:renderer": "vite",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run build:renderer && npm run build:electron",
+    "start": "electron .",
+    "desktop": "npm run build && electron .",
+    "desktop:demo": "npm run build && electron . --local-mock",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "vitest run",
+    "test:e2e": "node scripts/e2e-electron.mjs"
+  },
+  "dependencies": {
+    "@ant-design/icons": "5.6.1",
+    "@tanstack/react-query": "5.108.7",
+    "antd": "5.29.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/jest-dom": "6.9.1",
+    "@testing-library/react": "16.3.3",
+    "@types/node": "24.19.5",
+    "@types/react": "18.3.33",
+    "@types/react-dom": "18.3.7",
+    "@vitejs/plugin-react": "5.2.0",
+    "electron": "40.10.6",
+    "jsdom": "29.1.1",
+    "playwright": "1.66.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vitest": "3.2.7"
+  }
+}

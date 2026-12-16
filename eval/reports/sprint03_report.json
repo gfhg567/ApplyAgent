@@ -1,9 +1,9 @@
 {
   "suite": "sprint03",
-  "generated_at": "2026-12-16T14:09:10.275031+00:00",
+  "generated_at": "2026-12-16T17:26:38.180255+00:00",
   "environment": {
-    "git_commit": "812e84c",
-    "git_branch": "feat/s03-gate-c",
+    "git_commit": "de9b2b8",
+    "git_branch": "feat/s04-gate-d",
     "os": "Windows-10-10.0.26200-SP0",
     "python": "3.11.14",
     "sqlite": "3.51.1",
@@ -36,7 +36,7 @@
       "title": "REST CRUD：简历/档案/企业/岗位/记忆/附件与脱敏",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.66,
+      "duration_s": 0.67,
       "notes": "OK"
     },
     {
@@ -54,7 +54,7 @@
       "title": "过期 revision 修改 409 且无静默覆盖",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.62,
+      "duration_s": 0.61,
       "notes": "OK"
     },
     {
@@ -63,7 +63,7 @@
       "title": "回答重复发送仅单次确认与单条记忆写入",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 4.64,
+      "duration_s": 4.41,
       "notes": "OK"
     },
     {
@@ -72,7 +72,7 @@
       "title": "6 并发 start 仅一个 Worker 领取并线程隔离执行",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 4.95,
+      "duration_s": 4.23,
       "notes": "OK"
     },
     {
@@ -81,7 +81,7 @@
       "title": "SSE 断线重连 Last-Event-ID 补齐事件无重复 + 心跳",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 5.66,
+      "duration_s": 4.74,
       "notes": "OK"
     },
     {
@@ -90,7 +90,7 @@
       "title": "私密值在 HTTP/SSE/FTS5/日志/磁盘/checkpoint 零泄漏",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 4.94,
+      "duration_s": 4.51,
       "notes": "OK"
     },
     {
@@ -99,7 +99,7 @@
       "title": "审核后修改页面字段使旧授权失效且零提交",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 2.91,
+      "duration_s": 2.62,
       "notes": "OK"
     },
     {
@@ -108,7 +108,7 @@
       "title": "提交点击后真实进程崩溃进入 verifying 且不重放",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 5.28,
+      "duration_s": 4.89,
       "notes": "OK"
     },
     {
@@ -117,7 +117,7 @@
       "title": "浏览器关闭+进程重启后重新感知并完成 API+Worker+LangGraph 全链路",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 8.58,
+      "duration_s": 7.89,
       "notes": "OK"
     },
     {
@@ -126,7 +126,7 @@
       "title": "checkpoint 与业务库不一致时按 journal 对账",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 3.05,
+      "duration_s": 2.83,
       "notes": "OK"
     },
     {
@@ -144,7 +144,7 @@
       "title": "LangGraph 混合 Agent 拦截过早审核/越权 submit 且上下文脱敏",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 1.45,
+      "duration_s": 1.34,
       "notes": "OK"
     }
   ]

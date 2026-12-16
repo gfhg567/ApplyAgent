@@ -1,0 +1,223 @@
+/** Electron main process: owns the local backend, session token, and window security (ADR-009). */
+
+import { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session, type WebContents } from 'electron';
+import { readFile, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import type { AppEnvironment } from '../shared/protocol';
+import { BackendClient } from './backendClient';
+import { LocalRuntimeManager, type BackendRuntimeInfo } from './backend';
+import { registerIpcHandlers, type IpcRegistration } from './ipc';
+import {
+  APP_ENTRY_URL,
+  APP_SCHEME,
+  SECURITY_HEADERS,
+  buildHardenedWebPreferences,
+  isAllowedAppNavigation,
+  isAllowedRendererRequest,
+  isDevToolsAllowed,
+  isPathWithin,
+  resolveAppAssetPath,
+} from './security';
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: APP_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      bypassCSP: false,
+    },
+  },
+]);
+
+function registerAppProtocol(rendererDir: string, realRoot: string): void {
+  protocol.handle(APP_SCHEME, async (request) => {
+    try {
+      const resolved = resolveAppAssetPath(rendererDir, request.url, request.method);
+      if (resolved.status !== 200 || !resolved.filePath || !resolved.contentType) {
+        const label =
+          resolved.status === 405
+            ? 'Method Not Allowed'
+            : resolved.status === 404
+              ? 'Not Found'
+              : 'Forbidden';
+        return new Response(label, {
+          status: resolved.status,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
+      }
+      const realFile = await realpath(resolved.filePath);
+      if (!isPathWithin(realRoot, realFile)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const data = await readFile(realFile);
+      return new Response(new Uint8Array(data), {
+        status: 200,
+        headers: {
+          'Content-Type': resolved.contentType,
+          ...SECURITY_HEADERS,
+        },
+      });
+    } catch {
+      return new Response('Not Found', { status: 404 });
+    }
+  });
+}
+
+const localMock = process.argv.includes('--local-mock') || process.env.APPLYAGENT_MOCK_ATS === '1';
+
+// The workbench is DOM/CSS only; software rendering is stable on headless/RDP Windows sessions.
+app.disableHardwareAcceleration();
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  let runtimeManager: LocalRuntimeManager | null = null;
+  let ipcRegistration: IpcRegistration | null = null;
+  let mainWindow: BrowserWindow | null = null;
+  let runtimeInfo: BackendRuntimeInfo | null = null;
+  let quitting = false;
+
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  // Apply navigation/new-window/webview hardening to every WebContents Electron ever creates.
+  app.on('web-contents-created', (_event, contents: WebContents) => {
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.on('will-navigate', (event, url) => {
+      if (!isAllowedAppNavigation(url)) event.preventDefault();
+    });
+    contents.on('will-redirect', (event, url) => {
+      if (!isAllowedAppNavigation(url)) event.preventDefault();
+    });
+    contents.on('will-frame-navigate', (event) => {
+      if (!isAllowedAppNavigation(event.url)) event.preventDefault();
+    });
+    contents.on('will-attach-webview', (event, webPreferences) => {
+      event.preventDefault();
+      delete webPreferences.preload;
+      webPreferences.nodeIntegration = false;
+      webPreferences.nodeIntegrationInSubFrames = false;
+      webPreferences.contextIsolation = true;
+      webPreferences.sandbox = true;
+      webPreferences.webSecurity = true;
+      webPreferences.allowRunningInsecureContent = false;
+    });
+    contents.on('render-process-gone', (_evt, details) => {
+      console.error('[applyagent] renderer process gone:', details.reason);
+    });
+  });
+
+  const createWindow = (): BrowserWindow => {
+    const devTools = isDevToolsAllowed(app.isPackaged, process.env.APPLYAGENT_DEVTOOLS);
+    const win = new BrowserWindow({
+      width: 1440,
+      height: 900,
+      minWidth: 1180,
+      minHeight: 720,
+      show: false,
+      backgroundColor: '#ffffff',
+      title: 'ApplyAgent',
+      autoHideMenuBar: true,
+      webPreferences: buildHardenedWebPreferences(path.join(__dirname, 'preload.js'), devTools),
+    });
+    win.once('ready-to-show', () => win.show());
+    return win;
+  };
+
+  app
+    .whenReady()
+    .then(async () => {
+      Menu.setApplicationMenu(null);
+      const ses = session.defaultSession;
+      ses.setPermissionRequestHandler((_wc, _permission, callback) => {
+        callback(false);
+      });
+      ses.setPermissionCheckHandler(() => false);
+      ses.setDevicePermissionHandler(() => false);
+      // Defense in depth on top of CSP `connect-src 'none'`: renderer can never issue remote/file requests.
+      ses.webRequest.onBeforeRequest((details, callback) => {
+        callback({ cancel: !isAllowedRendererRequest(details.url) });
+      });
+
+      const appDir = app.getAppPath();
+      const repoRoot = path.resolve(appDir, '..', '..');
+      const rendererDir = path.join(appDir, 'dist');
+      const dataDir =
+        process.env.APPLYAGENT_APP_DATA_DIR || path.join(app.getPath('userData'), 'app-data');
+
+      let realRendererRoot = path.resolve(rendererDir);
+      try {
+        realRendererRoot = await realpath(rendererDir);
+      } catch {
+        // keep resolved path; protocol handler will return 404 until files exist
+      }
+      registerAppProtocol(rendererDir, realRendererRoot);
+
+      const env: AppEnvironment = {
+        appVersion: app.getVersion(),
+        mode: localMock ? 'local-mock' : 'production',
+        mockAtsBaseUrl: null,
+      };
+
+      runtimeManager = new LocalRuntimeManager({ repoRoot, dataDir });
+      try {
+        runtimeInfo = await runtimeManager.start(env.mode);
+      } catch (exc) {
+        const message = exc instanceof Error ? exc.message : '本地服务启动失败';
+        console.error('[applyagent] backend startup failed:', message);
+        runtimeManager.killSync();
+        dialog.showErrorBox('ApplyAgent 启动失败', message);
+        app.exit(1);
+        return;
+      }
+      env.mockAtsBaseUrl = runtimeInfo.mockAtsBaseUrl;
+
+      const client = new BackendClient(runtimeInfo.baseUrl, runtimeInfo.token);
+      ipcRegistration = registerIpcHandlers({
+        ipcMain,
+        client,
+        env,
+        maxUploadBytes: 5 * 1024 * 1024,
+        getWindow: () => mainWindow,
+      });
+
+      mainWindow = createWindow();
+      mainWindow.on('closed', () => {
+        mainWindow = null;
+      });
+      await mainWindow.loadURL(APP_ENTRY_URL);
+    })
+    .catch((exc) => {
+      console.error('[applyagent] fatal startup error:', exc);
+      runtimeManager?.killSync();
+      dialog.showErrorBox('ApplyAgent 启动失败', exc instanceof Error ? exc.message : String(exc));
+      app.exit(1);
+    });
+
+  app.on('before-quit', (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    quitting = true;
+    ipcRegistration?.dispose();
+    ipcRegistration = null;
+    const cleanup = runtimeManager ? runtimeManager.stop() : Promise.resolve();
+    void cleanup.finally(() => {
+      app.quit();
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    app.quit();
+  });
+
+  process.on('exit', () => {
+    runtimeManager?.killSync();
+  });
+}

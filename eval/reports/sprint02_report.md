@@ -1,7 +1,7 @@
 # ApplyAgent Sprint 02 独立评测报告
 
-- **生成时间（UTC）**：`2026-12-16T13:07:22.854897+00:00`
-- **Git**：`feat/s03-gate-c` @ `812e84c`
+- **生成时间（UTC）**：`2026-12-16T17:25:50.439816+00:00`
+- **Git**：`feat/s04-gate-d` @ `de9b2b8`
 - **运行环境**：`Windows-10-10.0.26200-SP0` | Python `3.11.14` | SQLite `3.51.1` | Playwright `1.66.0` | cryptography `46.0.7` | pymupdf `1.28.2`
 - **汇总**：**15 / 15 passed**（failed: `0`，skipped: `0`，not_run: `0`）
 
@@ -11,11 +11,11 @@
 
 | Case | 模块 | 验证项 | 结果 | 敏感泄漏 | 耗时(s) | 备注 |
 |---|---|---|---|---|---:|---|
-| V01 | Vault | AES-GCM 独立 nonce、AAD 防篡改、OS Keyring 与零明文落盘 | **PASS** | `0` | 0.47 | OK |
-| V02 | Vault | OS Keyring 不可用返回 VAULT_UNAVAILABLE 且严禁明文降级 | **PASS** | `0` | 0.06 | OK |
-| P01 | Profile | PyMuPDF 文本简历解析含页码证据、多段教育与未知日期不编造 | **PASS** | `0` | 0.47 | OK |
+| V01 | Vault | AES-GCM 独立 nonce、AAD 防篡改、OS Keyring 与零明文落盘 | **PASS** | `0` | 0.45 | OK |
+| V02 | Vault | OS Keyring 不可用返回 VAULT_UNAVAILABLE 且严禁明文降级 | **PASS** | `0` | 0.08 | OK |
+| P01 | Profile | PyMuPDF 文本简历解析含页码证据、多段教育与未知日期不编造 | **PASS** | `0` | 0.48 | OK |
 | P02 | Profile | 纯扫描件 PDF 识别为 needs_manual_input 且不编造字段 | **PASS** | `0` | 0.08 | OK |
-| P03 | Profile | 重复导入幂等且产出差异预览，不覆盖用户已确认字段 | **PASS** | `0` | 0.47 | OK |
+| P03 | Profile | 重复导入幂等且产出差异预览，不覆盖用户已确认字段 | **PASS** | `0` | 0.48 | OK |
 | M01 | Memory | 跨任务复用已确认且有效记忆 | **PASS** | `0` | 0.02 | OK |
 | M02 | Memory | 动态事实超过 expires_at 后失效不再误复用 | **PASS** | `0` | 0.02 | OK |
 | M03 | Memory | 岗位作用域隔离（不同岗位薪资互不污染） | **PASS** | `0` | 0.05 | OK |
@@ -25,7 +25,7 @@
 | C02 | Registry | 岗位去重预警（DUPLICATE_APPLICATION）且同企不同岗不误合并 | **PASS** | `0` | 0.03 | OK |
 | A01 | ProviderContract | ContextBuilder 双向脱敏、预算裁剪与出站 canary 防火墙（离线） | **PASS** | `0` | 0.00 | OK |
 | A02 | ProviderContract | ActionPlan 禁 submit、schema 重试与独立 ready_for_review 门禁（离线） | **PASS** | `0` | 0.00 | OK |
-| REG-S01 | E2E+Audit | 真实浏览器双岗闭环（PDF→Vault→跨岗记忆复用→岗位隔离→全盘 canary 零泄漏） | **PASS** | `0` | 11.48 | OK |
+| REG-S01 | E2E+Audit | 真实浏览器双岗闭环（PDF→Vault→跨岗记忆复用→岗位隔离→全盘 canary 零泄漏） | **PASS** | `0` | 11.36 | OK |
 
 ## 复现命令（Windows PowerShell）
 

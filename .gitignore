@@ -39,6 +39,11 @@ eval/reports/*.jsonl
 eval/reports/*.csv
 eval/reports/latest_*
 
+# Frontend / Electron (apps/desktop)
+node_modules/
+dist-electron/
+apps/desktop/artifacts/
+
 # IDE & OS
 .vscode/
 .idea/

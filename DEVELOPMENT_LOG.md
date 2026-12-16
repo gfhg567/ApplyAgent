@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已完成验收（`S03-01` ~ `S03-08` **Done**，位于 `feat/s03-gate-d`，合入 `main` 与打标签 `v0.3.0-sprint03` 待负责人明确批准）；准备进入 Sprint 04 Gate A 规划。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 已全部验收并以 `--no-ff` 合入 `main`（合并提交见 `plans/SPRINT_05.md` 基线记录），标签 `v0.4.0-sprint04`；**Sprint 05 Gate A 提案中**（分支 `feat/s05-gate-a`，BOSS 直聘受限试点方案与 ADR-010 待负责人批准）。
 
 ## 当前迭代
-Sprint 03 全部 **Done**（分支 `feat/s03-gate-d`，等待负责人明确批准后合入 `main` 并打标签 `v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`；准备进入 Sprint 04 Gate A 规划（`plans/SPRINT_04.md` Proposed）。
+Sprint 05 / Gate A **Proposed**（分支 `feat/s05-gate-a`，基于 `v0.4.0-sprint04`）：提案为「BOSS 直聘受限试点 — 可见浏览器人工接管登录/验证码 + 岗位信息读取/人工操作停点，不自动打招呼/发送/提交、不接手机自动读验证码」；Gate A 决策（ADR-010、PRD 受限范围变更、Sprint 05 Backlog 与评审门）落档待负责人批准，批准前不进入实现。Sprint 04 全部 **Done**（Gate B 验收 S04-01/02、Gate C 验收 S04-03~05、Gate D 验收 S04-06~08）；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -16,12 +16,13 @@ Sprint 03 全部 **Done**（分支 `feat/s03-gate-d`，等待负责人明确批�
 | ADR-006 | 本地 FastAPI 服务强制 `127.0.0.1` + 随机会话令牌（401）+ Host/Origin 校验（403）+ 原生 Starlette `StreamingResponse` SSE | 防止恶意网页跨站访问或 DNS rebinding 劫持本地服务；零额外 SSE 依赖即可精确控制 `Last-Event-ID` 补齐窗口与脱敏检查 | 已批准（Sprint 03 Gate A） |
 | ADR-007 | 线程隔离单任务 Worker 承载 Playwright Sync API + SQLite `BEGIN IMMEDIATE` lease 独占槽 | 彻底解决 ADR-004 同步 Playwright 阻塞 FastAPI 异步事件循环与线程绑定风险，保障并发 `start` 单一领取及安全边界 `pause`/`cancel` | 已批准（Sprint 03 Gate A） |
 | ADR-008 | 引入并锁定 `langgraph` + `langgraph-checkpoint-sqlite` 构建 `08_Agent` 状态图与独立 `checkpoints.sqlite`（方案 B） | 负责人拍板采用官方 LangGraph 生态统一 Agent 编排底座，通过脱敏 `AgentState` + `interrupt()`/`Command` 管理工作流，业务 `action_journal` 始终作为外部副作用事实来源 | 已批准（Sprint 03 Gate A） |
+| ADR-009 | Electron 主进程代理桥：renderer 不持有会话令牌、不直接访问 FastAPI；preload 仅暴露业务级白名单 IPC（禁止任意 HTTP/通用 IPC 转发）；主进程持有令牌并代理 REST 与 SSE 流式事件转发 | 避免 renderer 暴露会话令牌与绕过沙箱直连本地 API，规避 `file://`/`null` Origin 与 CORS 限制；遵循 TDD §2 Electron 安全边界（contextIsolation + sandbox + 禁 Node integration + 严格 CSP） | 已批准（Sprint 04 Gate A） |
 
 ## 已验证运行环境
-- 仓库路径：`D:\网申助手\ApplyAgent`（`feat/s03-gate-d` 已完成 Sprint 03 Gate D 提交，待批准合入 `main` 并打标签 `v0.3.0-sprint03`；准备进入 Sprint 04 Gate A）
+- 仓库路径：`D:\网申助手\ApplyAgent`（Sprint 03 已合入 `main` 并打标签 `v0.3.0-sprint03`；Sprint 04 Gate B 在分支 `feat/s04-gate-b` 开发）
 - OS：Windows 11 (`10.0.26200.0`)
 - Python：`3.11.14`（项目独立 `.venv`）
-- Node / npm：`v24.14.0` / `11.9.0`（Sprint 04 前端环境预检可用；Electron/Vite/React/TypeScript 版本待安装验证后锁定）
+- Node / npm：`v24.14.0` / `11.9.0`（桌面端依赖已安装验证并精确锁定：`electron@40.10.6`、`react@18.3.1`、`react-dom@18.3.1`、`antd@5.29.3`、`@ant-design/icons@5.6.1`、`@tanstack/react-query@5.108.7`、`vite@7.3.8`、`@vitejs/plugin-react@5.2.0`、`typescript@5.9.3`、`vitest@3.2.7`、`playwright@1.66.0`、`jsdom@29.1.1`；环境变量 `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:7892` 指向的代理未运行，安装依赖时仅在命令级清空代理变量直连官方源，不修改用户全局配置）
 - SQLite：`3.51.1`（已验证 WAL、外键、FTS5 `trigram`、`BEGIN IMMEDIATE`、`backup()`）
 - 锁定核心依赖：`fastapi==0.168.1`、`uvicorn==0.57.0`、`pydantic==2.14.4`、`playwright==1.66.0`（Chromium Headless Shell `160.0.8195.19`）、`cryptography==46.0.7`、`keyring==25.7.0`、`pymupdf==1.28.2`、`langgraph==1.3.3`、`langgraph-checkpoint-sqlite==3.2.0`、`pytest==8.4.2`、`httpx==0.29.0`（完整清单见 `requirements.lock`）
 
@@ -207,3 +208,100 @@ Sprint 03 全部 **Done**（分支 `feat/s03-gate-d`，等待负责人明确批�
   - 自审后全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **76 passed, 0 failed, 0 skipped**（269.54s）
   - 独立评测基线：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（报告 canary 泄漏 0）
 - **评审结论 / 验收人**：负责人授权 Agent 自审 Gate D；自审缺陷修复且全量测试通过后，标记 `S03-07`、`S03-08` 为 **Done**、Sprint 03 整体验收完成并提交至 `feat/s03-gate-d`（`9ee0bba`、`c5c66b1`、`2333aec`）；合入 `main` 与打标签 `v0.3.0-sprint03` 待负责人明确批准后执行；随后进入 Sprint 04 Gate A 规划（`plans/SPRINT_04.md` 待批准）。
+
+### Sprint 04 Kickoff & Planning（Gate A，Proposed 待批准）
+- **日期 / 状态**：2026-12-16 / Proposed（尚未开始编码；分支 `feat/s04-gate-a`）
+- **交付物**：`plans/SPRINT_04.md`（本地桌面工作台 React + Electron 与既有 REST/SSE 服务对接），范围：
+  - React + TypeScript（Vite，遵循 `docs/06` §10 `apps/desktop/` 布局）工作台：统一 API 客户端（鉴权/错误信封/Idempotency-Key/乐观锁/cursor 分页/SSE `Last-Event-ID` 重连去重）、任务中心与事件时间线、人工介入与审核流、简历/档案、AI 记忆、企业/岗位/投递记录、设置/隐私提示。
+  - Electron 壳安全边界：main 进程启停本地 FastAPI、随机会话令牌经白名单 preload IPC 提供；`contextIsolation` + `sandbox` + 禁用 Node integration + 严格 CSP + 禁止外部导航/新窗口；renderer 不接触模型密钥与 Node 能力。
+  - 前端/Electron 自动化测试（真实后端 + Mock ATS 的 UI E2E、安全断言、零 canary/令牌泄漏）与文档/演示同步。
+  - 明确不做：真实 ATS 适配（Sprint 05 / 阶段 E）、真实云端 LLM API、P1 多任务并发/自动岗位发现、真实个人隐私数据与真实网站提交。
+- **验证现状**：已预检本机 `Node v24.14.0` / `npm 11.9.0` 可用；Electron/Vite/React/TypeScript 版本待安装验证后锁定（注意系统代理可能影响二进制下载）。Sprint 01/02/03 后端全量回归 76 passed、独立评测 12/12 + 15/15 + 14/14 保持通过。
+- **待负责人 Gate A 决策**：
+  1. ADR-009（建议）：renderer 与本地 API 通信采用 Electron 主进程代理桥（renderer → preload 白名单 IPC → main `fetch` 本地 API 与 SSE 转发），renderer 不直接持有会话令牌并规避 `file://`/`null` Origin/CORS；开发期浏览器直连需显式 `extra_allowed_origins` 白名单（仅开发）。请确认或选择备选方案。
+  2. 页面优先级与范围收窄：8 页全做 vs 工作台/任务/人工审核/简历档案最小纵切优先。
+  3. Electron 打包目标（Windows 优先）与是否 Sprint 04 内产出安装包。
+  4. 是否批准新增前端依赖并锁定版本；模型 API Key 仍仅保留在后端配置，不进入 renderer。
+- **下一步**：等待 Gate A 批准后按 `SPRINT_04.md` 顺序实施（Gate B：S04-01~02；Gate C：S04-03~05；Gate D：S04-06~08）。
+
+### Sprint 04 Gate A 批准与版本基线
+- **日期 / 状态**：2026-12-16 / Gate A **已批准**（负责人明确批示）；Sprint 03 已合入 `main` 并打标签 `v0.3.0-sprint03`。
+- **版本管理**：
+  - `feat/s03-gate-d` 以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），在合并结果上创建附注标签 `v0.3.0-sprint03`（Sprint 03 全量回归 76 passed、评测 12/12 + 15/15 + 14/14）。
+  - `feat/s04-gate-a` 合并 `main` 基线（`21132f3`，已确认包含 `v0.3.0-sprint03`）；Gate B 分支 `feat/s04-gate-b` 自此基线创建。
+- **负责人批准的决策**：
+  1. **ADR-009 通过**：Electron 主进程代理桥；renderer 不持有认证令牌、不直接访问 FastAPI；preload 仅暴露明确的业务级白名单接口，禁止任意 HTTP 请求或通用 IPC 转发。
+  2. **依赖**：批准引入 Vite、React、TypeScript、Electron 及必要的测试/UI 依赖，安装后锁定版本；优先成熟组件库（选定 Ant Design 并定制主题）。
+  3. **运行目标**：Windows 优先；本轮不要求安装包；必须提供一条命令启动完整桌面应用，自动管理本地后端启动、就绪检测与关闭。
+  4. **顺序调整**：最小 Electron 主进程、Preload 通信桥与认证机制提前至 Gate B，避免先做 renderer 直连再重构；Gate D 完成全面安全加固和测试。
+  5. **页面优先级**：先完成求职工作台、投递任务中心、人工介入与投递审核、我的简历、个人档案、AI 记忆；稳定后再做企业岗位、投递记录。
+  6. **UI/UX**：专业简洁的 AI 原生桌面应用（参考 Cursor、Claude Desktop），三栏布局，重信息层级与一致性，避免无意义卡片/渐变/装饰；所有正式业务页面使用真实后端数据，禁止伪造统计。
+  7. **核心验收**：GUI 完成简历上传→档案确认→创建投递任务→实时查看 Agent 执行→补充缺失信息→记忆保存→人工审核→模拟提交→结果查询；验证 SSE 断线重连去重、重复点击幂等、409 版本冲突、审核快照失效、verifying 禁止自动重提、IPC 权限与令牌隔离、关闭后子进程清理、记忆跨任务复用。
+- **文档更新**：`plans/SPRINT_04.md` 状态改为 Gate A 已批准 / Gate B 实施中，同步决策记录、页面优先级、顺序调整与验收矩阵；`plans/SPRINT_03.md` 更新为已合入 `main` 并打标签 `v0.3.0-sprint03`。
+- **下一步**：Gate B 实现 S04-01 + S04-02 + 最小 Electron 主进程/Preload 白名单桥/认证隔离与后端托管，完成后提交测试报告、桌面运行命令、实际界面截图与 Gate C 评审材料。
+
+### Sprint 04 Gate B 实现记录（桌面工作台骨架、Electron 主进程代理桥与投递任务中心）
+- **日期 / 状态 / commit**：2026-12-16 / `S04-01`, `S04-02` **In Review**（待负责人验收后进入 Gate C） / `dbfce7a`（后端配套）、`504eb3e`（桌面端实现）、文档提交见本节末尾。
+- **实际改动与设计依据**：
+  - **Electron 主进程与后端托管（`apps/desktop/electron/main.ts`、`backend.ts`）**：自定义 `app://applyagent` 协议提供 `dist/` 静态资源并下发严格 CSP（`connect-src 'none'`、`frame-ancestors 'none'` 等）；`BrowserWindow` 启用 `contextIsolation + sandbox + 禁用 Node integration + webSecurity + 禁用 webview`，拒绝新窗口/外部导航/权限请求；`LocalRuntimeManager` 选择随机回环端口，启动 `python -m backend.app.api.server`（`--local-mock` 模式额外启动 `python -m eval.mock_ats` 并允许回环 URL），从 stdout 解析随机会话令牌并仅保存在主进程内存，轮询 `/api/v1/health` 就绪，`before-quit` 中止 SSE 并 `taskkill /T /F` 清理子进程树；支持 `APPLYAGENT_APP_DATA_DIR`、`APPLYAGENT_PYTHON`、`APPLYAGENT_RUNTIME_INFO_FILE`（不含令牌的诊断信息）。
+  - **Preload 白名单通信桥（ADR-009，`electron/preload.ts`、`ipc.ts`、`validation.ts`、`shared/protocol.ts`）**：sandboxed preload 仅依赖 `electron`（通道字面量内联并与 `shared/protocol.ts` 常量由单测校验一致），通过 `contextBridge` 暴露 33 个业务级方法（健康、企业/岗位、简历/档案、记忆 CRUD、任务创建/控制/人工回答/审核/审批/核验、投递记录、事件订阅/取消），不暴露任意 HTTP 或通用 IPC 转发；主进程每个通道独立 `ipcMain.handle` 并严格校验入参（ID 正则防路径遍历、枚举、长度、上传大小与 PDF MIME、幂等键格式），映射到固定后端路由；文件上传经主进程 multipart 转发，错误统一返回错误信封。
+  - **主进程 SSE 代理（`electron/streamManager.ts`、`shared/sse.ts`）**：增量 SSE 解析（心跳注释、CRLF、跨 chunk）；持有带鉴权流，按事件 id 去重（忽略 ≤ 游标的重放）、断线/空闲超时后带 `Last-Event-ID` 重连、指数退避（上限 3s）、400/401/403/404 立即终止、终态探测后自动关闭；渲染层 `taskStreamStore` 按 taskId 共享单一订阅（引用计数），事件到达后触发 React Query 刷新，游标缓存在 store 供重订阅续传。
+  - **React 三栏工作台（`apps/desktop/src/`）**：Ant Design 5 定制中性主题（参考 Cursor/Claude Desktop 的克制风格，无渐变/装饰卡片）；左侧功能导航（含运行状态与演示模式标记）、中间业务区、右侧可折叠「任务协作」面板（实时事件、待处理请求、状态协作提示，全部由真实任务/事件数据驱动）；**求职工作台**（真实待处理事项/指标/投递准备/最近任务/最近投递）、**投递任务中心**（真实列表筛选/本页筛选/游标分页/创建弹窗/乐观锁控制/409 刷新提示/任务详情/SSE 时间线/人工请求只读/审核快照只读）、任务详情页与创建任务弹窗（`Idempotency-Key` 按请求体签名复用、重复投递 409 提示并可跳转已有任务或确认新建）；其余 6 个页面为诚实占位页（Gate C 接入）。
+  - **后端配套**：`ProfileService.list_resume_versions()` + `GET /api/v1/resumes`（脱敏简历版本元数据：display_name/parse_status/page_count/size_bytes/pending_count/created_at，供桌面选择简历版本，测试断言无 canary 泄漏）；`eval/mock_ats/__main__.py` 独立 Mock ATS 入口；`.gitignore` 忽略 `node_modules/`、`dist-electron/`、`apps/desktop/artifacts/`。
+  - **依赖与环境记录**：前端依赖安装需命令级清空失效代理变量；Electron 二进制安装与真实启动需写入系统缓存/桌面会话（沙箱外执行）；`vitest@4.1.12` 在本机 Node 24.14.0 下最简用例即报 `Cannot read properties of undefined (reading 'config')`，回退锁定 `vitest@3.2.7` 后正常。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 类型检查：`npm --prefix apps/desktop run typecheck` → 退出码 `0` → 通过（renderer + electron 两个 tsconfig）。
+  - 构建：`npm --prefix apps/desktop run build` → 退出码 `0` → 通过（Vite 7.3.8 构建 3088 modules，体积提示非阻断；`tsc` 输出 `dist-electron/`）。
+  - 前端单测：`npm --prefix apps/desktop run test` → 退出码 `0` → **17 passed / 4 files**（`sse.test.ts` 4、`streamManager.test.ts` 3、`bridgeLogic.test.ts` 6、`taskStreamStore.test.ts` 4）。
+  - Electron E2E：`npm --prefix apps/desktop run test:e2e` → 退出码 `0` → **PASS**：真实 Electron + 本地 FastAPI + Mock ATS 启动健康；安全断言（`app://applyagent` 源、33 业务方法无通用转发键、无 `require`/`process`、CSP 阻断 `fetch`、DOM 无 Bearer、无未预期 console error）；GUI 创建任务→SSE 历史事件→开始执行→实时推进至待人工（时间线 8 条事件、待处理请求出现）；桥接断言（过期 revision 返回 `409 VERSION_CONFLICT`、`../secrets` 路径式 ID 被拒绝 `INVALID_INPUT`）；重复投递警告并跳转已有任务；关闭后 `backend_pid` 与 `mock_ats_pid` 均退出且端口释放；产出 4 张实际截图与 `artifacts/gate-b-e2e-summary.json`。
+  - 后端配套测试：`.venv/Scripts/python.exe -m pytest tests/integration/test_api_rest_and_sse.py tests/e2e/test_mock_ats_entry.py -q` → 退出码 `0` → **5 passed**（20.89s）。
+  - 后端全量回归：`.venv/Scripts/python.exe -m pytest -q` → 退出码 `0` → **77 passed, 0 failed, 0 skipped**（286.86s）。
+  - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（全部退出码 `0`，报告刷新，敏感泄漏 0）。
+- **交付物 / 遗留问题**：运行命令 `npm --prefix apps/desktop run desktop`（及 `desktop:demo`）；截图位于 `apps/desktop/artifacts/screenshots/{01-workbench,02-tasks,03-task-detail-queued,04-task-detail-waiting-human}.png`；评审材料 `plans/SPRINT_04_GATE_B_REVIEW.md`。遗留：Gate C 页面（人工介入与投递审核、我的简历、个人档案、AI 记忆、企业岗位、投递记录）尚未实现；尚未产出安装包；Gate D 做全面安全加固与完整 GUI 闭环 E2E。工作区两个 fixture 文件存在纯 EOL 脏标记，未纳入提交。
+- **负责人验收**：2026-12-16 负责人批准 Gate B 验收结论，S04-01、S04-02 标记 **Done**，进入 Gate C（`feat/s04-gate-c`）。
+
+### Sprint 04 Gate C 实现记录（人工介入/审核、简历档案、记忆/企业岗位/投递记录与全链路 GUI 闭环）
+- **日期 / 状态 / commit**：2026-12-16 / `S04-03`, `S04-04`, `S04-05` **In Review**（待负责人验收后进入 Gate D） / `7931970`（桌面端实现与 E2E 扩展；文档提交见本节末尾）。
+- **实际改动与设计依据**：
+  - **人工介入与投递审核（`src/pages/HumanReviewPage.tsx`）**：待处理任务列表（`waiting_human` / `review` / `verifying`）与选中任务状态条；待回答请求逐项表单（`remember_scope` 三档显式选择并展示作用域说明、敏感级别 public/private/secret、文本长度限制、按请求体签名复用 `Idempotency-Key`、`expected_revision` 乐观锁与 409 刷新提示），全部回答后若响应状态为 `queued` 由前端自动调用 `start` 使任务继续执行（后端 API 语义保持回答后回到 `queued`，便于独立控制）；脱敏审核清单展示目标企业/岗位、页面路径、目标域名、审核版本、内容摘要、过期时间、表单字段表（标签/名称/控件/必填/填写/脱敏回读/附件）、服务端回显摘要、附件与原始脱敏 JSON；必须勾选「我已核对以上申请信息」后才可点击「确认授权提交」，授权后提示「授权已接受 ≠ 提交成功」并触发 SSE 刷新；对审核快照 `invalid` / 过期 / `approved` 状态分别给出明确提示并隐藏授权按钮；`verifying` 状态提供「只读核验（不会重复提交）」按钮并说明禁止自动重提；`submitting` / `queued` / `succeeded` / `failed` / `cancelled` 均有明确状态反馈与后续入口。
+  - **我的简历（`src/pages/ResumesPage.tsx`）**：隐藏原生文件输入读取 PDF 字节（`Uint8Array` 经 contextBridge/白名单 IPC 传至主进程组装 multipart），上传后展示解析状态（`parsed` / `needs_manual_input` / `failed`）、待确认字段数、页数/大小；本次导入差异预览（现有 vs 导入脱敏值、跳过相同项数）；逐项确认与「全部确认」批量确认；确认完成后引导至个人档案；敏感字段显示「已加密脱敏」标签。
+  - **个人档案（`src/pages/ProfilePage.tsx`）**：分组筛选与字段名搜索；脱敏值展示（`[SENSITIVE_MASKED]` 不落明文）；修订弹窗（新值、敏感级别、可选 ISO 有效期），提交 `expected_revision`；遇到 `409 VERSION_CONFLICT` 在弹窗内显示冲突提示并刷新列表，不覆盖并发更新；正常修订成功后版本递增并刷新。
+  - **AI 记忆（`src/pages/MemoriesPage.tsx`）**：FTS5 关键词搜索（搜索模式下提示不受分页/筛选影响）、类型与状态筛选、游标分页；新建弹窗（键/类型/值/作用域/敏感级别/有效期，profile 作用域自动 `scope_id=global`），按返回 `outcome` 区分 created / identical_noop / conflict 提示；原地编辑；删除 Popconfirm；对 `conflict` 条目提供「接受新值 / 保留旧值」显式处理；私密/机密值仅显示脱敏占位。
+  - **企业岗位与投递记录（`src/pages/CompaniesJobsPage.tsx`、`src/pages/ApplicationsPage.tsx`）**：企业目录名称/类别/行业/有效性筛选、新增企业弹窗、查看该企业岗位；岗位列表按企业过滤、导入岗位弹窗（校验 http/https 链接、重复投递警告提示）；投递记录结果筛选、申请标识/回执/时间、脱敏凭证 JSON 展开、跳转任务详情；企业岗位列表均采用游标分页。
+  - **全局与配套**：`App.tsx` 接入全部页面并移除占位页 `ComingSoonPage.tsx`；`hooks.ts` 新增企业/岗位/简历详情/记忆/投递列表查询与细粒度失效辅助；`TaskDetailPage` 人工请求与审核面板增加跳转人工介入页按钮并移除“下一阶段开放”旧文案；`Sidebar` 待处理徽标计入 `verifying`；`global.css` 新增审核/回答/表单/选中行样式；`e2e-electron.mjs` 升级为 Gate C 全链路 GUI 断言并输出 `gate-c-e2e-summary.json`。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 类型检查：`npm --prefix apps/desktop run typecheck` → 退出码 `0` → 通过。
+  - 构建：`npm --prefix apps/desktop run build` → 退出码 `0` → 通过。
+  - 前端单测：`npm --prefix apps/desktop run test` → 退出码 `0` → **17 passed / 4 files**。
+  - Electron 全链路 E2E：`npm --prefix apps/desktop run test:e2e` → 退出码 `0` → **PASS**：真实 Electron + 本地 FastAPI + Mock ATS；上传合成 PDF 简历并全部确认（DOM 零 canary）；档案修订外部并发更新后 UI 保存触发 `409 VERSION_CONFLICT` 不覆盖并刷新，随后正常修订成功；创建多步任务（选择简历版本）→ 开始执行 → 待人工（28 条事件）；人工页面回答 `available_date=2027-03-01` 选择「长期保存」→ 自动续跑至待审核；审核清单展示脱敏字段/确认授权 → 提交成功（`succeeded`，revision 7）；投递记录显示 `verified_success`；记忆页按值检索 `2027-03-01` 命中，新建 `self_intro` 经 FTS 检索/编辑/删除，同键冲突写入后「保留旧值」解决；第二任务直接进入待审核且 `pending_request_count=0`、人工请求 0 条（记忆真实复用）；修改记忆使第二任务审核快照失效，页面显示「审核快照已失效」且授权按钮消失；从审核状态取消第二任务成功；企业目录与岗位列表可见已导入数据；重复投递弹窗提示并跳转原任务；关闭 Electron 后后端与 Mock ATS 进程退出且端口释放。
+  - 后端全量回归：`.venv/Scripts/python.exe -m pytest -q` → 退出码 `0` → **77 passed**（259.27s）。首次回归中既有安全用例 `test_s01_multipart_upload_preserves_origin_redirect_and_attachment_restrictions` 因固定 150ms 等待在繁忙主机偶发未捕获重定向拦截事件；单独复跑通过（1.75s），并将该等待改为有界轮询（最长 2s，不降低断言标准）后重新全量回归通过。
+  - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（全部通过，报告刷新，敏感泄漏 0）。
+- **评审结论 / 验收人**：2026-12-17 负责人确认并指示「先完成 Gate D」；`S04-03`、`S04-04`、`S04-05` 标记 **Done**。
+- **交付物 / 遗留问题**：完整 GUI 闭环已通过真实 Electron E2E；新增截图 `gate-c-01-resume-pending.png`、`gate-c-02-profile.png`、`gate-c-03-human-answer.png`、`gate-c-04-review.png`、`gate-c-05-approved-result.png`、`gate-c-06-applications.png`、`gate-c-07-memories.png`、`gate-c-08-memory-reuse.png`、`gate-c-10-stale-review.png`、`gate-c-09-companies.png` 并刷新 `01-workbench.png`、`02-tasks.png`、`03-task-detail-queued.png`、`04-task-detail-waiting-human.png`。遗留：真实故障注入（响应丢失→verifying→只读核验且不自动重提）GUI E2E、Electron 全面安全加固、安装包评估与最终交付验收留待 Gate D。工作区两个 fixture 文件 EOL 脏标记未纳入提交；既有安全测试的固定 150ms 等待已改为有界轮询以消除时序抖动（断言标准不变）。
+
+### Sprint 04 Gate D（S04-06 ~ S04-08）
+- **日期 / 任务 ID / 状态 / commit**：
+  - 2026-12-17 / Gate C 验收记录 / — / `a808cf9`（`S04-03`、`S04-04`、`S04-05` 已由负责人验收 **Done**）
+  - 2026-12-17 / `S04-06` / **In Review** / `f2b3315`（Electron 安全加固与 IPC 校验单测）
+  - 2026-12-17 / `S04-07` / **In Review** / `de9b2b8`（verifying 故障注入 E2E、幂等、安全与零泄漏审计）
+  - 2026-12-17 / `S04-08` / **In Review** / 本提交（演示脚本、文档与评审材料）
+- **实际改动与设计依据**：
+  - **`S04-06`**：新增 `apps/desktop/electron/security.ts` 纯策略模块并被 `main.ts` 使用：`app://applyagent` 仅允许 GET、精确 host、拒绝编码点/反斜杠/NUL/隐藏段与穿越，`realpath` 校验真实文件位于 renderer 构建目录内；所有响应附带严格 CSP 与 `nosniff`/`X-Frame-Options: DENY`/`Referrer-Policy`/`COOP`/`CORP`；`app.on('web-contents-created')` 全局拒绝新窗口、外部/文件/跨域导航与重定向、禁止 webview 挂载；会话层拒绝权限请求/检查/设备权限并通过 `webRequest.onBeforeRequest` 阻止 renderer 发起任何 `http(s)/ws(s)/file/ftp` 请求；`webPreferences` 保持 `sandbox/contextIsolation/nodeIntegration=false/webSecurity=true` 并默认关闭 devTools（仅未打包且显式 `APPLYAGENT_DEVTOOLS=1` 开启），禁用 `navigateOnDragDrop/experimentalFeatures/plugins/enableWebSQL`；IPC 校验补充 revision 上限、空 memory patch、严格布尔 `confirm_duplicate`、非法文件名 `./..`、上传字节上限统一使用 `maxUploadBytes`、SSE `Last-Event-ID` 上限；新增 `tests/securityPolicy.test.ts`（8 项）与 `tests/ipcValidation.test.ts`（9 项）。
+  - **`S04-07`**：Mock ATS 新增按键响应丢失故障注入（`eval/mock_ats/__main__.py` 读取 `APPLYAGENT_MOCK_ATS_DROP_RESPONSE_KEYS` / `--drop-response-key`，`FaultConfig.drop_response_application_keys` + `should_drop_response_for`，服务端落库后延迟 2s 返回 504，仅消费一次，保持原有 `drop_next_submit_response` 兼容）；升级 `scripts/e2e-electron.mjs`（Gate D 断言）：
+    - 主进程真实安全断言：`getLastWebPreferences()` 有效加固子集全部符合；启动/弹窗/导航后窗口与 webContents 恒为 1。
+    - 协议与响应头断言（主进程 `net.fetch`）：入口 200 且严格 CSP + 安全头；缺失资源 404；编码穿越/反斜杠 403、错误 host 403；`%2e%2e` 被 Chromium 归一化后落在构建目录内返回 404 不越界。
+    - renderer 探针：内联脚本被 CSP 阻止、对本地 Mock 的 `fetch` 被阻止、`window.open(remote/app://)` 返回 `null`、`require('fs')`/`process` 不可用、Node 全局均 `undefined`、preload 桥冻结、通知与地理位置权限均为 `denied`；随后在流程最后单独验证远程/`file://`/锚点导航均被拦截且 URL 保持 `app://applyagent/index.html#/workbench`（避免 Playwright 对将被阻止导航的持续等待）。
+    - 重复点击幂等：GUI 双击创建仅 1 个任务；同幂等键并发 2 次 + 完成后重放返回同一 `task_id` 且仅 1 条；同键异体负载返回 `409 IDEMPOTENCY_CONFLICT`。
+    - 提交响应丢失故障注入：授权提交后 Mock ATS 落库但丢弃响应 → 任务 `verifying`（页面「提交结果待核验」，授权/重提按钮 0 个，提示不会自动重提）；等待 2.5s 后仍 `verifying` 且 Mock `/applications` 落库数=1；点击「只读核验（不会重复提交）」→ `succeeded`（revision 5）、生成 `verified_success` 投递记录（回执 `RCPT-756C7CBAEE`）、落库数仍为 1。
+    - 零泄漏审计：所有访问页面正文+`outerHTML`+`localStorage`/`sessionStorage`+`cookie` 零 canary、无 `Bearer `；`dist/` 搜索 canary/`Bearer `/`Authorization` 零命中；`dist-electron/` 与运行时 `app-data` 零 canary；主进程日志零 canary 且会话令牌行脱敏为 `[REDACTED]`（未脱敏令牌 0 命中）。
+  - **`S04-08`**：更新 `README.md`（Gate D 已完成范围、安全边界、演示脚本步骤与复现命令、已知边界）、`plans/SPRINT_04.md`、`plans/SPRINT_04_GATE_D_REVIEW.md`；刷新三套评测报告。本轮不产出安装包。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 类型检查：`npm --prefix apps/desktop run typecheck` → 退出码 `0` → 通过。
+  - 构建：`npm --prefix apps/desktop run build` → 退出码 `0` → 通过。
+  - 前端/桥接/安全单测：`npm --prefix apps/desktop run test` → 退出码 `0` → **34 passed / 6 files**。
+  - Electron 全链路 E2E：`npm --prefix apps/desktop run test:e2e` → 退出码 `0` → **PASS**（`pass=true`，摘要 `apps/desktop/artifacts/gate-d-e2e-summary.json`；新增截图 `gate-d-01-verifying.png`、`gate-d-02-verify-succeeded.png`、`gate-d-03-tasks-idempotency.png`）。
+  - 后端定向测试（Mock ATS/提交）：`.venv\Scripts\python.exe -m pytest -q tests\e2e\test_mock_ats_entry.py tests\integration\test_mock_ats_and_oracle.py tests\integration\test_review_and_submission.py` → 退出码 `0` → **9 passed**（30.68s）。
+  - 后端全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **77 passed**（260.65s）。
+  - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（退出码均 `0`，报告已刷新，敏感泄漏 0）。
+- **评审结论 / 验收人**：2026-12-17 负责人确认「按推荐方案，先收口 Gate D 再开 Gate A」；`S04-06`、`S04-07`、`S04-08` 标记 **Done**；`feat/s04-gate-d` 以 `--no-ff` 合入 `main` 并打附注标签 `v0.4.0-sprint04`（未推送远程）。
+- **遗留问题与边界**：本轮不产出安装包/签名/自动更新（需独立评审 Python 运行时与 Chromium 分发等工程问题）；`%2e%2e` 由 Chromium 先归一化（404 不越界，协议处理器直接入参仍 403 有单测）；工作区两个 fixture 文件历史 EOL 脏标记未纳入提交。

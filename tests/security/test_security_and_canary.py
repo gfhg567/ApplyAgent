@@ -117,7 +117,11 @@ def test_s01_multipart_upload_preserves_origin_redirect_and_attachment_restricti
                 } catch (e) {}
             }"""
         )
-        session.page.wait_for_timeout(150)
+        # Poll for the browser response event instead of a fixed sleep (flaky on busy CI hosts).
+        for _ in range(40):
+            if any("untrusted.example.invalid" in u for u in session.blocked_urls):
+                break
+            session.page.wait_for_timeout(50)
         assert any("untrusted.example.invalid" in u for u in session.blocked_urls)
 
         # 3. Attachment authorization still blocks unauthorized decoy, path traversal, and fake PDF
