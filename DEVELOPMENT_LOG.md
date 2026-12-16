@@ -55,3 +55,19 @@ Sprint 02 / In Progress（`feat/s02-gate-b`）；Sprint 01（`S01-01` ~ `S01-10`
     - 独立 12 案例评测 `.venv\Scripts\python.exe -m eval.run --suite sprint01` 连续 3 轮：退出码 `0` → **3/3 轮均 12/12 passed（failed: 0, skipped: 0, not_run: 0）**，敏感 canary 泄漏 `0`
     - 全量自动化测试 `.venv\Scripts\python.exe -m pytest -q`：退出码 `0` → **38 passed, 0 failed, 0 skipped**（耗时 `96.13s`）
 - **评审结论 / 验收人**：已由项目负责人批准收尾，标记 `S01-09`、`S01-10` 为 **Done** 并合入 `main`，启动 Sprint 02。
+
+### Sprint 02 Gate B（S02-01 ~ S02-04）
+- **日期 / 任务 ID / 状态 / commit**：
+  - 2026-12-16 / `S02-01` / `In Review` / `4341afb`
+  - 2026-12-16 / `S02-02` / `In Review` / `6bb3042`
+  - 2026-12-16 / `S02-03` / `In Review` / `1ba874d`
+  - 2026-12-16 / `S02-04` / `In Review` / `a9aa87a`
+- **实际改动与设计依据**：
+  - `S02-01`：落盘 `plans/SPRINT_02.md`，安装锁定 `cryptography==46.0.7`、`keyring==25.7.0`、`pymupdf==1.28.2`，编写无损增量迁移 `0002_sprint02_vault_profile_memory_registry.sql`（新增 `companies`/`jobs`/`vault_secrets`/`attachments`/`resume_versions`/`profile_fields`/`profile_revisions`/`memory_entries`/`memory_fts(trigram)`），验证从 `0001` 旧库自动备份升级。
+  - `S02-02`：实现 `backend/app/vault/{crypto,keyring_store,service}.py`（AES-256-GCM 随机 96-bit nonce + AAD 绑定、Windows Credential Manager 实测往返、keyring 不可用时抛 `VAULT_UNAVAILABLE` 严禁明文降级、加密附件临时解密并自动清理，覆盖 **V01 / V02**）。
+  - `S02-03`：实现 `backend/app/memory/{resume_parser,profile_service}.py`（PyMuPDF 页码证据解析、扫描件识别 `needs_manual_input` 不编造、多段教育 `edu_1`/`edu_2` 且日期可空、重复导入幂等不覆盖已确认字段、私密值全量入 Vault，覆盖 **P01 / P02 / P03**）。
+  - `S02-04`：实现 `backend/app/memory/memory_service.py`（`task_only -> job_scope -> profile` 精确检索优先级、动态事实 `expires_at` 过期失效、岗位作用域隔离、冲突保留 `conflict` 不静默覆盖、FTS5 `trigram` 仅索引非私密公开语义文本、禁止网页注入与密码/验证码写入、删除联动清理 FTS/Vault 并失效待审核快照，覆盖 **M01–M05**）。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 全量回归（Sprint 01 + Sprint 02 Gate B）：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **47 passed, 0 failed, 0 skipped**（耗时 `95.53s`）
+- **遗留问题与下一步**：Gate C（`S02-05` 执行器接入真实 Vault/Profile/Memory 闭环、`S02-06` 企业官网目录与岗位去重、`S02-07` 脱敏 `ContextBuilder` 与 Provider/`ActionPlan` 契约）待 Gate B 验收后推进。
+- **评审结论 / 验收人**：待项目负责人验收 Sprint 02 Gate B（当前状态：`In Review`）。
