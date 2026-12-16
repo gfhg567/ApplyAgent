@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收完成并合入 `main`（`v0.3.0-sprint03`）；准备进入 Sprint 04 Gate A 规划。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已完成验收（`S03-01` ~ `S03-08` **Done**，位于 `feat/s03-gate-d`，合入 `main` 与打标签 `v0.3.0-sprint03` 待负责人明确批准）；准备进入 Sprint 04 Gate A 规划。
 
 ## 当前迭代
-Sprint 03 全部 **Done** 并已合入 `main`（标签 `v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done**；准备进入 Sprint 04 Gate A 规划（`plans/SPRINT_04.md` Proposed）。
+Sprint 03 全部 **Done**（分支 `feat/s03-gate-d`，等待负责人明确批准后合入 `main` 并打标签 `v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`；准备进入 Sprint 04 Gate A 规划（`plans/SPRINT_04.md` Proposed）。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -18,7 +18,7 @@ Sprint 03 全部 **Done** 并已合入 `main`（标签 `v0.3.0-sprint03`）；Sp
 | ADR-008 | 引入并锁定 `langgraph` + `langgraph-checkpoint-sqlite` 构建 `08_Agent` 状态图与独立 `checkpoints.sqlite`（方案 B） | 负责人拍板采用官方 LangGraph 生态统一 Agent 编排底座，通过脱敏 `AgentState` + `interrupt()`/`Command` 管理工作流，业务 `action_journal` 始终作为外部副作用事实来源 | 已批准（Sprint 03 Gate A） |
 
 ## 已验证运行环境
-- 仓库路径：`D:\网申助手\ApplyAgent`（`main` 已封版至 Sprint 03 `v0.3.0-sprint03`；准备进入 Sprint 04 Gate A）
+- 仓库路径：`D:\网申助手\ApplyAgent`（`feat/s03-gate-d` 已完成 Sprint 03 Gate D 提交，待批准合入 `main` 并打标签 `v0.3.0-sprint03`；准备进入 Sprint 04 Gate A）
 - OS：Windows 11 (`10.0.26200.0`)
 - Python：`3.11.14`（项目独立 `.venv`）
 - Node / npm：`v24.14.0` / `11.9.0`（Sprint 04 前端环境预检可用；Electron/Vite/React/TypeScript 版本待安装验证后锁定）
@@ -206,4 +206,4 @@ Sprint 03 全部 **Done** 并已合入 `main`（标签 `v0.3.0-sprint03`）；Sp
   - 自审修复针对性测试：`.venv\Scripts\python.exe -m pytest tests/integration/test_api_rest_and_sse.py tests/integration/test_memory_service.py -q` → 退出码 `0` → **7 passed**（12.82s）
   - 自审后全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **76 passed, 0 failed, 0 skipped**（269.54s）
   - 独立评测基线：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（报告 canary 泄漏 0）
-- **评审结论 / 验收人**：负责人授权 Agent 自审 Gate D；自审缺陷修复且全量测试通过后，标记 `S03-07`、`S03-08` 为 **Done**、Sprint 03 整体验收完成，合入 `main` 并打标签 `v0.3.0-sprint03`；随后进入 Sprint 04 Gate A 规划（`plans/SPRINT_04.md` 待批准）。
+- **评审结论 / 验收人**：负责人授权 Agent 自审 Gate D；自审缺陷修复且全量测试通过后，标记 `S03-07`、`S03-08` 为 **Done**、Sprint 03 整体验收完成并提交至 `feat/s03-gate-d`（`9ee0bba`、`c5c66b1`、`2333aec`）；合入 `main` 与打标签 `v0.3.0-sprint03` 待负责人明确批准后执行；随后进入 Sprint 04 Gate A 规划（`plans/SPRINT_04.md` 待批准）。
