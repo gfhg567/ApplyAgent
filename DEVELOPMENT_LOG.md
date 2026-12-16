@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 Gate A 已批准，Gate B 已通过负责人验收（S04-01、S04-02 **Done**，`feat/s04-gate-b`），**Gate C 实施中**（分支 `feat/s04-gate-c`，S04-03 ~ S04-05）。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 Gate A 已批准，Gate B 已通过负责人验收（S04-01、S04-02 **Done**，`feat/s04-gate-b`），**Gate C 已完成并处于 In Review**（分支 `feat/s04-gate-c`，S04-03 ~ S04-05，评审材料 `plans/SPRINT_04_GATE_C_REVIEW.md`）。
 
 ## 当前迭代
-Sprint 04 / Gate C（分支 `feat/s04-gate-c`，基于 `feat/s04-gate-b`）：S04-03（人工介入与投递审核）、S04-04（我的简历与个人档案）、S04-05（AI 记忆、企业岗位与投递记录）；Gate B S04-01/S04-02 已验收 **Done**；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
+Sprint 04 / Gate C **In Review**（分支 `feat/s04-gate-c`，基于 `feat/s04-gate-b`）：S04-03（人工介入与投递审核）、S04-04（我的简历与个人档案）、S04-05（AI 记忆、企业岗位与投递记录）已实现并完成全链路 GUI E2E；Gate B S04-01/S04-02 已验收 **Done**；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -259,3 +259,21 @@ Sprint 04 / Gate C（分支 `feat/s04-gate-c`，基于 `feat/s04-gate-b`）：S0
   - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（全部退出码 `0`，报告刷新，敏感泄漏 0）。
 - **交付物 / 遗留问题**：运行命令 `npm --prefix apps/desktop run desktop`（及 `desktop:demo`）；截图位于 `apps/desktop/artifacts/screenshots/{01-workbench,02-tasks,03-task-detail-queued,04-task-detail-waiting-human}.png`；评审材料 `plans/SPRINT_04_GATE_B_REVIEW.md`。遗留：Gate C 页面（人工介入与投递审核、我的简历、个人档案、AI 记忆、企业岗位、投递记录）尚未实现；尚未产出安装包；Gate D 做全面安全加固与完整 GUI 闭环 E2E。工作区两个 fixture 文件存在纯 EOL 脏标记，未纳入提交。
 - **负责人验收**：2026-12-16 负责人批准 Gate B 验收结论，S04-01、S04-02 标记 **Done**，进入 Gate C（`feat/s04-gate-c`）。
+
+### Sprint 04 Gate C 实现记录（人工介入/审核、简历档案、记忆/企业岗位/投递记录与全链路 GUI 闭环）
+- **日期 / 状态 / commit**：2026-12-16 / `S04-03`, `S04-04`, `S04-05` **In Review**（待负责人验收后进入 Gate D） / `7931970`（桌面端实现与 E2E 扩展；文档提交见本节末尾）。
+- **实际改动与设计依据**：
+  - **人工介入与投递审核（`src/pages/HumanReviewPage.tsx`）**：待处理任务列表（`waiting_human` / `review` / `verifying`）与选中任务状态条；待回答请求逐项表单（`remember_scope` 三档显式选择并展示作用域说明、敏感级别 public/private/secret、文本长度限制、按请求体签名复用 `Idempotency-Key`、`expected_revision` 乐观锁与 409 刷新提示），全部回答后若响应状态为 `queued` 由前端自动调用 `start` 使任务继续执行（后端 API 语义保持回答后回到 `queued`，便于独立控制）；脱敏审核清单展示目标企业/岗位、页面路径、目标域名、审核版本、内容摘要、过期时间、表单字段表（标签/名称/控件/必填/填写/脱敏回读/附件）、服务端回显摘要、附件与原始脱敏 JSON；必须勾选「我已核对以上申请信息」后才可点击「确认授权提交」，授权后提示「授权已接受 ≠ 提交成功」并触发 SSE 刷新；对审核快照 `invalid` / 过期 / `approved` 状态分别给出明确提示并隐藏授权按钮；`verifying` 状态提供「只读核验（不会重复提交）」按钮并说明禁止自动重提；`submitting` / `queued` / `succeeded` / `failed` / `cancelled` 均有明确状态反馈与后续入口。
+  - **我的简历（`src/pages/ResumesPage.tsx`）**：隐藏原生文件输入读取 PDF 字节（`Uint8Array` 经 contextBridge/白名单 IPC 传至主进程组装 multipart），上传后展示解析状态（`parsed` / `needs_manual_input` / `failed`）、待确认字段数、页数/大小；本次导入差异预览（现有 vs 导入脱敏值、跳过相同项数）；逐项确认与「全部确认」批量确认；确认完成后引导至个人档案；敏感字段显示「已加密脱敏」标签。
+  - **个人档案（`src/pages/ProfilePage.tsx`）**：分组筛选与字段名搜索；脱敏值展示（`[SENSITIVE_MASKED]` 不落明文）；修订弹窗（新值、敏感级别、可选 ISO 有效期），提交 `expected_revision`；遇到 `409 VERSION_CONFLICT` 在弹窗内显示冲突提示并刷新列表，不覆盖并发更新；正常修订成功后版本递增并刷新。
+  - **AI 记忆（`src/pages/MemoriesPage.tsx`）**：FTS5 关键词搜索（搜索模式下提示不受分页/筛选影响）、类型与状态筛选、游标分页；新建弹窗（键/类型/值/作用域/敏感级别/有效期，profile 作用域自动 `scope_id=global`），按返回 `outcome` 区分 created / identical_noop / conflict 提示；原地编辑；删除 Popconfirm；对 `conflict` 条目提供「接受新值 / 保留旧值」显式处理；私密/机密值仅显示脱敏占位。
+  - **企业岗位与投递记录（`src/pages/CompaniesJobsPage.tsx`、`src/pages/ApplicationsPage.tsx`）**：企业目录名称/类别/行业/有效性筛选、新增企业弹窗、查看该企业岗位；岗位列表按企业过滤、导入岗位弹窗（校验 http/https 链接、重复投递警告提示）；投递记录结果筛选、申请标识/回执/时间、脱敏凭证 JSON 展开、跳转任务详情；企业岗位列表均采用游标分页。
+  - **全局与配套**：`App.tsx` 接入全部页面并移除占位页 `ComingSoonPage.tsx`；`hooks.ts` 新增企业/岗位/简历详情/记忆/投递列表查询与细粒度失效辅助；`TaskDetailPage` 人工请求与审核面板增加跳转人工介入页按钮并移除“下一阶段开放”旧文案；`Sidebar` 待处理徽标计入 `verifying`；`global.css` 新增审核/回答/表单/选中行样式；`e2e-electron.mjs` 升级为 Gate C 全链路 GUI 断言并输出 `gate-c-e2e-summary.json`。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 类型检查：`npm --prefix apps/desktop run typecheck` → 退出码 `0` → 通过。
+  - 构建：`npm --prefix apps/desktop run build` → 退出码 `0` → 通过。
+  - 前端单测：`npm --prefix apps/desktop run test` → 退出码 `0` → **17 passed / 4 files**。
+  - Electron 全链路 E2E：`npm --prefix apps/desktop run test:e2e` → 退出码 `0` → **PASS**：真实 Electron + 本地 FastAPI + Mock ATS；上传合成 PDF 简历并全部确认（DOM 零 canary）；档案修订外部并发更新后 UI 保存触发 `409 VERSION_CONFLICT` 不覆盖并刷新，随后正常修订成功；创建多步任务（选择简历版本）→ 开始执行 → 待人工（28 条事件）；人工页面回答 `available_date=2027-03-01` 选择「长期保存」→ 自动续跑至待审核；审核清单展示脱敏字段/确认授权 → 提交成功（`succeeded`，revision 7）；投递记录显示 `verified_success`；记忆页按值检索 `2027-03-01` 命中，新建 `self_intro` 经 FTS 检索/编辑/删除，同键冲突写入后「保留旧值」解决；第二任务直接进入待审核且 `pending_request_count=0`、人工请求 0 条（记忆真实复用）；修改记忆使第二任务审核快照失效，页面显示「审核快照已失效」且授权按钮消失；从审核状态取消第二任务成功；企业目录与岗位列表可见已导入数据；重复投递弹窗提示并跳转原任务；关闭 Electron 后后端与 Mock ATS 进程退出且端口释放。
+  - 后端全量回归：`.venv/Scripts/python.exe -m pytest -q` → 退出码 `0` → **77 passed**（259.27s）。首次回归中既有安全用例 `test_s01_multipart_upload_preserves_origin_redirect_and_attachment_restrictions` 因固定 150ms 等待在繁忙主机偶发未捕获重定向拦截事件；单独复跑通过（1.75s），并将该等待改为有界轮询（最长 2s，不降低断言标准）后重新全量回归通过。
+  - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（全部通过，报告刷新，敏感泄漏 0）。
+- **交付物 / 遗留问题**：完整 GUI 闭环已通过真实 Electron E2E；新增截图 `gate-c-01-resume-pending.png`、`gate-c-02-profile.png`、`gate-c-03-human-answer.png`、`gate-c-04-review.png`、`gate-c-05-approved-result.png`、`gate-c-06-applications.png`、`gate-c-07-memories.png`、`gate-c-08-memory-reuse.png`、`gate-c-10-stale-review.png`、`gate-c-09-companies.png` 并刷新 `01-workbench.png`、`02-tasks.png`、`03-task-detail-queued.png`、`04-task-detail-waiting-human.png`。遗留：真实故障注入（响应丢失→verifying→只读核验且不自动重提）GUI E2E、Electron 全面安全加固、安装包评估与最终交付验收留待 Gate D。工作区两个 fixture 文件 EOL 脏标记未纳入提交；既有安全测试的固定 150ms 等待已改为有界轮询以消除时序抖动（断言标准不变）。

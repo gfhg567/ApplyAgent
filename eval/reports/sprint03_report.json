@@ -1,9 +1,9 @@
 {
   "suite": "sprint03",
-  "generated_at": "2026-12-16T15:43:39.214925+00:00",
+  "generated_at": "2026-12-16T16:21:16.099018+00:00",
   "environment": {
-    "git_commit": "504eb3e",
-    "git_branch": "feat/s04-gate-b",
+    "git_commit": "7931970",
+    "git_branch": "feat/s04-gate-c",
     "os": "Windows-10-10.0.26200-SP0",
     "python": "3.11.14",
     "sqlite": "3.51.1",
@@ -45,7 +45,7 @@
       "title": "同 key 重放/异体 409 与重复投递 409（含不重复创建）",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.47,
+      "duration_s": 0.45,
       "notes": "OK"
     },
     {
@@ -63,7 +63,7 @@
       "title": "回答重复发送仅单次确认与单条记忆写入",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 4.53,
+      "duration_s": 4.52,
       "notes": "OK"
     },
     {
@@ -72,7 +72,7 @@
       "title": "6 并发 start 仅一个 Worker 领取并线程隔离执行",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 4.33,
+      "duration_s": 4.23,
       "notes": "OK"
     },
     {
@@ -81,7 +81,7 @@
       "title": "SSE 断线重连 Last-Event-ID 补齐事件无重复 + 心跳",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 4.72,
+      "duration_s": 4.7,
       "notes": "OK"
     },
     {
@@ -90,7 +90,7 @@
       "title": "私密值在 HTTP/SSE/FTS5/日志/磁盘/checkpoint 零泄漏",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 4.62,
+      "duration_s": 4.56,
       "notes": "OK"
     },
     {
@@ -99,7 +99,7 @@
       "title": "审核后修改页面字段使旧授权失效且零提交",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 2.66,
+      "duration_s": 2.62,
       "notes": "OK"
     },
     {
@@ -108,7 +108,7 @@
       "title": "提交点击后真实进程崩溃进入 verifying 且不重放",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 5.11,
+      "duration_s": 4.95,
       "notes": "OK"
     },
     {
@@ -117,7 +117,7 @@
       "title": "浏览器关闭+进程重启后重新感知并完成 API+Worker+LangGraph 全链路",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 8.03,
+      "duration_s": 8.0,
       "notes": "OK"
     },
     {
@@ -126,7 +126,7 @@
       "title": "checkpoint 与业务库不一致时按 journal 对账",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 2.89,
+      "duration_s": 2.88,
       "notes": "OK"
     },
     {
@@ -144,7 +144,7 @@
       "title": "LangGraph 混合 Agent 拦截过早审核/越权 submit 且上下文脱敏",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 1.38,
+      "duration_s": 1.39,
       "notes": "OK"
     }
   ]
