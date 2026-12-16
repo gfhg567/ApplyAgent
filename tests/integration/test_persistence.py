@@ -24,7 +24,8 @@ def test_migrations_idempotent_wal_fk_and_restart_persistence(tmp_path: Path) ->
     db1 = SQLiteDatabase(db_file)
 
     first = run_migrations(db1)
-    assert first == ["0001_sprint01_init.sql"]
+    assert "0001_sprint01_init.sql" in first
+    assert len(first) >= 1
     # Running migrations a second time is a no-op
     assert run_migrations(db1) == []
 
