@@ -11,16 +11,16 @@
 ## 3. Backlog 与依赖
 | ID | 任务 | 依赖 | 验收证据 | 状态 |
 |---|---|---|---|---|
-| S01-01 | 工程骨架、依赖锁定、配置、gitignore | 无 | 新环境安装与 pytest 冒烟 | Todo |
-| S01-02 | Mock ATS 与独立 oracle | 01 | HTML、动态 SPA、多步骤表单；服务端保存字段、附件哈希及提交次数 | Todo |
-| S01-03 | Browser Session | 01 | 创建、关闭、超时、异常清理；仅授权本地 origin | Todo |
-| S01-04 | Observe | 02,03 | label/role/required/element_id/observation_id；动态变化后旧引用拒绝 | Todo |
-| S01-05 | 原子工具 | 04 | navigate/fill/select/click/upload/verify_field；严格参数校验与回读 | Todo |
-| S01-06 | 状态机与持久化 | 01 | SQLite 迁移、revision、journal、重启后读取任务 | Todo |
-| S01-07 | 确定性执行器 | 05,06 | 使用 fixture value_ref，缺失信息进入 waiting_human；不猜值 | Todo |
-| S01-08 | 审核与模拟提交 | 07 | 审核摘要、明确授权、独立 submit、intent、结果核验 | Todo |
-| S01-09 | 最小恢复及安全测试 | 08 | 旧审核失效、响应丢失不重提、跨域与伪装提交拒绝 | Todo |
-| S01-10 | E2E、报告与 README | 09 | 三类表单全部通过、独立 oracle 报告、可复现命令 | Todo |
+| S01-01 | 工程骨架、依赖锁定、配置、gitignore | 无 | 新环境安装与 pytest 冒烟 | Done |
+| S01-02 | Mock ATS 与独立 oracle | 01 | HTML、动态 SPA、多步骤表单；服务端保存字段、附件哈希及提交次数 | Done |
+| S01-03 | Browser Session | 01 | 创建、关闭、超时、异常清理；仅授权本地 origin | Done |
+| S01-04 | Observe | 02,03 | label/role/required/element_id/observation_id；动态变化后旧引用拒绝 | Done |
+| S01-05 | 原子工具 | 04 | navigate/fill/select/click/upload/verify_field；严格参数校验与回读 | Done |
+| S01-06 | 状态机与持久化 | 01 | SQLite 迁移、revision、journal、重启后读取任务 | Done |
+| S01-07 | 确定性执行器 | 05,06 | 使用 fixture value_ref，缺失信息进入 waiting_human；不猜值 | Done |
+| S01-08 | 审核与模拟提交 | 07 | 审核摘要、明确授权、独立 submit、intent、结果核验 | Done |
+| S01-09 | 最小恢复及安全测试 | 08 | 旧审核失效、响应丢失不重提、跨域与伪装提交拒绝 | Done |
+| S01-10 | E2E、报告与 README | 09 | 三类表单全部通过、独立 oracle 报告、可复现命令 | Done |
 
 ## 4. 实现契约
 - Mock ATS：普通表单含文本/选择/附件；动态表单含联动选项与异步校验；多步骤表单含草稿和审核。服务端独立保存结果；测试控制端点不得暴露给执行器。所有数据虚构。

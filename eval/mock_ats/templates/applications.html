@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>我的申请记录</title>
+</head>
+<body data-page-kind="applications_list">
+  <h1>我的申请记录</h1>
+  <ul id="applications-list">
+    {% for sub in submissions %}
+    <li class="application-item" data-receipt-id="{{ sub.receipt_id }}" data-application-key="{{ sub.application_key }}" data-form-type="{{ sub.form_type }}">
+      {{ sub.receipt_id }} | {{ sub.form_type }} | {{ sub.application_key }} | 已提交
+    </li>
+    {% else %}
+    <li id="no-applications">暂无申请记录</li>
+    {% endfor %}
+  </ul>
+</body>
+</html>

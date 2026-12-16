@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>模拟校招申请表 - 多步骤表单 (第 {{ step }} 步)</title>
+</head>
+<body data-page-kind="{% if step == 3 %}review_page{% else %}multi_step_form{% endif %}" data-step="{{ step }}" data-total-steps="3">
+  <h1>星海科技 2027 校园招聘（多步骤表单 · 第 {{ step }} / 3 步）</h1>
+
+  {% if step == 1 %}
+  <form id="step1-form" action="/forms/multistep/save" method="post">
+    <input type="hidden" name="step" value="1" />
+    <input type="hidden" name="next_step" id="next_step" value="2" />
+    <input type="hidden" name="draft_id" value="{{ draft_id }}" />
+    <input type="hidden" name="require_available_date" value="{{ 1 if require_available_date else 0 }}" />
+
+    <div>
+      <label for="full_name">姓名</label>
+      <input id="full_name" name="full_name" type="text" value="{{ fields.get('full_name', '') }}" required />
+    </div>
+    <div>
+      <label for="phone">手机号</label>
+      <input id="phone" name="phone" type="tel" value="{{ fields.get('phone', '') }}" required data-sensitivity="private" />
+    </div>
+    <div>
+      <label for="email">邮箱</label>
+      <input id="email" name="email" type="email" value="{{ fields.get('email', '') }}" required />
+    </div>
+    <div>
+      <label for="id_number">身份证号</label>
+      <input id="id_number" name="id_number" type="text" value="{{ fields.get('id_number', '') }}" required data-sensitivity="secret" />
+    </div>
+    <div>
+      <label for="degree">最高学历</label>
+      <select id="degree" name="degree" required>
+        <option value="">请选择</option>
+        {% for opt in ['本科', '硕士', '博士'] %}
+        <option value="{{ opt }}" {% if fields.get('degree') == opt %}selected{% endif %}>{{ opt }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <button id="save-draft-btn" type="button" onclick="saveMultistep('step1-form', 1)">保存草稿</button>
+      <button id="next-step-btn" type="button" onclick="saveMultistep('step1-form', 2)">下一步</button>
+    </div>
+  </form>
+
+  {% elif step == 2 %}
+  <form id="step2-form" action="/forms/multistep/save" method="post" enctype="multipart/form-data">
+    <input type="hidden" name="step" value="2" />
+    <input type="hidden" name="next_step" id="next_step" value="3" />
+    <input type="hidden" name="draft_id" value="{{ draft_id }}" />
+    <input type="hidden" name="require_available_date" value="{{ 1 if require_available_date else 0 }}" />
+
+    <div>
+      <label for="university">毕业院校</label>
+      <input id="university" name="university" type="text" value="{{ fields.get('university', '') }}" required />
+    </div>
+    <div>
+      <label for="major">专业</label>
+      <input id="major" name="major" type="text" value="{{ fields.get('major', '') }}" required />
+    </div>
+    <div>
+      <label for="graduation_date">毕业时间</label>
+      <input id="graduation_date" name="graduation_date" type="text" value="{{ fields.get('graduation_date', '') }}" required />
+    </div>
+    <div>
+      <label for="preferred_city">意向城市</label>
+      <select id="preferred_city" name="preferred_city" required>
+        <option value="">请选择</option>
+        {% for opt in ['北京', '上海', '深圳', '杭州'] %}
+        <option value="{{ opt }}" {% if fields.get('preferred_city') == opt %}selected{% endif %}>{{ opt }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% if require_available_date %}
+    <div>
+      <label for="available_date">可到岗时间</label>
+      <input id="available_date" name="available_date" type="text" value="{{ fields.get('available_date', '') }}" required />
+    </div>
+    {% endif %}
+    <div>
+      <label for="resume_file">简历附件</label>
+      <input id="resume_file" name="resume_file" type="file" accept=".pdf" {% if not attachments.get('resume_file') %}required{% endif %} />
+      {% if attachments.get('resume_file') %}
+      <span id="uploaded-resume-name">已上传：{{ attachments['resume_file'].filename }}</span>
+      {% endif %}
+    </div>
+    <div>
+      <button id="prev-step-btn" type="button" onclick="saveMultistep('step2-form', 1)">上一步</button>
+      <button id="save-draft-btn" type="button" onclick="saveMultistep('step2-form', 2)">保存草稿</button>
+      <button id="to-review-btn" type="button" onclick="saveMultistep('step2-form', 3)">前往审核</button>
+    </div>
+  </form>
+
+  {% else %}
+  <section id="review-summary">
+    <h2>提交前核对信息</h2>
+    <dl>
+      {% for k, v in fields.items() %}
+      <dt>{{ k }}</dt>
+      <dd data-review-field="{{ k }}">{{ v }}</dd>
+      {% endfor %}
+    </dl>
+    {% if attachments.get('resume_file') %}
+    <p id="review-attachment">简历附件：{{ attachments['resume_file'].filename }}</p>
+    {% endif %}
+  </section>
+  <form id="step3-submit-form" action="/forms/multistep/submit" method="post">
+    <input type="hidden" name="draft_id" value="{{ draft_id }}" />
+    <a id="back-to-step2" href="/forms/multistep?step=2&draft_id={{ draft_id }}&require_available_date={{ 1 if require_available_date else 0 }}">返回修改</a>
+    <button id="final-submit-btn" type="submit" data-submit="true">确认提交申请</button>
+  </form>
+  {% endif %}
+
+  <script>
+    async function saveMultistep(formId, targetStep) {
+      const form = document.getElementById(formId);
+      const nextInput = form.querySelector('#next_step');
+      if (nextInput) nextInput.value = String(targetStep);
+      const fd = new FormData(form);
+      const resp = await fetch('/forms/multistep/save', { method: 'POST', body: fd });
+      if (resp.ok) {
+        const draftId = encodeURIComponent(form.querySelector('input[name="draft_id"]').value);
+        const reqAvail = encodeURIComponent(form.querySelector('input[name="require_available_date"]').value);
+        window.location.href = `/forms/multistep?step=${targetStep}&draft_id=${draftId}&require_available_date=${reqAvail}`;
+      }
+    }
+  </script>
+</body>
+</html>

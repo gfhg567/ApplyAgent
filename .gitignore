@@ -1,0 +1,46 @@
+# Python & virtualenvs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets & environment
+.env
+.env.*
+secrets/
+*.pem
+*.key
+
+# Runtime data, SQLite databases, browser profiles, raw screenshots (AGENTS.md §3)
+app-data/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+browser-profile/
+raw_screenshots/
+screenshots/
+*.png
+*.jpg
+*.jpeg
+
+# Eval transient reports
+eval/reports/*.jsonl
+eval/reports/*.csv
+eval/reports/latest_*
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

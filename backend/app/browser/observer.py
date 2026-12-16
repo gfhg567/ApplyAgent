@@ -1,0 +1,471 @@
+"""Sanitized DOM page observer with staleness & fingerprint verification (S01-04)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from urllib.parse import urlsplit
+
+from playwright.sync_api import Locator, Page
+
+from backend.app.browser.session import BrowserSession
+from backend.app.domain.exceptions import (
+    ElementAmbiguousError,
+    ElementNotFoundError,
+    StaleObservationError,
+)
+from backend.app.domain.models import (
+    ObservedElement,
+    OptionDescriptor,
+    PageKind,
+    PageObservation,
+    SensitivityLevel,
+)
+from backend.app.policy.gateway import SUBMIT_TEXT_PATTERN, canonical_origin
+from backend.app.policy.redaction import RedactionGuard, sha256_text
+
+_SECRET_FIELD_NAMES = {"id_number", "idcard", "identity", "password", "passwd", "ssn"}
+_PRIVATE_FIELD_NAMES = {"phone", "mobile", "telephone", "tel"}
+
+# Fixed read-only extraction script (NOT an arbitrary model-callable JS tool)
+_EXTRACT_JS = r"""
+(assignUid) => {
+  if (assignUid && typeof window.__aaUidCounter !== 'number') {
+    window.__aaUidCounter = 0;
+  }
+  const selector = 'input:not([type="hidden"]), textarea, select, button, a[href]';
+  const nodes = Array.from(document.querySelectorAll(selector));
+
+  function isVisible(el) {
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 || rect.height > 0 || el.type === 'file';
+  }
+
+  function findLabel(el) {
+    const aria = el.getAttribute('aria-label');
+    if (aria && aria.trim()) return aria.trim();
+    if (el.id) {
+      const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      if (lbl && lbl.innerText.trim()) return lbl.innerText.trim();
+    }
+    const parentLabel = el.closest('label');
+    if (parentLabel && parentLabel.innerText.trim()) return parentLabel.innerText.trim();
+    if (el.tagName === 'BUTTON' || el.tagName === 'A') {
+      return (el.innerText || el.textContent || '').trim();
+    }
+    return (el.getAttribute('placeholder') || el.getAttribute('name') || el.id || '').trim();
+  }
+
+  function findValidationError(el) {
+    if (el.id) {
+      const err = document.getElementById(`${el.id}-error`);
+      if (err && err.innerText && err.innerText.trim()) return err.innerText.trim();
+    }
+    const parent = el.parentElement;
+    if (parent) {
+      const err = parent.querySelector('.field-error, [role="alert"]');
+      if (err && err.innerText && err.innerText.trim()) return err.innerText.trim();
+    }
+    return null;
+  }
+
+  const elements = [];
+  for (const el of nodes) {
+    let uid = el.getAttribute('data-aa-uid');
+    if (!uid && assignUid) {
+      window.__aaUidCounter += 1;
+      uid = 'aa_' + window.__aaUidCounter;
+      el.setAttribute('data-aa-uid', uid);
+    }
+
+    const tag = el.tagName.toLowerCase();
+    const inputType = tag === 'input' || tag === 'button' ? (el.getAttribute('type') || (tag === 'input' ? 'text' : '')).toLowerCase() : null;
+    const explicitRole = el.getAttribute('role');
+    let role = explicitRole;
+    if (!role) {
+      if (tag === 'select') role = 'combobox';
+      else if (tag === 'textarea') role = 'textbox';
+      else if (tag === 'button') role = 'button';
+      else if (tag === 'a') role = 'link';
+      else if (tag === 'input') {
+        if (inputType === 'checkbox') role = 'checkbox';
+        else if (inputType === 'radio') role = 'radio';
+        else if (inputType === 'submit' || inputType === 'button') role = 'button';
+        else if (inputType === 'file') role = 'file_input';
+        else role = 'textbox';
+      } else {
+        role = 'generic';
+      }
+    }
+
+    const options = [];
+    if (tag === 'select') {
+      for (const opt of Array.from(el.options)) {
+        options.push({
+          label: (opt.text || '').trim(),
+          value: opt.value,
+          selected: Boolean(opt.selected),
+        });
+      }
+    }
+
+    let rawValue = '';
+    let filled = false;
+    let uploadedFilename = null;
+    if (tag === 'input' && inputType === 'file') {
+      if (el.files && el.files.length > 0) {
+        filled = true;
+        uploadedFilename = el.files[0].name;
+      }
+    } else if (tag === 'input' && (inputType === 'checkbox' || inputType === 'radio')) {
+      filled = Boolean(el.checked);
+      rawValue = el.checked ? (el.value || 'checked') : '';
+    } else if (tag === 'select') {
+      rawValue = el.value || '';
+      filled = rawValue !== '';
+    } else if (tag === 'input' || tag === 'textarea') {
+      rawValue = el.value || '';
+      filled = rawValue.trim() !== '';
+    }
+
+    const inForm = Boolean(el.closest('form'));
+    const attrSubmit = (el.getAttribute('data-submit') || '').toLowerCase() === 'true';
+    const attrAction = (el.getAttribute('data-action') || '').toLowerCase();
+    const onclickAttr = (el.getAttribute('onclick') || '').toLowerCase();
+    const formActionAttr = (el.getAttribute('formaction') || '').toLowerCase();
+    const implicitButtonSubmit = tag === 'button' && inForm && (!el.hasAttribute('type') || inputType === 'submit');
+    const explicitInputSubmit = tag === 'input' && inputType === 'submit';
+
+    const isSubmitAttr = Boolean(
+      attrSubmit ||
+      attrAction === 'submit' ||
+      explicitInputSubmit ||
+      implicitButtonSubmit ||
+      formActionAttr.includes('submit') ||
+      onclickAttr.includes('.submit(')
+    );
+
+    elements.push({
+      dom_uid: uid || '',
+      tag,
+      input_type: inputType,
+      name_attr: el.getAttribute('name'),
+      label: findLabel(el),
+      role,
+      required: Boolean(el.required || el.getAttribute('aria-required') === 'true'),
+      filled,
+      disabled: Boolean(el.disabled),
+      visible: isVisible(el),
+      validation_error: findValidationError(el),
+      sensitivity_attr: (el.getAttribute('data-sensitivity') || '').toLowerCase(),
+      raw_value: rawValue,
+      uploaded_filename: uploadedFilename,
+      options,
+      is_submit_attr: isSubmitAttr,
+    });
+  }
+
+  const formErrors = Array.from(document.querySelectorAll('.field-error, [role="alert"]'))
+    .map(n => (n.innerText || '').trim())
+    .filter(Boolean);
+
+  const body = document.body;
+  const pageKindAttr = body ? (body.getAttribute('data-page-kind') || '') : '';
+  const stepAttr = body ? body.getAttribute('data-step') : null;
+  const totalStepsAttr = body ? body.getAttribute('data-total-steps') : null;
+
+  return {
+    url: window.location.href,
+    title: document.title || '',
+    page_kind_attr: pageKindAttr,
+    step_index: stepAttr ? parseInt(stepAttr, 10) : null,
+    total_steps: totalStepsAttr ? parseInt(totalStepsAttr, 10) : null,
+    elements,
+    form_errors: formErrors,
+  };
+}
+"""
+
+
+def _infer_sensitivity(name_attr: str | None, sensitivity_attr: str, input_type: str | None) -> SensitivityLevel:
+    if sensitivity_attr == "secret" or (input_type or "").lower() == "password":
+        return SensitivityLevel.SECRET
+    if sensitivity_attr == "private":
+        return SensitivityLevel.PRIVATE
+    name_l = (name_attr or "").lower()
+    if name_l in _SECRET_FIELD_NAMES:
+        return SensitivityLevel.SECRET
+    if name_l in _PRIVATE_FIELD_NAMES:
+        return SensitivityLevel.PRIVATE
+    return SensitivityLevel.PUBLIC
+
+
+def _infer_page_kind(
+    page_kind_attr: str,
+    url_path: str,
+    *,
+    has_form_inputs: bool = False,
+) -> PageKind:
+    mapping = {
+        "application_form": PageKind.APPLICATION_FORM,
+        "multi_step_form": PageKind.MULTI_STEP_FORM,
+        "review_page": PageKind.REVIEW_PAGE,
+        "receipt_page": PageKind.RECEIPT_PAGE,
+        "applications_list": PageKind.APPLICATIONS_LIST,
+        "login": PageKind.LOGIN,
+        "captcha": PageKind.CAPTCHA,
+    }
+    if page_kind_attr in mapping:
+        return mapping[page_kind_attr]
+    if "/receipt/" in url_path:
+        return PageKind.RECEIPT_PAGE
+    if "/applications" in url_path:
+        return PageKind.APPLICATIONS_LIST
+    if has_form_inputs:
+        return PageKind.APPLICATION_FORM
+    return PageKind.UNKNOWN
+
+
+def _compute_structural_fingerprint(raw: dict[str, Any]) -> str:
+    """Compute deterministic structural fingerprint of page origin, URL path, and interactive DOM."""
+    parsed = urlsplit(raw["url"])
+    origin = (
+        canonical_origin(raw["url"])
+        if parsed.scheme in ("http", "https")
+        else f"{parsed.scheme}://"
+    )
+    sig_elements = [
+        {
+            "uid": e["dom_uid"],
+            "tag": e["tag"],
+            "type": e["input_type"],
+            "name": e["name_attr"],
+            "label": e["label"],
+            "req": e["required"],
+            "dis": e["disabled"],
+            "vis": e["visible"],
+            "opts": [
+                {"l": o["label"], "vh": sha256_text(o["value"])}
+                for o in e["options"]
+            ],
+        }
+        for e in raw["elements"]
+    ]
+    payload = {
+        "origin": origin,
+        "path": parsed.path,
+        "step": raw["step_index"],
+        "kind": raw["page_kind_attr"],
+        "elements": sig_elements,
+    }
+    return sha256_text(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+
+
+class PageObserver:
+    """Produces versioned sanitized PageObservations and enforces observation freshness."""
+
+    def __init__(
+        self,
+        *,
+        session: BrowserSession,
+        redaction: RedactionGuard,
+    ) -> None:
+        self._session = session
+        self._redaction = redaction
+        self._counter = 0
+        self._current_obs: PageObservation | None = None
+        # Internal maps scoped to current observation_id (never leaked to external callers)
+        self._option_raw_values: dict[tuple[str, str], str] = {}
+        self._element_sensitivity: dict[str, SensitivityLevel] = {}
+
+    @property
+    def current_observation(self) -> PageObservation | None:
+        return self._current_obs
+
+    def invalidate(self) -> None:
+        """Explicitly invalidate the current observation."""
+        self._current_obs = None
+        self._option_raw_values.clear()
+        self._element_sensitivity.clear()
+
+    def observe(self) -> PageObservation:
+        """Capture a fresh, sanitized observation of the live page."""
+        page: Page = self._session.page
+        raw: dict[str, Any] = page.evaluate(_EXTRACT_JS, True)
+
+        self._counter += 1
+        obs_id = f"obs_{self._counter}"
+
+        parsed = urlsplit(raw["url"])
+        origin = (
+            canonical_origin(raw["url"])
+            if parsed.scheme in ("http", "https")
+            else f"{parsed.scheme}://"
+        )
+        fingerprint = _compute_structural_fingerprint(raw)
+
+        elements: list[ObservedElement] = []
+        option_raw_values: dict[tuple[str, str], str] = {}
+        element_sensitivity: dict[str, SensitivityLevel] = {}
+
+        for idx, item in enumerate(raw["elements"], start=1):
+            el_id = f"e{idx}"
+            sensitivity = _infer_sensitivity(
+                item["name_attr"], item["sensitivity_attr"], item["input_type"]
+            )
+            element_sensitivity[el_id] = sensitivity
+
+            raw_val: str = item["raw_value"]
+            val_hash = sha256_text(raw_val) if raw_val else None
+            preview = (
+                self._redaction.sanitize_text(
+                    self._redaction.mask_value(raw_val, sensitivity)
+                )
+                if raw_val
+                else None
+            )
+
+            opt_descs: list[OptionDescriptor] = []
+            for o_idx, opt in enumerate(item["options"], start=1):
+                opt_id = f"opt_{idx}_{o_idx}"
+                option_raw_values[(el_id, opt_id)] = opt["value"]
+                opt_descs.append(
+                    OptionDescriptor(
+                        option_id=opt_id,
+                        label=self._redaction.sanitize_text(opt["label"]),
+                        value_hash=sha256_text(opt["value"]),
+                        selected=opt["selected"],
+                    )
+                )
+
+            label_clean = self._redaction.sanitize_text(item["label"])
+            is_submit_like = bool(
+                item["is_submit_attr"]
+                or (
+                    item["role"] in ("button", "link")
+                    and SUBMIT_TEXT_PATTERN.search(label_clean)
+                )
+            )
+
+            val_err = (
+                self._redaction.sanitize_text(item["validation_error"])
+                if item["validation_error"]
+                else None
+            )
+            safe_name = (
+                self._redaction.sanitize_text(item["name_attr"])
+                if item["name_attr"]
+                else None
+            )
+            safe_upload = (
+                self._redaction.sanitize_text(item["uploaded_filename"])
+                if item["uploaded_filename"]
+                else None
+            )
+
+            elements.append(
+                ObservedElement(
+                    element_id=el_id,
+                    label=label_clean,
+                    role=item["role"],
+                    tag=item["tag"],
+                    input_type=item["input_type"],
+                    name_attr=safe_name,
+                    required=item["required"],
+                    filled=item["filled"],
+                    disabled=item["disabled"],
+                    visible=item["visible"],
+                    validation_error=val_err,
+                    options=opt_descs,
+                    is_submit_like=is_submit_like,
+                    value_hash=val_hash,
+                    masked_preview=preview,
+                    uploaded_filename=safe_upload,
+                    dom_uid=item["dom_uid"],
+                )
+            )
+
+        form_errors = [
+            self._redaction.sanitize_text(err) for err in raw["form_errors"]
+        ]
+
+        has_form_inputs = any(
+            el.role in ("textbox", "combobox", "file_input") for el in elements
+        )
+        obs = PageObservation(
+            observation_id=obs_id,
+            page_kind=_infer_page_kind(
+                raw["page_kind_attr"], parsed.path, has_form_inputs=has_form_inputs
+            ),
+            origin=origin,
+            url_path=parsed.path,
+            title=self._redaction.sanitize_text(raw["title"]),
+            step_index=raw["step_index"],
+            total_steps=raw["total_steps"],
+            page_fingerprint=fingerprint,
+            elements=elements,
+            form_errors=form_errors,
+        )
+
+        self._current_obs = obs
+        self._option_raw_values = option_raw_values
+        self._element_sensitivity = element_sensitivity
+        return obs
+
+    def require_live_element(
+        self, observation_id: str, element_id: str
+    ) -> tuple[ObservedElement, Locator]:
+        """Verify observation_id freshness & DOM stability before returning element + Locator."""
+        obs = self._current_obs
+        if obs is None or obs.observation_id != observation_id:
+            raise StaleObservationError(
+                f"Observation '{observation_id}' is stale or unknown; re-observe required"
+            )
+
+        element = obs.get_element(element_id)
+        if element is None:
+            raise ElementNotFoundError(
+                f"Element '{element_id}' not present in observation '{observation_id}'"
+            )
+
+        # Re-check live page structural fingerprint without mutating DOM
+        page = self._session.page
+        live_raw: dict[str, Any] = page.evaluate(_EXTRACT_JS, False)
+        live_fp = _compute_structural_fingerprint(live_raw)
+        if live_fp != obs.page_fingerprint:
+            raise StaleObservationError(
+                "Page DOM structure changed after observation; re-observe required"
+            )
+
+        locator = page.locator(f'[data-aa-uid="{element.dom_uid}"]')
+        count = locator.count()
+        if count == 0:
+            raise StaleObservationError(
+                f"Element '{element_id}' detached from DOM; re-observe required"
+            )
+        if count > 1:
+            raise ElementAmbiguousError(
+                f"Element '{element_id}' matched {count} live nodes"
+            )
+
+        return element, locator
+
+    def get_raw_option_value(self, element_id: str, option_id: str) -> str:
+        key = (element_id, option_id)
+        if key not in self._option_raw_values:
+            raise StaleObservationError(
+                f"Option '{option_id}' is not bound to current observation"
+            )
+        return self._option_raw_values[key]
+
+    def read_live_validation_error(self, dom_uid: str) -> str | None:
+        """Read current live validation error message for an element (sanitized)."""
+        page = self._session.page
+        live_raw: dict[str, Any] = page.evaluate(_EXTRACT_JS, False)
+        for item in live_raw["elements"]:
+            if item["dom_uid"] == dom_uid:
+                err = item["validation_error"]
+                return self._redaction.sanitize_text(err) if err else None
+        return None

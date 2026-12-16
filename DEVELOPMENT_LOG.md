@@ -1,22 +1,57 @@
 # ApplyAgent 研发记录
-状态：尚未启动编码；以下为计划，不是实测记录。
+状态：Sprint 01 已验收封版并合入 `main`；正式启动 Sprint 02（Gate A 已批准）。
 
 ## 当前迭代
-Sprint 01 / Proposed；Gate A 待批准。任务状态：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
+Sprint 02 / In Progress（`feat/s02-gate-b`）；Sprint 01（`S01-01` ~ `S01-10`）全部 **Done** 并已合入 `main`。
+任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
 | ID | 决策 | 原因 | 状态 |
 |---|---|---|---|
-| ADR-001 | 先确定性执行器后 LLM | 隔离浏览器执行问题 | 待批准 |
-| ADR-002 | 模拟站及评测放 eval/ | 统一此前 TDD 与评测目录差异 | 待批准 |
-| ADR-003 | CLI 优先，完整业务 API 后续 | 最小纵切，避免提前开发 UI | 待批准 |
+| ADR-001 | 先确定性执行器后 LLM | 隔离浏览器执行问题 | 已批准（Gate A） |
+| ADR-002 | 模拟站及评测放 eval/ | 统一此前 TDD 与评测目录差异 | 已批准（Gate A） |
+| ADR-003 | CLI 优先，完整业务 API 后续 | 最小纵切，避免提前开发 UI | 已批准（Gate A） |
+| ADR-004 | Sprint 01 采用 Playwright Sync API + 导航/XHR `max_redirects=0` 重定向拦截（multipart 放行原体 + `on("response")` 监测 3xx） | 避免 Windows 事件循环冲突；防止 Chromium 静默跟随服务端 3xx 跨域重定向；规避 CDP `route.fetch()` 丢失 multipart 文件体。**后续风险记录**：接入异步 FastAPI、LangGraph 或 P1 多任务并发时，Playwright Sync API 绑定创建线程且阻塞事件循环，不得在异步协程中直接调用，届时须通过独立专用工作线程/进程隔离或迁移至 Playwright Async API（需在 Windows `ProactorEventLoop` 下重验） | 已阶段性批准（Sprint 01） |
+| ADR-005 | 持续记忆采用精确结构化键优先 + SQLite FTS5 `trigram` 非私密语义检索 | 实测本机 SQLite 3.51.1 `unicode61` 中文子串不可用，内置 `trigram` 支持中文子串且零额外分词依赖 | 已批准（Sprint 02 Gate A） |
 
-## 开放问题
-目标 OS、仓库状态、依赖版本、浏览器安装、端口及运行环境尚未验证。真实网站适配、模型与 vault 不在本轮范围。
+## 已验证运行环境
+- 仓库路径：`D:\网申助手\ApplyAgent`（分支 `feat/s01-gate-d`，基线 `main` `4c86584`，未合并 `main`）
+- OS：Windows 11 (`10.0.26200.0`)
+- Python：`3.11.14`（项目独立 `.venv`）
+- SQLite：`3.51.1`（已验证 WAL、外键、FTS5、`BEGIN IMMEDIATE`、`backup()`）
+- 锁定核心依赖：`fastapi==0.168.1`、`uvicorn==0.57.0`、`pydantic==2.14.4`、`playwright==1.66.0`（Chromium Headless Shell `160.0.8195.19`）、`pytest==8.4.2`、`httpx==0.29.0`（完整清单见 `requirements.lock`）
 
-## 每次任务记录模板
-- 日期 / 任务 ID / 状态 / commit：
-- 实际改动与设计依据：
-- 测试命令、退出码、通过/失败/跳过：
-- 失败复现、风险及遗留问题：
-- 评审结论 / 验收人：
+## 已知问题与开放项
+1. **ADR-004 同步 Playwright 隔离风险**：后续 Sprint 接入异步 FastAPI、LangGraph 或并发任务时，必须将浏览器操作隔离在独立工作线程/进程或迁移至 Async API。
+2. **模拟环境非真实 ATS**：Mock ATS 三类表单用于确定性验证底座逻辑，不等价于北森/Moka/大易/自建真实招聘网站；真实网站适配、验证码人工接管留待后续迭代。
+3. **无真实 Vault 与 LLM**：当前仅使用纯虚构资料与内存 `RedactionGuard`，严禁录入真实个人隐私数据；AES-GCM + OS Keyring Vault、PDF 简历解析、持续记忆、LLM Planner 与桌面端不在 Sprint 01 范围。
+
+## 任务实施记录
+
+### Gate B（S01-01 ~ S01-05）及交付前代码审查
+- **日期 / 任务 ID / 状态 / commit**：2026-12-16 / `S01-01` ~ `S01-05` / `Done` / `9330331`, `459750f`, `5dade98`, `5e22efa`, 审查修复 `1639d55`, 状态更新 `8cc01dc`
+- **测试命令、退出码、通过/失败/跳过**：`.venv\Scripts\python.exe -m pytest -v` → 退出码 `0` → **15 passed, 0 failed, 0 skipped**（10.72s）
+- **评审结论 / 验收人**：已由项目负责人验收通过，标记 **Done**。
+
+### Gate C（S01-06 ~ S01-08）
+- **日期 / 任务 ID / 状态 / commit**：2026-12-16 / `S01-06` ~ `S01-08` / `Done` / `a2e2146`, `81b5f37`, `795ac30`, `f2ab8d2`, 状态更新 `31574ce`
+- **测试命令、退出码、通过/失败/跳过**：`.venv\Scripts\python.exe -m pytest -v` → 退出码 `0` → **28 passed, 0 failed, 0 skipped**（35.72s）
+- **评审结论 / 验收人**：已由项目负责人验收通过，标记 **Done**。
+
+### Gate D（S01-09 ~ S01-10）及 Sprint 01 全局代码审查
+- **日期 / 任务 ID / 状态 / commit**：
+  - 2026-12-16 / 全局代码审查与去硬编码重构 / — / `d322e6f`
+  - 2026-12-16 / `S01-09` / `Done` / `9fe3739`
+  - 2026-12-16 / `S01-10` / `Done` / `2726d63`, `d51e501`, `e285563`, `0ea84e1`
+- **实际改动与设计依据**：
+  - **全局去硬编码审查（`d322e6f`）**：移除 `submitter.py` 中耦合 Mock ATS 的报错字符串，改为可扩展的 `SubmissionEvidenceRule` 与 HTTP 5xx 状态判定；`DeterministicTaskExecutor` 支持外部注入 `field_map` 与步骤按钮标签；`PageObserver` 支持无 `data-page-kind` 时的通用表单推断；`BrowserSession` 增加 `slow_mo_ms` 支持与 `on("response")` 监测 3xx 越权 `Location`（覆盖 multipart POST）。
+  - **`S01-09`（`9fe3739`）**：实现 `RecoveryManager`（`backend/app/tasks/recovery.py`）与真实子进程 `os._exit(99)` 崩溃测试工作器（`eval/faults/crash_worker.py`）；编写 5 类真实进程终止/响应丢失恢复测试（`tests/e2e/test_process_recovery.py`：填写中途终止、操作后日志确认前终止、审核授权后终止、提交意图落库后终止含提交前后双分支、提交响应丢失）以及 multipart 安全边界与 SQLite 主库/WAL/备份/日志/工具结果全链路 canary 审计测试（`tests/security/test_security_and_canary.py`）。
+  - **`S01-10`（`2726d63`）**：升级 `backend/app/api/cli.py` 支持 `--headed --slow-mo --require-missing` 有界面完整演示（打开网页→自动填表→`waiting_human` 人工补充→脱敏审核确认→模拟提交→`/applications` 核验）；实现独立评测运行器 `eval/run.py`（`python -m eval.run --suite sprint01`），产出脱敏报告 `eval/reports/sprint01_report.{md,json}`；完善 `README.md`（Windows PowerShell 安装/演示/测试命令与已知问题清单）。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 全量自动化测试（初始）：`.venv\Scripts\python.exe -m pytest -v` → 退出码 `0` → **37 passed, 0 failed, 0 skipped**（耗时 `88.90s`）
+  - **E02 偶发 `STALE_OBSERVATION` 根因修复与复验**：打包阶段复跑 `eval.run` 时发现 1 次 `E02` 偶发失败（动态联动 `select(track)` 后异步 DOM 替换刚好发生在 `upload(resume_file)` 前，`executor.py` 原未按 `08_Agent` §10 对 `STALE_OBSERVATION` 触发重观察重试而直接失败）。已在 `tools.py`（增加异步 `change` 处理器稳定等待）与 `executor.py`（全工具按 `08_Agent` §10 在重试预算内重观察恢复 `STALE_OBSERVATION`）修复，并补充回归测试 `test_executor_recovers_from_stale_observation_during_upload`。
+  - 修复后压测与全量复验：
+    - `E02` 连续 10 次压测：**10/10 passed**
+    - 独立 12 案例评测 `.venv\Scripts\python.exe -m eval.run --suite sprint01` 连续 3 轮：退出码 `0` → **3/3 轮均 12/12 passed（failed: 0, skipped: 0, not_run: 0）**，敏感 canary 泄漏 `0`
+    - 全量自动化测试 `.venv\Scripts\python.exe -m pytest -q`：退出码 `0` → **38 passed, 0 failed, 0 skipped**（耗时 `96.13s`）
+- **评审结论 / 验收人**：已由项目负责人批准收尾，标记 `S01-09`、`S01-10` 为 **Done** 并合入 `main`，启动 Sprint 02。
