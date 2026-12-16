@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 Gate A 已批准，Gate B 已完成并处于 **In Review**（分支 `feat/s04-gate-b`，评审材料 `plans/SPRINT_04_GATE_B_REVIEW.md`，待负责人验收后进入 Gate C）。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 Gate A 已批准，Gate B 已通过负责人验收（S04-01、S04-02 **Done**，`feat/s04-gate-b`），**Gate C 实施中**（分支 `feat/s04-gate-c`，S04-03 ~ S04-05）。
 
 ## 当前迭代
-Sprint 04 / Gate B **In Review**（分支 `feat/s04-gate-b`，基于 `v0.3.0-sprint03` 合并基线）：S04-01（前端骨架 + 统一 API 客户端 + Electron 主进程代理桥/后端托管/认证隔离）+ S04-02（求职工作台 + 投递任务中心 + SSE 时间线）已实现并自测通过；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
+Sprint 04 / Gate C（分支 `feat/s04-gate-c`，基于 `feat/s04-gate-b`）：S04-03（人工介入与投递审核）、S04-04（我的简历与个人档案）、S04-05（AI 记忆、企业岗位与投递记录）；Gate B S04-01/S04-02 已验收 **Done**；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -258,3 +258,4 @@ Sprint 04 / Gate B **In Review**（分支 `feat/s04-gate-b`，基于 `v0.3.0-spr
   - 后端全量回归：`.venv/Scripts/python.exe -m pytest -q` → 退出码 `0` → **77 passed, 0 failed, 0 skipped**（286.86s）。
   - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（全部退出码 `0`，报告刷新，敏感泄漏 0）。
 - **交付物 / 遗留问题**：运行命令 `npm --prefix apps/desktop run desktop`（及 `desktop:demo`）；截图位于 `apps/desktop/artifacts/screenshots/{01-workbench,02-tasks,03-task-detail-queued,04-task-detail-waiting-human}.png`；评审材料 `plans/SPRINT_04_GATE_B_REVIEW.md`。遗留：Gate C 页面（人工介入与投递审核、我的简历、个人档案、AI 记忆、企业岗位、投递记录）尚未实现；尚未产出安装包；Gate D 做全面安全加固与完整 GUI 闭环 E2E。工作区两个 fixture 文件存在纯 EOL 脏标记，未纳入提交。
+- **负责人验收**：2026-12-16 负责人批准 Gate B 验收结论，S04-01、S04-02 标记 **Done**，进入 Gate C（`feat/s04-gate-c`）。
