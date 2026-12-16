@@ -1,0 +1,143 @@
+"""Integration tests for S02-03: PyMuPDF resume parsing & versioned ProfileService (P01, P02, P03)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pymupdf
+
+from backend.app.domain.models import SensitivityLevel
+from backend.app.memory.profile_service import ProfileService
+from backend.app.persistence.db import SQLiteDatabase
+from backend.app.persistence.migrator import run_migrations
+from backend.app.policy.redaction import RedactionGuard
+from backend.app.vault.keyring_store import InMemoryKeyringStore, VaultKeyManager
+from backend.app.vault.service import PrivateVaultService
+
+
+def _build_synthetic_text_pdf(lines: list[str]) -> bytes:
+    """Create a genuine multi-line Chinese/English PDF via PyMuPDF built-in CJK font."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    y = 60
+    for line in lines:
+        page.insert_text((50, y), line, fontname="china-s", fontsize=11)
+        y += 20
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _build_scanned_image_only_pdf() -> bytes:
+    """Create an image-only PDF with zero extractable text layer (simulates scanned resume)."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    # Draw vector rectangle only — no text characters
+    page.draw_rect(pymupdf.Rect(40, 40, 200, 200), color=(0, 0, 0))
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _make_profile_stack(tmp_path: Path):
+    db_path = tmp_path / "business.sqlite"
+    db = SQLiteDatabase(db_path)
+    run_migrations(db)
+    redaction = RedactionGuard()
+    vault = PrivateVaultService(
+        db=db,
+        vault_dir=tmp_path / "vault",
+        key_manager=VaultKeyManager(store=InMemoryKeyringStore()),
+        redaction=redaction,
+    )
+    svc = ProfileService(db=db, vault=vault, redaction=redaction)
+    return db_path, db, vault, redaction, svc
+
+
+def test_p01_p03_pdf_parse_evidence_no_overwrite_and_versioned_update(tmp_path: Path) -> None:
+    """P01 & P03: Parse synthetic PDF with page evidence, multi-edu, idempotent re-import, diff without overwrite."""
+    db_path, db, vault, redaction, svc = _make_profile_stack(tmp_path)
+
+    pdf1 = _build_synthetic_text_pdf(
+        [
+            "姓名: 林知夏",
+            "手机号: 13900001234",
+            "邮箱: lin.zhixia@example.invalid",
+            "身份证号: CANARY-ID-9988776655",
+            "意向城市: 深圳",
+            "毕业院校: 星海理工大学",
+            "专业: 计算机科学与技术",
+            "最高学历: 硕士",
+            "毕业时间: 2027-06",
+            "学校: 南风学院",
+            "专业: 软件工程",
+            "学历: 本科",
+            # Note: edu_2 intentionally omits graduation_date -> must remain unknown!
+            "项目经历: 分布式任务调度引擎设计与实现",
+        ]
+    )
+
+    rep1 = svc.import_resume_pdf(pdf_bytes=pdf1, display_name="resume_v1.pdf")
+    assert rep1.parse_result.parse_status == "parsed"
+    assert len(rep1.created_pending_ids) >= 10
+    assert all(c.page_number == 1 for c in rep1.parse_result.candidates)
+
+    # Unconfirmed candidates are NOT returned as confirmed profile facts yet
+    assert svc.get_confirmed_value("full_name") is None
+    assert svc.get_confirmed_value("university", entity_key="edu_1") is None
+
+    # Confirm all parsed candidates
+    for rev_id in rep1.created_pending_ids:
+        svc.confirm_revision(rev_id)
+
+    assert svc.get_confirmed_value("full_name")[0] == "林知夏"  # type: ignore[index]
+    assert svc.get_confirmed_value("phone")[0] == "13900001234"  # type: ignore[index]
+    assert svc.get_confirmed_value("id_number")[0] == "CANARY-ID-9988776655"  # type: ignore[index]
+    assert svc.get_confirmed_value("university", entity_key="edu_1")[0] == "星海理工大学"  # type: ignore[index]
+    assert svc.get_confirmed_value("university", entity_key="edu_2")[0] == "南风学院"  # type: ignore[index]
+    # Missing date on edu_2 MUST remain unknown (never invented!)
+    assert svc.get_confirmed_value("graduation_date", entity_key="edu_2") is None
+
+    # P01: Importing the exact same PDF again produces ZERO duplicate revisions/experiences
+    rep_dup = svc.import_resume_pdf(pdf_bytes=pdf1, display_name="resume_v1_copy.pdf")
+    assert rep_dup.created_pending_ids == []
+    assert rep_dup.diffs == []
+    assert len(rep_dup.skipped_identical) >= 10
+
+    # P03: User manually updates preferred_city -> next read gets latest confirmed version (v2)
+    rev_v2 = svc.upsert_confirmed_field(
+        field_key="preferred_city",
+        value="上海",
+        entity_key="self",
+        sensitivity=SensitivityLevel.PUBLIC,
+    )
+    assert rev_v2.version == 2
+    assert svc.get_confirmed_value("preferred_city")[0] == "上海"  # type: ignore[index]
+
+    # P01: Re-importing PDF with old city ('深圳') shows a diff and does NOT overwrite confirmed '上海'
+    rep_diff = svc.import_resume_pdf(pdf_bytes=pdf1, display_name="resume_old_city.pdf")
+    assert len(rep_diff.diffs) == 1
+    assert rep_diff.diffs[0].field_key == "preferred_city"
+    assert rep_diff.diffs[0].existing_masked == "上海"
+    assert rep_diff.diffs[0].incoming_masked == "深圳"
+    assert svc.get_confirmed_value("preferred_city")[0] == "上海"  # type: ignore[index]
+
+    # Security: sensitive canary values NEVER appear in plaintext anywhere on disk (SQLite, WAL, vault)
+    for fpath in tmp_path.rglob("*"):
+        if fpath.is_file():
+            raw = fpath.read_bytes()
+            assert b"CANARY-ID-9988776655" not in raw, f"ID canary leaked in {fpath}"
+            assert b"13900001234" not in raw, f"Phone canary leaked in {fpath}"
+
+
+def test_p02_scanned_pdf_flags_manual_input_without_fabricating_facts(tmp_path: Path) -> None:
+    """P02: Scanned/image-only PDF returns needs_manual_input with zero fabricated fields."""
+    _, _, _, _, svc = _make_profile_stack(tmp_path)
+    scanned_pdf = _build_scanned_image_only_pdf()
+
+    rep = svc.import_resume_pdf(pdf_bytes=scanned_pdf, display_name="scanned_resume.pdf")
+    assert rep.parse_result.parse_status == "needs_manual_input"
+    assert rep.parse_result.candidates == []
+    assert rep.created_pending_ids == []
+    assert len(rep.parse_result.warnings) >= 1
+    assert svc.list_revisions() == []
