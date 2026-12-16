@@ -11,7 +11,7 @@ Sprint 01 / In Progress；Gate A 已批准；Gate B（S01-01 ~ S01-05）已进�
 | ADR-001 | 先确定性执行器后 LLM | 隔离浏览器执行问题 | 已批准（Gate A） |
 | ADR-002 | 模拟站及评测放 eval/ | 统一此前 TDD 与评测目录差异 | 已批准（Gate A） |
 | ADR-003 | CLI 优先，完整业务 API 后续 | 最小纵切，避免提前开发 UI | 已批准（Gate A） |
-| ADR-004 | Sprint 01 采用 Playwright Sync API + `route.fetch(max_redirects=0)` 导航重定向拦截 | 避免 Windows 事件循环冲突；防止 Chromium 静默跟随服务端 3xx 跨域重定向 | 待 Gate B 评审确认 |
+| ADR-004 | Sprint 01 采用 Playwright Sync API + 导航/XHR `max_redirects=0` 重定向拦截（multipart 放行原体） | 避免 Windows 事件循环冲突；防止 Chromium 静默跟随服务端 3xx 跨域重定向；规避 CDP `route.fetch()` 丢失 multipart 文件体。**后续风险记录**：接入异步 FastAPI、LangGraph 或 P1 多任务并发时，Playwright Sync API 绑定创建线程且阻塞事件循环，不得在异步协程中直接调用，届时须通过独立专用工作线程/进程隔离或迁移至 Playwright Async API（需在 Windows `ProactorEventLoop` 下重验） | 已阶段性批准（Sprint 01） |
 
 ## 已验证运行环境
 - 仓库路径：`D:\网申助手\ApplyAgent`（分支 `feat/s01-gate-b`，基线 `main` commit `4c86584`）
