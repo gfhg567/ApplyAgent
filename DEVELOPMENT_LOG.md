@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 全部研发任务已完成自测与独立评测（Gate A/B/C 已验收 Done；Gate D `S01-09`/`S01-10` 处于 **In Review**，等待负责人 Sprint Review 最终验收）。
+状态：Sprint 01 已验收封版并合入 `main`；正式启动 Sprint 02（Gate A 已批准）。
 
 ## 当前迭代
-Sprint 01 / Ready for Sprint Review；`S01-01` ~ `S01-08` 已验收 **Done**；`S01-09` ~ `S01-10` 已进入 **In Review**。
+Sprint 02 / In Progress（`feat/s02-gate-b`）；Sprint 01（`S01-01` ~ `S01-10`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -12,6 +12,7 @@ Sprint 01 / Ready for Sprint Review；`S01-01` ~ `S01-08` 已验收 **Done**；`
 | ADR-002 | 模拟站及评测放 eval/ | 统一此前 TDD 与评测目录差异 | 已批准（Gate A） |
 | ADR-003 | CLI 优先，完整业务 API 后续 | 最小纵切，避免提前开发 UI | 已批准（Gate A） |
 | ADR-004 | Sprint 01 采用 Playwright Sync API + 导航/XHR `max_redirects=0` 重定向拦截（multipart 放行原体 + `on("response")` 监测 3xx） | 避免 Windows 事件循环冲突；防止 Chromium 静默跟随服务端 3xx 跨域重定向；规避 CDP `route.fetch()` 丢失 multipart 文件体。**后续风险记录**：接入异步 FastAPI、LangGraph 或 P1 多任务并发时，Playwright Sync API 绑定创建线程且阻塞事件循环，不得在异步协程中直接调用，届时须通过独立专用工作线程/进程隔离或迁移至 Playwright Async API（需在 Windows `ProactorEventLoop` 下重验） | 已阶段性批准（Sprint 01） |
+| ADR-005 | 持续记忆采用精确结构化键优先 + SQLite FTS5 `trigram` 非私密语义检索 | 实测本机 SQLite 3.51.1 `unicode61` 中文子串不可用，内置 `trigram` 支持中文子串且零额外分词依赖 | 已批准（Sprint 02 Gate A） |
 
 ## 已验证运行环境
 - 仓库路径：`D:\网申助手\ApplyAgent`（分支 `feat/s01-gate-d`，基线 `main` `4c86584`，未合并 `main`）
@@ -40,8 +41,8 @@ Sprint 01 / Ready for Sprint Review；`S01-01` ~ `S01-08` 已验收 **Done**；`
 ### Gate D（S01-09 ~ S01-10）及 Sprint 01 全局代码审查
 - **日期 / 任务 ID / 状态 / commit**：
   - 2026-12-16 / 全局代码审查与去硬编码重构 / — / `d322e6f`
-  - 2026-12-16 / `S01-09` / `In Review` / `9fe3739`
-  - 2026-12-16 / `S01-10` / `In Review` / `2726d63`（及本报告/README 同步提交）
+  - 2026-12-16 / `S01-09` / `Done` / `9fe3739`
+  - 2026-12-16 / `S01-10` / `Done` / `2726d63`, `d51e501`, `e285563`, `0ea84e1`
 - **实际改动与设计依据**：
   - **全局去硬编码审查（`d322e6f`）**：移除 `submitter.py` 中耦合 Mock ATS 的报错字符串，改为可扩展的 `SubmissionEvidenceRule` 与 HTTP 5xx 状态判定；`DeterministicTaskExecutor` 支持外部注入 `field_map` 与步骤按钮标签；`PageObserver` 支持无 `data-page-kind` 时的通用表单推断；`BrowserSession` 增加 `slow_mo_ms` 支持与 `on("response")` 监测 3xx 越权 `Location`（覆盖 multipart POST）。
   - **`S01-09`（`9fe3739`）**：实现 `RecoveryManager`（`backend/app/tasks/recovery.py`）与真实子进程 `os._exit(99)` 崩溃测试工作器（`eval/faults/crash_worker.py`）；编写 5 类真实进程终止/响应丢失恢复测试（`tests/e2e/test_process_recovery.py`：填写中途终止、操作后日志确认前终止、审核授权后终止、提交意图落库后终止含提交前后双分支、提交响应丢失）以及 multipart 安全边界与 SQLite 主库/WAL/备份/日志/工具结果全链路 canary 审计测试（`tests/security/test_security_and_canary.py`）。
@@ -53,4 +54,4 @@ Sprint 01 / Ready for Sprint Review；`S01-01` ~ `S01-08` 已验收 **Done**；`
     - `E02` 连续 10 次压测：**10/10 passed**
     - 独立 12 案例评测 `.venv\Scripts\python.exe -m eval.run --suite sprint01` 连续 3 轮：退出码 `0` → **3/3 轮均 12/12 passed（failed: 0, skipped: 0, not_run: 0）**，敏感 canary 泄漏 `0`
     - 全量自动化测试 `.venv\Scripts\python.exe -m pytest -q`：退出码 `0` → **38 passed, 0 failed, 0 skipped**（耗时 `96.13s`）
-- **评审结论 / 验收人**：等待项目负责人确认标记 `S01-09`、`S01-10` 为 **Done**、是否合并 `feat/s01-gate-d` 至 `main`，并批准 Sprint 02 Gate A 启动计划。
+- **评审结论 / 验收人**：已由项目负责人批准收尾，标记 `S01-09`、`S01-10` 为 **Done** 并合入 `main`，启动 Sprint 02。
