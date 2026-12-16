@@ -1,5 +1,5 @@
 /**
- * Electron end-to-end verification (Gate B + Gate C, Windows dev environment).
+ * Electron end-to-end verification (Gate B + Gate C + Gate D, Windows dev environment).
  *
  * Launches the real desktop app in local-mock mode (real Python backend + local Mock ATS),
  * drives the complete GUI flow required by Sprint 04: upload PDF resume -> confirm profile
@@ -7,13 +7,17 @@
  * answer human request with remembered scope -> review sanitized manifest -> approve ->
  * verify success -> query application record -> manage memories (FTS search / edit / delete /
  * conflict resolve) -> create second task and verify memory reuse without re-asking -> cancel ->
- * duplicate guard -> screenshots -> shutdown & child process cleanup.
+ * duplicate guard -> duplicate-click idempotency -> submit response loss fault injection
+ * (verifying -> read-only verify succeeds, never auto-resubmits) -> Electron security hardening
+ * assertions -> DOM/storage/artifact canary & token zero-leak audit -> screenshots -> shutdown
+ * & child process cleanup.
  */
 
 import { _electron as electron } from 'playwright';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,6 +32,9 @@ const electronPath = require('electron');
 
 const CANARY_ID = 'CANARY-ID-9988776655';
 const CANARY_PHONE = '13900001234';
+const VERIFY_FAULT_KEY = 'gate-d-verify-fault-1';
+const IDEM_GUI_APP_KEY = 'gate-d-idem-gui-1';
+const IDEM_BRIDGE_APP_KEY = 'gate-d-idem-bridge-1';
 
 const artifactsDir = path.join(appDir, 'artifacts', 'screenshots');
 fs.mkdirSync(artifactsDir, { recursive: true });
@@ -94,9 +101,73 @@ async function capture(window, name) {
 }
 
 async function assertNoCanary(window, label) {
-  const text = await window.evaluate(() => document.body.innerText);
-  assert(!text.includes(CANARY_ID), `canary ID leaked in DOM at ${label}`);
-  assert(!text.includes(CANARY_PHONE), `canary phone leaked in DOM at ${label}`);
+  const probe = await window.evaluate(() => {
+    const storage = {};
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      storage[`local:${key}`] = localStorage.getItem(key) ?? '';
+    }
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const key = sessionStorage.key(i);
+      storage[`session:${key}`] = sessionStorage.getItem(key) ?? '';
+    }
+    return {
+      text: document.body.innerText,
+      html: document.documentElement.outerHTML,
+      storage: JSON.stringify(storage),
+      cookies: document.cookie,
+    };
+  });
+  for (const blob of [probe.text, probe.html, probe.storage, probe.cookies]) {
+    assert(!blob.includes(CANARY_ID), `canary ID leaked in DOM/storage at ${label}`);
+    assert(!blob.includes(CANARY_PHONE), `canary phone leaked in DOM/storage at ${label}`);
+    assert(!blob.includes('Bearer '), `authorization header leaked in DOM/storage at ${label}`);
+  }
+}
+
+function httpGetText(url) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        body += chunk;
+      });
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+    });
+    req.on('error', reject);
+    req.setTimeout(5000, () => req.destroy(new Error('mock ATS request timeout')));
+  });
+}
+
+function countApplicationKey(html, key) {
+  return html.split(`data-application-key="${key}"`).length - 1;
+}
+
+function scanDirectoryForStrings(rootDir, needles) {
+  const hits = [];
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        const text = fs.readFileSync(full, 'utf-8');
+        for (const needle of needles) {
+          if (text.includes(needle)) hits.push(`${path.relative(repoRoot, full)} :: ${needle}`);
+        }
+      }
+    }
+  }
+  return hits;
 }
 
 async function waitHeading(window, name, timeout = 15000) {
@@ -147,6 +218,8 @@ env.APPLYAGENT_MOCK_ATS = '1';
 env.APPLYAGENT_APP_DATA_DIR = appDataDir;
 env.APPLYAGENT_RUNTIME_INFO_FILE = runtimeInfoFile;
 env.APPLYAGENT_PYTHON = pythonExe;
+// Fault injection: Mock ATS persists this key's submission but drops the HTTP response.
+env.APPLYAGENT_MOCK_ATS_DROP_RESPONSE_KEYS = VERIFY_FAULT_KEY;
 
 let electronApp = null;
 let exitCode = 0;
@@ -164,17 +237,23 @@ try {
     timeout: 60000,
   });
   const mainProc = electronApp.process();
-  mainProc?.stdout?.on('data', (chunk) => {
-    // Main logs are intentionally not echoed here to keep output concise.
-    void chunk;
-  });
+  const mainLogs = [];
+  const captureMainLog = (chunk) => {
+    mainLogs.push(String(chunk));
+    if (mainLogs.length > 500) mainLogs.shift();
+  };
+  mainProc?.stdout?.on('data', captureMainLog);
+  mainProc?.stderr?.on('data', captureMainLog);
 
   const window = await electronApp.firstWindow({ timeout: 45000 });
   const consoleErrors = [];
+  let securityProbeActive = false;
   window.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
+    if (msg.type() === 'error' && !securityProbeActive) consoleErrors.push(msg.text());
   });
-  window.on('pageerror', (err) => consoleErrors.push(String(err)));
+  window.on('pageerror', (err) => {
+    if (!securityProbeActive) consoleErrors.push(String(err));
+  });
 
   await window.waitForFunction(
     () => {
@@ -192,43 +271,262 @@ try {
   report.environment = { mode: appEnv.mode, appVersion: appEnv.appVersion };
 
   // --- Security assertions in renderer ---
-  const security = await window.evaluate(async () => {
-    const bridge = window.applyAgent;
-    const bridgeKeys = bridge ? Object.keys(bridge).sort() : [];
-    const forbiddenBridgeKeys = ['request', 'fetch', 'invoke', 'send', 'post', 'get', 'httpRequest'];
-    let fetchBlocked = false;
-    try {
-      await fetch('http://127.0.0.1:9/');
-    } catch {
-      fetchBlocked = true;
-    }
-    return {
-      href: window.location.href,
-      hasBridge: typeof bridge === 'object' && bridge !== null,
-      bridgeKeys,
-      genericBridgeKeysPresent: forbiddenBridgeKeys.filter((k) => bridgeKeys.includes(k)),
-      typeofRequire: typeof window.require,
-      typeofProcess: typeof window.process,
-      csp: document
-        .querySelector('meta[http-equiv="Content-Security-Policy"]')
-        ?.getAttribute('content'),
-      fetchBlockedByCsp: fetchBlocked,
-      bearerInDom: document.documentElement.innerHTML.includes('Bearer '),
-    };
-  });
+  securityProbeActive = true;
+  let security;
+  try {
+    security = await window.evaluate(async () => {
+      const bridge = window.applyAgent;
+      const bridgeKeys = bridge ? Object.keys(bridge).sort() : [];
+      const forbiddenBridgeKeys = ['request', 'fetch', 'invoke', 'send', 'post', 'get', 'httpRequest'];
+      let fetchBlocked = false;
+      try {
+        await fetch('http://127.0.0.1:9/');
+      } catch {
+        fetchBlocked = true;
+      }
+      const envBlob = JSON.stringify(await bridge.getEnvironment());
+      return {
+        href: window.location.href,
+        hasBridge: typeof bridge === 'object' && bridge !== null,
+        bridgeKeys,
+        genericBridgeKeysPresent: forbiddenBridgeKeys.filter((k) => bridgeKeys.includes(k)),
+        envHasSecretMaterials: /token|bearer|authorization/i.test(envBlob),
+        typeofRequire: typeof window.require,
+        typeofProcess: typeof window.process,
+        csp: document
+          .querySelector('meta[http-equiv="Content-Security-Policy"]')
+          ?.getAttribute('content'),
+        fetchBlockedByCsp: fetchBlocked,
+        bearerInDom: document.documentElement.innerHTML.includes('Bearer '),
+      };
+    });
+  } finally {
+    securityProbeActive = false;
+  }
   report.security = security;
   assert(security.href.startsWith('app://applyagent/'), `unexpected renderer origin ${security.href}`);
   assert(security.hasBridge, 'window.applyAgent bridge missing');
   assert(security.genericBridgeKeysPresent.length === 0, 'generic proxy method exposed on bridge');
+  assert(!security.envHasSecretMaterials, 'environment payload must not contain token material');
   assert(security.typeofRequire === 'undefined', 'Node require leaked into renderer');
   assert(security.typeofProcess === 'undefined', 'Node process leaked into renderer');
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length >= 20 && security.bridgeKeys.includes('startTaskEvents'),
-    'business whitelist bridge methods missing',
+    security.bridgeKeys.length === 33 && security.bridgeKeys.includes('startTaskEvents'),
+    `business whitelist bridge methods missing: ${security.bridgeKeys.length}`,
   );
   logStep('security checks', `bridge methods=${security.bridgeKeys.length}, CSP fetch blocked, no Node globals`);
+
+  // --- Security hardening assertions (S04-06): main-process prefs, protocol/CSP, renderer probes ---
+  const mainSecurity = await electronApp.evaluate(({ app, BrowserWindow, webContents }) => {
+    const wins = BrowserWindow.getAllWindows();
+    const win = wins[0] ?? null;
+    const prefs =
+      win && typeof win.webContents.getLastWebPreferences === 'function'
+        ? win.webContents.getLastWebPreferences()
+        : null;
+    return {
+      isPackaged: app.isPackaged,
+      windowCount: wins.length,
+      webContentsCount: webContents.getAllWebContents().length,
+      // getLastWebPreferences() exposes the effective hardening subset on Electron 40.
+      contextIsolation: prefs?.contextIsolation,
+      sandbox: prefs?.sandbox,
+      nodeIntegration: prefs?.nodeIntegration,
+      nodeIntegrationInSubFrames: prefs?.nodeIntegrationInSubFrames,
+      webSecurity: prefs?.webSecurity,
+      allowRunningInsecureContent: prefs?.allowRunningInsecureContent,
+      webviewTag: prefs?.webviewTag,
+      safeDialogs: prefs?.safeDialogs,
+      experimentalFeatures: prefs?.experimentalFeatures,
+    };
+  });
+  assert(mainSecurity.windowCount === 1, `expected one window at boot, got ${mainSecurity.windowCount}`);
+  assert(mainSecurity.webContentsCount === 1, `expected one webContents, got ${mainSecurity.webContentsCount}`);
+  assert(mainSecurity.contextIsolation === true, 'contextIsolation must be enabled');
+  assert(mainSecurity.sandbox === true, 'sandbox must be enabled');
+  assert(mainSecurity.nodeIntegration === false, 'nodeIntegration must be disabled');
+  assert(mainSecurity.nodeIntegrationInSubFrames === false, 'nodeIntegrationInSubFrames must be disabled');
+  assert(mainSecurity.webSecurity === true, 'webSecurity must stay enabled');
+  assert(mainSecurity.allowRunningInsecureContent === false, 'insecure content must be disallowed');
+  assert(mainSecurity.webviewTag === false, 'webviewTag must be disabled');
+  assert(mainSecurity.safeDialogs === true, 'safeDialogs must be enabled');
+  assert(mainSecurity.experimentalFeatures === false, 'experimentalFeatures must be disabled');
+
+  const protocolSecurity = await electronApp.evaluate(async ({ net }) => {
+    const probe = async (url) => {
+      try {
+        const res = await net.fetch(url);
+        return {
+          status: res.status,
+          csp: res.headers.get('content-security-policy'),
+          nosniff: res.headers.get('x-content-type-options'),
+          frame: res.headers.get('x-frame-options'),
+          referrer: res.headers.get('referrer-policy'),
+          coop: res.headers.get('cross-origin-opener-policy'),
+        };
+      } catch (exc) {
+        return { error: String(exc) };
+      }
+    };
+    return {
+      index: await probe('app://applyagent/index.html'),
+      missing: await probe('app://applyagent/assets/does-not-exist.js'),
+      traversalEncoded: await probe('app://applyagent/..%2f..%2fpackage.json'),
+      traversalDots: await probe('app://applyagent/%2e%2e/%2e%2e/package.json'),
+      traversalBackslash: await probe('app://applyagent/%2e%2e%5cpackage.json'),
+      wrongHost: await probe('app://evil/index.html'),
+    };
+  });
+  report.securityHardening = { mainProcess: mainSecurity, protocol: protocolSecurity };
+  assert(protocolSecurity.index.status === 200, `app:// entry not served: ${JSON.stringify(protocolSecurity.index)}`);
+  assert(
+    typeof protocolSecurity.index.csp === 'string' &&
+      protocolSecurity.index.csp.includes("script-src 'self'") &&
+      protocolSecurity.index.csp.includes("connect-src 'none'") &&
+      protocolSecurity.index.csp.includes("object-src 'none'") &&
+      protocolSecurity.index.csp.includes("frame-ancestors 'none'"),
+    `unexpected CSP header: ${protocolSecurity.index.csp}`,
+  );
+  assert(protocolSecurity.index.nosniff === 'nosniff', 'missing nosniff header');
+  assert(protocolSecurity.index.frame === 'DENY', 'missing X-Frame-Options DENY');
+  assert(protocolSecurity.index.referrer === 'no-referrer', 'missing Referrer-Policy');
+  assert(protocolSecurity.index.coop === 'same-origin', 'missing Cross-Origin-Opener-Policy');
+  assert(protocolSecurity.missing.status === 404, `missing asset should 404: ${JSON.stringify(protocolSecurity.missing)}`);
+  for (const key of ['traversalEncoded', 'traversalDots', 'traversalBackslash', 'wrongHost']) {
+    const status = protocolSecurity[key].status;
+    // Chromium may normalize encoded dot segments before the handler; either way it never escapes the bundle root.
+    assert(
+      status === 403 || status === 404,
+      `${key} must be rejected with 403/404, got ${JSON.stringify(protocolSecurity[key])}`,
+    );
+  }
+
+  securityProbeActive = true;
+  let rendererProbes;
+  try {
+    rendererProbes = await window.evaluate(async (mockBaseUrl) => {
+      const violations = [];
+      const onViolation = (event) => {
+        violations.push(event.violatedDirective || event.effectiveDirective || 'unknown');
+      };
+      document.addEventListener('securitypolicyviolation', onViolation);
+
+      let inlineScriptBlocked = false;
+      try {
+        const script = document.createElement('script');
+        script.textContent = 'window.__agInlineExecuted = true;';
+        document.head.appendChild(script);
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        inlineScriptBlocked = window.__agInlineExecuted === undefined;
+        script.remove();
+        delete window.__agInlineExecuted;
+      } catch {
+        inlineScriptBlocked = true;
+      }
+
+      let fetchBlocked = false;
+      try {
+        await fetch(`${mockBaseUrl}/health`);
+      } catch {
+        fetchBlocked = true;
+      }
+
+      let popup = 'not-attempted';
+      try {
+        const w = window.open('https://example.com/', '_blank');
+        popup = w === null ? 'null' : 'opened';
+      } catch {
+        popup = 'threw';
+      }
+      let popupApp = 'not-attempted';
+      try {
+        const w = window.open('app://applyagent/index.html', '_blank');
+        popupApp = w === null ? 'null' : 'opened';
+      } catch {
+        popupApp = 'threw';
+      }
+
+      let requireBlocked = false;
+      try {
+        window.require('fs');
+      } catch {
+        requireBlocked = true;
+      }
+      const processAccessBlocked =
+        typeof window.process === 'undefined' && typeof process === 'undefined';
+
+      let notificationPermission = 'unsupported';
+      try {
+        notificationPermission = await Notification.requestPermission();
+      } catch {
+        notificationPermission = 'threw';
+      }
+      let geolocationPermission = 'unsupported';
+      try {
+        geolocationPermission = (await navigator.permissions.query({ name: 'geolocation' })).state;
+      } catch {
+        geolocationPermission = 'threw';
+      }
+
+      document.removeEventListener('securitypolicyviolation', onViolation);
+      return {
+        inlineScriptBlocked,
+        cspViolations: [...new Set(violations)],
+        fetchBlocked,
+        popup,
+        popupApp,
+        requireBlocked,
+        processAccessBlocked,
+        globalAccess: {
+          require: typeof window.require,
+          process: typeof window.process,
+          module: typeof window.module,
+          Buffer: typeof window.Buffer,
+          ipcRenderer: typeof window.ipcRenderer,
+          electron: typeof window.electron,
+          __dirname: typeof window.__dirname,
+          bridgeFrozen: Object.isFrozen(window.applyAgent),
+        },
+        notificationPermission,
+        geolocationPermission,
+      };
+    }, mockBase);
+  } finally {
+    securityProbeActive = false;
+  }
+  const postProbeSecurity = await electronApp.evaluate(({ BrowserWindow, webContents }) => ({
+    windowCount: BrowserWindow.getAllWindows().length,
+    webContentsCount: webContents.getAllWebContents().length,
+  }));
+  report.securityHardening = {
+    mainProcess: mainSecurity,
+    protocol: protocolSecurity,
+    rendererProbes,
+    postProbe: postProbeSecurity,
+  };
+  assert(rendererProbes.inlineScriptBlocked, 'CSP must block inline script execution');
+  assert(rendererProbes.fetchBlocked, 'CSP connect-src none must block renderer fetch to local mock');
+  assert(rendererProbes.popup === 'null', `window.open(remote) must be denied, got ${rendererProbes.popup}`);
+  assert(rendererProbes.popupApp === 'null', `window.open(app://) must be denied, got ${rendererProbes.popupApp}`);
+  assert(rendererProbes.requireBlocked, 'renderer require(fs) must be unavailable');
+  assert(rendererProbes.processAccessBlocked, 'renderer process global must be unavailable');
+  assert(rendererProbes.notificationPermission === 'denied', `notification permission must be denied, got ${rendererProbes.notificationPermission}`);
+  assert(rendererProbes.geolocationPermission === 'denied', `geolocation permission must be denied, got ${rendererProbes.geolocationPermission}`);
+  for (const [key, value] of Object.entries(rendererProbes.globalAccess)) {
+    if (key === 'bridgeFrozen') continue;
+    assert(value === 'undefined', `Node global ${key} leaked into renderer (typeof=${value})`);
+  }
+  assert(rendererProbes.globalAccess.bridgeFrozen === true, 'preload bridge object must be frozen');
+  assert(
+    postProbeSecurity.windowCount === 1 && postProbeSecurity.webContentsCount === 1,
+    `renderer must not spawn extra windows: ${JSON.stringify(postProbeSecurity)}`,
+  );
+  logStep(
+    'security hardening checks',
+    'sandbox/contextIsolation on, strict CSP header, protocol traversal 403, popups/navigation blocked, permissions denied',
+  );
 
   // --- 1) Resume upload + confirm all pending fields through the GUI ---
   await navTo(window, 'resumes', '我的简历');
@@ -600,6 +898,96 @@ try {
   await window.getByText('已取消', { exact: true }).first().waitFor({ timeout: 15000 });
   logStep('task control cancel worked', 'second task cancelled from review state');
 
+  // --- 9c) Duplicate-click idempotency (GUI double click + same-key concurrent bridge calls) ---
+  await navTo(window, 'tasks', '投递任务中心');
+  const tasksBeforeIdem = await window.evaluate(async () => {
+    const res = await window.applyAgent.listTasks({ limit: 100 });
+    return res.ok ? res.data.items.map((t) => t.task_id) : [];
+  });
+  await window.getByRole('button', { name: '新建投递任务' }).first().click();
+  const idemDialog = window.locator('.ant-modal-content');
+  await idemDialog.waitFor({ timeout: 10000 });
+  await fillMultistepDemo(
+    window,
+    idemDialog,
+    `${mockBase}/forms/multistep?step=1&draft_id=${IDEM_GUI_APP_KEY}`,
+  );
+  const createTaskBtn = idemDialog.getByRole('button', { name: '创建任务' });
+  await createTaskBtn.evaluate((el) => {
+    el.click();
+    el.click();
+  });
+  await window.waitForFunction(
+    (prevIds) => {
+      if (!/^#\/tasks\/task-/.test(window.location.hash)) return false;
+      const current = window.location.hash.split('/').pop();
+      return !prevIds.includes(current);
+    },
+    tasksBeforeIdem,
+    { timeout: 20000 },
+  );
+  const idemGuiTaskId = await window.evaluate(() => window.location.hash.split('/').pop());
+  assert(idemGuiTaskId && !tasksBeforeIdem.includes(idemGuiTaskId), 'double-click task id invalid');
+  await waitHeading(window, '算法工程师（校招）');
+
+  const idemGuiCheck = await window.evaluate(async ({ before, appKey }) => {
+    const res = await window.applyAgent.listTasks({ limit: 100 });
+    if (!res.ok) return { ok: false };
+    const ids = res.data.items.map((t) => t.task_id);
+    const matches = res.data.items.filter((t) => t.application_key === appKey);
+    return {
+      ok: true,
+      newCount: ids.filter((id) => !before.includes(id)).length,
+      matchesCount: matches.length,
+      taskId: matches.length === 1 ? matches[0].task_id : null,
+    };
+  }, { before: tasksBeforeIdem, appKey: IDEM_GUI_APP_KEY });
+  assert(
+    idemGuiCheck.ok && idemGuiCheck.newCount === 1 && idemGuiCheck.matchesCount === 1,
+    `double-click created unexpected tasks: ${JSON.stringify(idemGuiCheck)}`,
+  );
+
+  const idemBridge = await window.evaluate(async ({ mockBaseUrl, appKey }) => {
+    const key = 'gate-d-idem-bridge-key-001';
+    const input = {
+      apply_url: `${mockBaseUrl}/forms/multistep?step=1&draft_id=${appKey}`,
+      company_name: '本地模拟企业',
+      title: '算法工程师（校招）',
+      form_type: 'multistep',
+    };
+    const [first, second] = await Promise.all([
+      window.applyAgent.createTask(input, key),
+      window.applyAgent.createTask(input, key),
+    ]);
+    const third = await window.applyAgent.createTask(input, key);
+    const conflict = await window.applyAgent.createTask({ ...input, title: '不同岗位' }, key);
+    const listed = await window.applyAgent.listTasks({ limit: 100 });
+    const matches = listed.ok ? listed.data.items.filter((t) => t.application_key === appKey) : [];
+    return {
+      first: first.ok ? first.data.task_id : null,
+      second: second.ok ? second.data.task_id : null,
+      third: third.ok ? third.data.task_id : null,
+      matchCount: matches.length,
+      conflict: { ok: conflict.ok, status: conflict.status, code: conflict.error?.code ?? null },
+    };
+  }, { mockBaseUrl: mockBase, appKey: IDEM_BRIDGE_APP_KEY });
+  report.idempotency = { guiDoubleClick: idemGuiCheck, bridgeSameKey: idemBridge };
+  assert(
+    idemBridge.first && idemBridge.first === idemBridge.second && idemBridge.first === idemBridge.third,
+    `same idempotency key returned different tasks: ${JSON.stringify(idemBridge)}`,
+  );
+  assert(idemBridge.matchCount === 1, `same idempotency key created ${idemBridge.matchCount} tasks`);
+  assert(
+    idemBridge.conflict.ok === false &&
+      idemBridge.conflict.status === 409 &&
+      idemBridge.conflict.code === 'IDEMPOTENCY_CONFLICT',
+    `different payload with the same key must conflict: ${JSON.stringify(idemBridge)}`,
+  );
+  logStep(
+    'duplicate-click idempotency',
+    'GUI double click -> 1 task; concurrent same-key bridge calls -> 1 task; conflicting payload -> 409 IDEMPOTENCY_CONFLICT',
+  );
+
   // --- 10) Companies & jobs pages ---
   await navTo(window, 'companies', '企业岗位');
   await window.getByText('本地模拟企业').first().waitFor({ timeout: 15000 });
@@ -622,12 +1010,123 @@ try {
   });
   logStep('duplicate guard', 'duplicate create warned and linked to existing task');
 
+  // --- 11b) Submit response lost -> verifying -> read-only verify succeeds, never resubmits ---
+  await navTo(window, 'tasks', '投递任务中心');
+  await window.getByRole('button', { name: '新建投递任务' }).first().click();
+  const faultDialog = window.locator('.ant-modal-content');
+  await faultDialog.waitFor({ timeout: 10000 });
+  await fillMultistepDemo(
+    window,
+    faultDialog,
+    `${mockBase}/forms/multistep?step=1&draft_id=${VERIFY_FAULT_KEY}`,
+  );
+  await faultDialog.getByRole('button', { name: '创建任务' }).click();
+  await window.waitForFunction(
+    (prev) => /^#\/tasks\/task-/.test(window.location.hash) && window.location.hash !== `#/tasks/${prev}`,
+    taskId,
+    { timeout: 20000 },
+  );
+  const verifyTaskId = await window.evaluate(() => window.location.hash.split('/').pop());
+  assert(verifyTaskId && verifyTaskId !== taskId, `verifying flow task id invalid: ${verifyTaskId}`);
+  await waitHeading(window, '算法工程师（校招）');
+  await window.getByRole('button', { name: '开始执行' }).click();
+  await window.getByText('待审核', { exact: true }).first().waitFor({ timeout: 60000 });
+
+  await navTo(window, 'human', '人工介入与投递审核');
+  await window.getByText('审核清单（脱敏）').waitFor({ timeout: 20000 });
+  await window.getByText('我已核对以上申请信息').click();
+  await window.getByRole('button', { name: '确认授权提交' }).click();
+  await window.waitForFunction(() => document.body.innerText.includes('提交结果待核验'), null, {
+    timeout: 60000,
+  });
+  const verifyingState = await window.evaluate(async (id) => {
+    const res = await window.applyAgent.getTask(id);
+    return res.ok ? { state: res.data.state, revision: res.data.revision } : null;
+  }, verifyTaskId);
+  assert(
+    verifyingState && verifyingState.state === 'verifying',
+    `expected verifying state, got ${JSON.stringify(verifyingState)}`,
+  );
+  const humanTextWhileVerifying = await window.locator('.ag-center-scroll').innerText();
+  assert(humanTextWhileVerifying.includes('不会自动重提'), 'verifying panel must explain no auto resubmit');
+  const approveButtonsWhileVerifying = await window.getByRole('button', { name: '确认授权提交' }).count();
+  assert(approveButtonsWhileVerifying === 0, 'approve/resubmit button must not exist in verifying state');
+  await assertNoCanary(window, 'verifying page');
+  await capture(window, 'gate-d-01-verifying.png');
+
+  const appsBeforeVerify = await httpGetText(`${mockBase}/applications`);
+  const countBeforeVerify = countApplicationKey(appsBeforeVerify.body, VERIFY_FAULT_KEY);
+  assert(
+    countBeforeVerify === 1,
+    `expected exactly 1 persisted submission before verify, got ${countBeforeVerify}`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  const stateWhileWaiting = await window.evaluate(async (id) => {
+    const task = await window.applyAgent.getTask(id);
+    return task.ok ? task.data.state : null;
+  }, verifyTaskId);
+  const appsStillVerifying = await httpGetText(`${mockBase}/applications`);
+  const countStillVerifying = countApplicationKey(appsStillVerifying.body, VERIFY_FAULT_KEY);
+  assert(
+    stateWhileWaiting === 'verifying' && countStillVerifying === 1,
+    `verifying must never auto-resubmit (state=${stateWhileWaiting}, count=${countStillVerifying})`,
+  );
+  logStep(
+    'submit response lost -> verifying',
+    'state=verifying, approve button hidden, no auto resubmit, mock ATS persisted submission count=1',
+  );
+
+  await window.getByRole('button', { name: '只读核验（不会重复提交）' }).click();
+  await window.getByText('提交结果已核验成功', { exact: true }).waitFor({ timeout: 60000 });
+  const finalVerify = await window.evaluate(async (id) => {
+    const task = await window.applyAgent.getTask(id);
+    const apps = await window.applyAgent.listApplications({ limit: 100 });
+    const record = apps.ok ? apps.data.items.find((a) => a.task_id === id) : null;
+    return {
+      task: task.ok ? { state: task.data.state, revision: task.data.revision } : null,
+      application: record
+        ? { result: record.result, receipt_id: record.receipt_id, application_key: record.application_key }
+        : null,
+    };
+  }, verifyTaskId);
+  await assertNoCanary(window, 'verify succeeded page');
+  await capture(window, 'gate-d-02-verify-succeeded.png');
+  const appsAfterVerify = await httpGetText(`${mockBase}/applications`);
+  const countAfterVerify = countApplicationKey(appsAfterVerify.body, VERIFY_FAULT_KEY);
+  report.verifyingFlow = {
+    taskId: verifyTaskId,
+    verifyingState: verifyingState.state,
+    submissionCountBeforeVerify: countBeforeVerify,
+    submissionCountWhileVerifying: countStillVerifying,
+    submissionCountAfterVerify: countAfterVerify,
+    finalTask: finalVerify.task,
+    application: finalVerify.application,
+  };
+  assert(
+    finalVerify.task && finalVerify.task.state === 'succeeded',
+    `verify flow task not succeeded: ${JSON.stringify(finalVerify)}`,
+  );
+  assert(
+    finalVerify.application && finalVerify.application.result === 'verified_success',
+    `missing verified application record: ${JSON.stringify(finalVerify)}`,
+  );
+  assert(
+    countAfterVerify === 1,
+    `read-only verify must not create another submission (count=${countAfterVerify})`,
+  );
+  logStep(
+    'read-only verify succeeded without resubmission',
+    'state=succeeded, application=verified_success, mock ATS persisted submission count still 1',
+  );
+
   // --- 12) Final list + workbench screenshots, layout & console checks ---
   await navTo(window, 'tasks', '投递任务中心');
   await window.waitForFunction(() => document.querySelectorAll('.ant-table-row').length >= 1, null, {
     timeout: 15000,
   });
+  await assertNoCanary(window, 'final tasks list');
   await capture(window, '02-tasks.png');
+  await capture(window, 'gate-d-03-tasks-idempotency.png');
 
   await navTo(window, 'workbench', '求职工作台');
   await window.waitForFunction(() => document.querySelectorAll('.ag-list-row').length >= 1, null, {
@@ -635,6 +1134,7 @@ try {
   });
   const workbenchText = await window.locator('.ag-center-scroll').innerText();
   assert(workbenchText.includes('待处理事项'), 'workbench pending section missing');
+  await assertNoCanary(window, 'final workbench');
   await capture(window, '01-workbench.png');
   logStep('screenshots captured', report.screenshots.join(', '));
 
@@ -662,6 +1162,110 @@ try {
   assert(
     unexpectedConsoleErrors.length === 0,
     `renderer console errors: ${unexpectedConsoleErrors.join(' | ')}`,
+  );
+
+  // --- Top-frame navigation block probe (last: Chromium/Playwright may keep a prevented navigation pending) ---
+  securityProbeActive = true;
+  let navigationProbe;
+  try {
+    navigationProbe = await window.evaluate(async () => {
+      const hrefBefore = window.location.href;
+      try {
+        window.location.href = 'https://example.com/';
+      } catch {
+        // blocked navigation
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const remoteBlocked = window.location.href === hrefBefore;
+      try {
+        window.location.href = 'file:///C:/Windows/win.ini';
+      } catch {
+        // blocked navigation
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const fileBlocked = window.location.href === hrefBefore;
+      let anchorBlocked = false;
+      try {
+        const anchor = document.createElement('a');
+        anchor.href = 'https://evil.example/';
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        anchorBlocked = window.location.href === hrefBefore;
+      } catch {
+        anchorBlocked = window.location.href === hrefBefore;
+      }
+      return {
+        hrefBefore,
+        hrefAfter: window.location.href,
+        remoteBlocked,
+        fileBlocked,
+        anchorBlocked,
+      };
+    });
+  } finally {
+    securityProbeActive = false;
+  }
+  const postNavigationWindows = await electronApp.evaluate(({ BrowserWindow, webContents }) => ({
+    windowCount: BrowserWindow.getAllWindows().length,
+    webContentsCount: webContents.getAllWebContents().length,
+  }));
+  if (report.securityHardening) {
+    report.securityHardening.navigationProbe = navigationProbe;
+    report.securityHardening.postNavigation = postNavigationWindows;
+  }
+  assert(navigationProbe.remoteBlocked, 'remote navigation must be blocked');
+  assert(navigationProbe.fileBlocked, 'file:// navigation must be blocked');
+  assert(navigationProbe.anchorBlocked, 'anchor navigation to remote origin must be blocked');
+  assert(
+    postNavigationWindows.windowCount === 1 && postNavigationWindows.webContentsCount === 1,
+    `navigation probes must not create windows: ${JSON.stringify(postNavigationWindows)}`,
+  );
+  logStep(
+    'navigation/new-window boundary',
+    'remote/file/anchor navigation stayed on app://applyagent/index.html; window count still 1',
+  );
+
+  // --- Artifact / DOM / token zero-leak audit ---
+  const rendererLeaks = scanDirectoryForStrings(path.join(appDir, 'dist'), [
+    CANARY_ID,
+    CANARY_PHONE,
+    'Bearer ',
+    'Authorization',
+  ]);
+  const electronLeaks = scanDirectoryForStrings(path.join(appDir, 'dist-electron'), [
+    CANARY_ID,
+    CANARY_PHONE,
+  ]);
+  const appDataLeaks = scanDirectoryForStrings(appDataDir, [CANARY_ID, CANARY_PHONE]);
+  const mainLogText = mainLogs.join('');
+  const unredactedToken =
+    mainLogText.match(/Session Token \(local use only\):\s*(?!\[REDACTED\])\S+/g) ?? [];
+  const logCanaryLeaks = [CANARY_ID, CANARY_PHONE].filter((needle) => mainLogText.includes(needle));
+  const tokenRedactedLogged = mainLogText.includes('Session Token (local use only): [REDACTED]');
+  report.leakAudit = {
+    rendererBundleLeaks: rendererLeaks,
+    electronBundleLeaks: electronLeaks,
+    appDataLeaks,
+    mainLogCanaryLeaks: logCanaryLeaks,
+    unredactedTokenInMainLogs: unredactedToken.length,
+    tokenRedactedLogged,
+    domCanaryChecks:
+      'asserted across visited pages via assertNoCanary (body text + outerHTML + localStorage/sessionStorage + cookies)',
+  };
+  assert(rendererLeaks.length === 0, `renderer build leaked sensitive strings: ${rendererLeaks.join(', ')}`);
+  assert(electronLeaks.length === 0, `electron build leaked canary strings: ${electronLeaks.join(', ')}`);
+  assert(appDataLeaks.length === 0, `runtime app-data leaked canary strings: ${appDataLeaks.join(', ')}`);
+  assert(logCanaryLeaks.length === 0, `main logs leaked canary values: ${logCanaryLeaks.join(', ')}`);
+  assert(
+    unredactedToken.length === 0,
+    `unredacted session token leaked into main logs: ${unredactedToken[0]}`,
+  );
+  assert(tokenRedactedLogged, 'expected redacted session token line in main logs');
+  logStep(
+    'artifact & token leak audit',
+    'renderer/electron builds and app-data contain no canary/token; main logs redact session token',
   );
 
   // --- Shutdown and child-process cleanup verification ---
@@ -699,7 +1303,7 @@ try {
     // ignore close failure during error teardown
   }
 } finally {
-  const summaryPath = path.join(appDir, 'artifacts', 'gate-c-e2e-summary.json');
+  const summaryPath = path.join(appDir, 'artifacts', 'gate-d-e2e-summary.json');
   fs.mkdirSync(path.dirname(summaryPath), { recursive: true });
   fs.writeFileSync(summaryPath, JSON.stringify(report, null, 2), 'utf-8');
   console.log(`[e2e] summary: ${summaryPath}`);

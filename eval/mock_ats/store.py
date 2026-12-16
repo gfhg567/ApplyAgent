@@ -38,6 +38,8 @@ class FaultConfig:
     drop_response_delay_s: float = 2.0
     corrupt_readback_field: str | None = None
     fail_next_submit_http_500_without_saving: bool = False
+    # Application keys whose next persisted submission drops its response (desktop E2E fault injection).
+    drop_response_application_keys: set[str] = field(default_factory=set)
 
 
 class MockATSStore:
@@ -175,6 +177,17 @@ class MockATSStore:
         with self._lock:
             if self.faults.drop_next_submit_response:
                 self.faults.drop_next_submit_response = False
+                return True
+            return False
+
+    def should_drop_response_for(self, application_key: str) -> bool:
+        """Consume a post-save response-drop fault for a specific application key."""
+        with self._lock:
+            if self.faults.drop_next_submit_response:
+                self.faults.drop_next_submit_response = False
+                return True
+            if application_key in self.faults.drop_response_application_keys:
+                self.faults.drop_response_application_keys.discard(application_key)
                 return True
             return False
 
