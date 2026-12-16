@@ -1,8 +1,8 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 已验收封版并合入 `main`；正式启动 Sprint 02（Gate A 已批准）。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；进入 Sprint 03 Kickoff & Planning（Gate A）。
 
 ## 当前迭代
-Sprint 02 / In Review（`feat/s02-gate-d`，等待 Sprint 02 最终验收）；Sprint 01（`S01-01` ~ `S01-10`）全部 **Done** 并已合入 `main`（`v0.1.0-sprint01`）。
+Sprint 03 / Kickoff Planning（Gate A 待批准）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
 任务状态流转：Todo → In Progress → In Review → Done；Blocked 单独记录原因。Done 需负责人验收。
 
 ## 技术决策
@@ -89,8 +89,8 @@ Sprint 02 / In Review（`feat/s02-gate-d`，等待 Sprint 02 最终验收）；S
 
 ### Sprint 02 Gate D（S02-08 ~ S02-09）
 - **日期 / 任务 ID / 状态 / commit**：
-  - 2026-12-16 / `S02-08` / `In Review` / `0456eb3`
-  - 2026-12-16 / `S02-09` / `In Review` / `254ae3f`
+  - 2026-12-16 / `S02-08` / `Done` / `0456eb3`
+  - 2026-12-16 / `S02-09` / `Done` / `254ae3f`
 - **实际改动与设计依据**：
   - **`S02-08`（`0456eb3`）**：清理 `backend/app/memory/resolver.py` 冗余 import；实现 Sprint 02 15 项独立验收套件 `eval/suites/sprint02.py`（完整覆盖 **V01-V02 / P01-P03 / M01-M05 / C01-C02 / A01-A02 / REG-S01**，含 Windows Credential Manager 实时往返 smoke 检查、全盘磁盘/WAL/Vault/FTS5/报告 canary 零泄漏防火墙），扩展 `eval/run.py` 支持 `--suite sprint02`，补充自动化回归 `tests/e2e/test_sprint02_eval.py`。
   - **`S02-09`（`254ae3f`）**：升级 `backend/app/api/cli.py` 新增 `--mode sprint02` 双岗有界面演示（保留 `--mode sprint01` 100% 兼容）：端到端展示合成中文 PDF 解析 → AES-256-GCM 加密私密库 → 档案 v2 修订 → 岗位 A `waiting_human` 人工补充并存为长期记忆 → 重复投递预警 → 岗位 B 零提问自动复用 + `job_scope` 城市隔离 + 内存解密上传加密简历 → 独立 Oracle 核验与零 canary 磁盘审计；补充 `tests/e2e/test_sprint02_cli.py`（双岗提交 + 取消次岗不提交双分支）；同步更新 `README.md` 与 `eval/reports/sprint01_report.{md,json}`、`eval/reports/sprint02_report.{md,json}`。
@@ -100,4 +100,4 @@ Sprint 02 / In Review（`feat/s02-gate-d`，等待 Sprint 02 最终验收）；S
   - 全量自动化回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **56 passed, 0 failed, 0 skipped**（耗时 `128.90s`）
   - 报告敏感信息审计：`eval/reports/` 全部 4 份 JSON/MD 文件 canary 泄漏 = **0**
 - **遗留问题与下一步**：Sprint 02 全部任务（`S02-01` ~ `S02-07` Done，`S02-08` ~ `S02-09` In Review）已完成验收准备；待负责人确认通过后标记 `S02-08`/`S02-09` 为 **Done**、按授权合并 `main`（`v0.2.0-sprint02`）并启动 Sprint 03。
-- **评审结论 / 验收人**：待负责人进行 Sprint 02 最终验收。
+- **评审结论 / 验收人**：已由项目负责人批准通过 Sprint 02 最终验收，标记 `S02-08`、`S02-09` 为 **Done**，合并至 `main` 并打标签 `v0.2.0-sprint02`，启动 Sprint 03 规划。
