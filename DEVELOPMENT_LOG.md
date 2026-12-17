@@ -530,3 +530,27 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 后端定向回归（`test_ai_chat + test_agent_panel_overlay + test_real_site_authorization + test_task_pool_concurrency + test_providers_and_context`）→ **17 passed**。
   - 桌面端：`typecheck` 通过、`vitest` **36 passed**、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`bridge methods=53`，新增右侧 AI 助手常驻面板断言；E2E 中 `提交结果待核验` 等待改为限定 `.ag-center-scroll` 避免右侧 Agent 面板文本提前命中）。
 - **说明与下一步**：桌面端右侧面板与投递网页内浮层均只展示脱敏动作与对话，不会绕过登录/验证码或自动提交；真实站点浮层仅在 `--real-site-pilot` 任务的浏览器标签页注入。AI 模型仍需在「模型设置」启用云端 API（推荐）或本地/混合模型；未配置时仍可看到 Agent 实时动作与任务进度。
+
+### 右侧对话 ↔ 人工请求闭环：验证码/登录/缺失信息直接在对话中处理（2026-12-17）
+
+- **依据**：负责人确认按面灵模式落地方案第一步「先打通右侧对话与人工请求的闭环」：需要验证码/登录/补充信息时直接在右侧对话框问用户，用户回答后继续执行，不必跳到人工介入页。
+- **后端识别与元数据**（`agent/graph.py`、`agent/state.py`、`api/server.py`、`api/runtime.py`）：
+  - 新增 `detect_takeover_interaction(obs, req_kind)`：登录页标记为 `manual`（网页内本人登录后点我已完成）；验证码页检测是否存在「短信验证码」输入框且带有「发送/获取验证码」按钮、手机号字段或短信/手机标签，满足则标记为 `sms_code`，否则（图形/滑块/安全校验）保持 `manual`；写入 `AgentState.pending_interaction` 并持久化到 `human_requests.question_schema_json.interaction`，同时生成对应中文问题文案。
+  - 任务请求列表、集中人工收件箱与网页浮层快照均返回 `interaction`、`question`、`suggested_answer`；浮层快照新增任务 `revision`。
+  - `AppRuntime` 新增 `handle_task_panel_action`、`continue_takeover_from_panel`、`answer_human_from_panel`、`submit_verification_code_from_panel`：
+    - 文本回答：与人工介入页一致写入 AI 记忆（敏感字段自动按 private 加密保存、支持仅本次 task_only）、解析请求并重新排队/自动开始任务；
+    - 登录/人工验证：解析 takeover 请求并重新开始任务（不写入记忆）；
+    - 短信验证码：校验 4-8 位字母数字，调用浏览器会话把用户提供的验证码填入页面验证码输入框并尝试点击「登录/验证/确定/确认/继续/下一步」类安全按钮（明确跳过「发送/获取/重新发送」按钮，不触碰最终申请提交）；填入成功并提交后解析请求并继续任务；若页面未找到可安全点击的按钮则保留请求并提示用户在网页点击验证/登录后点「我已完成」；验证码仅作一次性页面填写，不进入记忆、事件、聊天记录或日志；
+  - 新增接口 `POST /api/v1/tasks/{task_id}/verification-code`（`VerificationCodeRequest{code,request_id?,expected_revision}`）；原有 `/answers` 继续拒绝 login/captcha 请求。
+- **浏览器网页内浮层**（`browser/agent_panel.py`、`browser/shared.py`、`tasks/worker.py`）：
+  - 新增 `apply_verification_code_in_page(session, code)`（在可见页面定位验证码输入框并 `fill`，安全匹配确认按钮点击，不记录验证码）与 `TaskPoolWorker.apply_verification_code`（会话不存在时返回友好提示）。
+  - 浮层新增 `.reqs` 人工请求卡片区域：登录/图形验证码显示「我已完成」；短信验证码显示输入框 +「提交验证码」+「我已完成」并注明一次性不保存；缺失字段/开放题显示预填 AI 草稿的多行输入、「仅本次不记住」勾选与「提交回答」；提交后通过 `TaskPanelBridge` 的 `continue_takeover` / `submit_code` / `answer` 动作在 executor 线程调用后端，成功后立即刷新并隐藏卡片，失败在卡片内显示错误且保留输入草稿（轮询不再清空正在输入的内容）。
+- **桌面端右侧 AI 面板**（`RightPanel.tsx`、`protocol.ts`/`preload.ts`/`ipc.ts`、`global.css`）：
+  - 待处理请求不再只是顶部提醒，而是以对话卡片直接插入右侧时间线：支持登录/人工验证「打开页面 / 我已完成」、短信验证码「提交验证码」、缺失字段/开放题直接填写并提交（默认自动记入 AI 记忆，可勾选仅本次不记住），提交成功后自动刷新任务、请求、对话与人工收件箱并继续执行。
+  - 新增白名单 IPC `ag:tasks.submitVerification`（通道 53→54，严格校验 4-8 位字母数字验证码、请求 ID 与 expected_revision），类型与校验单测同步。
+- **验证**：
+  - 新增 `tests/integration/test_human_panel_loop.py` **3 passed**：验证码类型识别（短信/图形/登录）、真实本地页面上验证码填框并点击确认按钮且不会点击「发送验证码」、无输入框页面失败提示、右侧动作闭环（文本回答写入记忆并继续、登录确认继续、短信验证码一次性填写且不落记忆/事件/对话、图形验证码拒绝走验证码接口、非法验证码校验）。
+  - `tests/integration/test_agent_panel_overlay.py` 扩展后通过：浮层展示短信验证码卡片，在 Shadow DOM 卡片输入验证码并点击提交，桥接收到 `submit_code` 动作后卡片消失。
+  - 后端定向回归（`test_human_panel_loop + test_agent_panel_overlay + test_real_site_authorization + test_langgraph_hybrid_agent + test_profile_autofill + test_login_takeover + test_task_pool_concurrency + test_providers_and_context`）→ **27 passed**。
+  - 桌面端：`typecheck` 通过、`vitest` **36 passed**、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`bridge methods=54`）。
+- **说明与下一步**：图形/滑块验证码仍必须由本人在可见网页中完成；短信验证码由用户本人提供并仅用于本次填写，不保存不记忆；最终提交仍逐任务人工审核授权。下一步按计划实现投递清单与一键批量投递。

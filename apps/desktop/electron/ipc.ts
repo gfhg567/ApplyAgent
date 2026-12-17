@@ -108,6 +108,25 @@ function parseTaskCreate(raw: unknown): Record<string, unknown> {
   return out;
 }
 
+function parseVerificationCodeInput(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'verification code input');
+  const code = V.assertString(r.code, 'code', { min: 4, max: 8 }).trim();
+  if (!/^[A-Za-z0-9]{4,8}$/.test(code)) {
+    throw new V.BridgeValidationError('code must be 4-8 letters or digits');
+  }
+  const out: Record<string, unknown> = {
+    code,
+    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', {
+      min: 0,
+      max: MAX_REVISION,
+    }),
+  };
+  if (r.request_id !== undefined && r.request_id !== null) {
+    out.request_id = V.assertId(r.request_id, 'request_id');
+  }
+  return out;
+}
+
 function parseChatSend(raw: unknown): Record<string, unknown> {
   const r = V.assertRecord(raw, 'chat message');
   const out: Record<string, unknown> = {
@@ -782,6 +801,15 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
       const expected = parseExpectedRevision(rawInput);
       return client.request('POST', `/api/v1/tasks/${pathId(id)}/takeover/continue`, {
         body: { expected_revision: expected },
+      });
+    }),
+  );
+
+  handle(IPC.tasksSubmitVerification, (_e, rawId, rawInput) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'taskId');
+      return client.request('POST', `/api/v1/tasks/${pathId(id)}/verification-code`, {
+        body: parseVerificationCodeInput(rawInput),
       });
     }),
   );

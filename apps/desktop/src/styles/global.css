@@ -1676,3 +1676,46 @@ select {
   padding: 8px 12px;
   font-size: 10.5px;
 }
+
+.ag-agent-requests {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ag-agent-req-card {
+  border: 1px solid #fcd34d;
+  background: #fffbeb;
+  border-radius: 9px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ag-agent-req-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #92400e;
+}
+
+.ag-agent-req-text {
+  font-size: 11.5px;
+  color: #3f3f46;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ag-agent-req-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ag-agent-req-hint {
+  font-size: 10.5px;
+  color: #a1a1aa;
+  line-height: 1.4;
+}

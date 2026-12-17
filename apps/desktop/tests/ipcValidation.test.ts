@@ -90,7 +90,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(53);
+    expect(channels).toHaveLength(54);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -241,6 +241,17 @@ describe('IPC malicious / out-of-range / oversized input rejection', () => {
     await expectInvalid(h, IPC.chatSendMessage, { content: '你好', task_id: '../secrets' });
     await expectInvalid(h, IPC.chatSendMessage, { content: 123 });
     await expectInvalid(h, IPC.tasksGetChat, '../tasks');
+    for (const bad of [
+      { code: '123', expected_revision: 1 },
+      { code: '123456789', expected_revision: 1 },
+      { code: 'abc def', expected_revision: 1 },
+      { code: '12ab-', expected_revision: 1 },
+      { code: '123456', expected_revision: -1 },
+      { code: '123456', expected_revision: 1, request_id: '../bad' },
+      { code: 123456, expected_revision: 1 },
+    ]) {
+      await expectInvalid(h, IPC.tasksSubmitVerification, 'task-abc123', bad);
+    }
 
     // answers
     await expectInvalid(h, IPC.tasksAnswer, 'task-1', { request_id: 'req-1', answer: '' }, VALID_KEY);
@@ -521,6 +532,20 @@ describe('IPC valid request mapping and envelope hygiene', () => {
       method: 'GET',
       path: '/api/v1/tasks/task-abc123/chat',
     });
+    await h.invoke(IPC.tasksSubmitVerification, 'task-abc123', {
+      code: '123456',
+      request_id: 'req-1',
+      expected_revision: 3,
+      evil_extra: 'x',
+    });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/tasks/task-abc123/verification-code',
+      opts: {
+        body: { code: '123456', request_id: 'req-1', expected_revision: 3 },
+      },
+    });
+    expect(JSON.stringify(h.calls.at(-1))).not.toContain('evil_extra');
 
     await h.invoke(IPC.tasksGet, 'task-abc123');
     expect(h.calls.at(-1)).toMatchObject({ method: 'GET', path: '/api/v1/tasks/task-abc123' });

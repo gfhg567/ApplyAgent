@@ -496,8 +496,23 @@ export interface HumanRequest {
   remember_scope: string | null;
   created_at: string;
   resolved_at: string | null;
+  interaction?: string;
   question?: string;
   suggested_answer?: string;
+}
+
+export interface SubmitVerificationCodeInput {
+  code: string;
+  request_id?: string | null;
+  expected_revision: number;
+}
+
+export interface SubmitVerificationCodeResult {
+  task_id: string;
+  state: TaskState;
+  revision: number;
+  request_id: string;
+  request_status: string;
 }
 
 export interface HumanInboxItem extends TaskDetail {
@@ -682,6 +697,10 @@ export interface ApplyAgentBridge {
     taskId: string,
     input: ExpectedRevisionInput,
   ): Promise<ApiResult<TakeoverContinueResult>>;
+  submitVerificationCode(
+    taskId: string,
+    input: SubmitVerificationCodeInput,
+  ): Promise<ApiResult<SubmitVerificationCodeResult>>;
   openTakeoverWindow(taskId: string): Promise<ApiResult<TakeoverOpenResult>>;
   clearTakeoverSession(profile?: string): Promise<ApiResult<TakeoverClearResult>>;
   getTaskReview(taskId: string): Promise<ApiResult<ReviewSnapshot>>;
@@ -753,6 +772,7 @@ export const IPC = {
   tasksListRequests: 'ag:tasks.listRequests',
   tasksAnswer: 'ag:tasks.answer',
   tasksTakeoverContinue: 'ag:tasks.takeoverContinue',
+  tasksSubmitVerification: 'ag:tasks.submitVerification',
   tasksTakeoverOpen: 'ag:tasks.takeoverOpen',
   takeoverClearSession: 'ag:takeover.clearSession',
   tasksGetReview: 'ag:tasks.getReview',

@@ -41,6 +41,7 @@ from backend.app.api.schemas import (
     ProfileRevisionConfirmRequest,
     ReviewApproveRequest,
     TaskCreateRequest,
+    VerificationCodeRequest,
 )
 from backend.app.api.security import LocalSecurityMiddleware
 from backend.app.config import AppConfig
@@ -1011,6 +1012,10 @@ def create_app(
                         "status": r.status,
                         "remember_scope": r.remember_scope,
                         "created_at": r.created_at,
+                        "interaction": str(
+                            (r.question_schema or {}).get("interaction")
+                            or ("manual" if r.kind in ("login", "captcha") else "text")
+                        ),
                         "question": runtime.redaction.sanitize_text(
                             str((r.question_schema or {}).get("question") or "")
                         ),
@@ -1094,6 +1099,10 @@ def create_app(
                     "remember_scope": r.remember_scope,
                     "created_at": r.created_at,
                     "resolved_at": r.resolved_at,
+                    "interaction": str(
+                        (r.question_schema or {}).get("interaction")
+                        or ("manual" if r.kind in ("login", "captcha") else "text")
+                    ),
                     "question": runtime.redaction.sanitize_text(
                         str((r.question_schema or {}).get("question") or "")
                     ),
@@ -1211,6 +1220,17 @@ def create_app(
             return JSONResponse(status_code=202, content=body)
 
     # --- Login / Captcha Human Takeover (S05-02 / BOSS-L01 / BOSS-L02) ---
+
+    @app.post("/api/v1/tasks/{task_id}/verification-code", status_code=202)
+    def submit_verification_code(task_id: str, req: VerificationCodeRequest):
+        runtime.store.get_task(task_id)
+        result = runtime.submit_verification_code_from_panel(
+            task_id,
+            code=req.code,
+            request_id=req.request_id,
+            expected_revision=req.expected_revision,
+        )
+        return result
 
     @app.post("/api/v1/tasks/{task_id}/takeover/continue", status_code=202)
     def continue_takeover(task_id: str, req: ExpectedRevisionRequest):

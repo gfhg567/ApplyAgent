@@ -64,6 +64,74 @@ from backend.app.providers.schemas import (
 from backend.app.tasks.executor import SEMANTIC_FIELD_MAP, ExecutionOutcome
 from backend.app.tasks.review import ReviewManager
 
+_CAPTCHA_FIELD_RE = re.compile(
+    r"(验证码|图形码|校验码|短信码|手机验证码|captcha|verification\s*code|verifycode|vcode|smscode|sms\s*code)",
+    re.IGNORECASE,
+)
+_SMS_SEND_HINT_RE = re.compile(r"(短信|手机|发送验证码|获取验证码|重新发送|重新获取|sms|phone)", re.IGNORECASE)
+_SMS_CODE_META_RE = re.compile(r"(短信|手机|sms|phone|mobile)", re.IGNORECASE)
+
+
+def detect_takeover_interaction(
+    obs: PageObservation, req_kind: str
+) -> tuple[str, str, str]:
+    """Classify a login/captcha pause into (interaction, field_label, question).
+
+    interaction:
+    - 'sms_code': page exposes a text verification-code input that can be filled with a
+      user-provided one-time code (never solved/bypassed automatically; code is transient);
+    - 'manual': user must complete login/image-captcha in the visible browser, then confirm.
+    """
+    if req_kind == "login":
+        return (
+            "manual",
+            "网站登录",
+            "请在可见网页中完成登录（扫码或账号登录），完成后点击「我已完成」",
+        )
+    code_input: ObservedElement | None = None
+    for el in obs.elements:
+        if not el.visible or el.disabled or el.is_submit_like:
+            continue
+        if el.role in ("button", "link", "file_input"):
+            continue
+        meta = " ".join(filter(None, [el.label, el.name_attr, el.section_hint]))
+        if _CAPTCHA_FIELD_RE.search(meta):
+            code_input = el
+            break
+    has_send_button = any(
+        el.visible
+        and not el.disabled
+        and el.role in ("button", "link")
+        and _SMS_SEND_HINT_RE.search(el.label or "")
+        for el in obs.elements
+    )
+    has_phone_input = any(
+        el.visible
+        and el.tag in ("input", "textarea")
+        and _SMS_CODE_META_RE.search(" ".join(filter(None, [el.label, el.name_attr])))
+        for el in obs.elements
+    )
+    sms_label_hint = code_input is not None and bool(
+        _SMS_CODE_META_RE.search(
+            " ".join(filter(None, [code_input.label, code_input.name_attr]))
+        )
+    )
+    if code_input is not None and (has_send_button or has_phone_input or sms_label_hint):
+        label = (code_input.label or "短信验证码").strip()[:40]
+        if "码" not in label:
+            label = "短信验证码"
+        return (
+            "sms_code",
+            label,
+            f"请输入手机收到的验证码（{label}），验证码仅用于本次页面填写，不会保存到记忆或日志",
+        )
+    return (
+        "manual",
+        "验证码/安全校验",
+        "页面需要完成验证码或安全校验，请在可见网页中完成后点击「我已完成」",
+    )
+
+
 # Open-ended/subjective question hints used only when the deterministic profile map is absent.
 _OPEN_QUESTION_HINT = re.compile(
     r"(自我评价|自我介绍|个人优势|优势特长|为什么|为何|申请理由|求职动机|职业规划|"
@@ -682,11 +750,15 @@ class HybridLangGraphAgent:
 
         if obs.page_kind in (PageKind.LOGIN, PageKind.CAPTCHA):
             req_k = "captcha" if obs.page_kind == PageKind.CAPTCHA else "login"
+            interaction, label, question = detect_takeover_interaction(obs, req_k)
             updates.update(
                 {
                     "pending_request_kind": req_k,
                     "pending_field_key": f"portal_{req_k}",
-                    "pending_field_label": "验证码处理" if req_k == "captcha" else "网站登录",
+                    "pending_field_label": label,
+                    "pending_question": question,
+                    "pending_suggestion": None,
+                    "pending_interaction": interaction,
                     "next_route": "human",
                 }
             )
@@ -1126,6 +1198,10 @@ class HybridLangGraphAgent:
             question_schema["question"] = question
         if suggestion:
             question_schema["suggested_answer"] = suggestion
+        interaction = str(state.get("pending_interaction") or "").strip()
+        if not interaction:
+            interaction = "manual" if req_kind in ("login", "captcha") else "text"
+        question_schema["interaction"] = interaction
         req = self._store.create_or_get_human_request(
             task_id=task.id,
             request_key=request_key,
@@ -1165,6 +1241,7 @@ class HybridLangGraphAgent:
             "pending_request_kind": None,
             "pending_question": None,
             "pending_suggestion": None,
+            "pending_interaction": None,
             "no_progress_count": 0,
             "next_route": "initialize" if not state["navigated"] else "observe",
         }

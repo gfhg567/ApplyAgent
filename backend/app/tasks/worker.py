@@ -113,6 +113,7 @@ class TaskPoolWorker:
         origin_authorized: Callable[[str], bool] | None = None,
         panel_state_provider: Callable[[str], dict[str, object]] | None = None,
         task_chat_handler: Callable[..., dict[str, object]] | None = None,
+        panel_action_handler: Callable[[str, str, dict[str, object]], dict[str, object]] | None = None,
     ) -> None:
         self._store = store
         self._resolver = resolver
@@ -129,6 +130,7 @@ class TaskPoolWorker:
         self._origin_authorized = origin_authorized
         self._panel_state_provider = panel_state_provider
         self._task_chat_handler = task_chat_handler
+        self._panel_action_handler = panel_action_handler
         self._max_concurrent_tasks = max(1, int(self._config.max_concurrent_tasks))
 
         self._lock = threading.RLock()
@@ -633,6 +635,7 @@ class TaskPoolWorker:
             ):
                 from backend.app.browser.agent_panel import TaskPanelBridge
 
+                handler = self._panel_action_handler
                 panel_bridge = TaskPanelBridge(
                     task_id=task.id,
                     poll_state=self._panel_state_provider,
@@ -640,6 +643,11 @@ class TaskPoolWorker:
                         content=content,
                         conversation_id=conversation_id,
                         task_id=task.id,
+                    ),
+                    handle_action=(
+                        (lambda action, payload: handler(task.id, action, payload))
+                        if handler is not None
+                        else None
                     ),
                 )
             session = SharedBrowserSession(
@@ -682,6 +690,31 @@ class TaskPoolWorker:
             )
             self._sessions[task.id] = ctx
             return ctx
+
+    def apply_verification_code(self, task_id: str, code: str) -> dict[str, object]:
+        """Fill a user-provided verification code into the task's visible page (transient only)."""
+        with self._session_lock:
+            ctx = self._sessions.get(task_id)
+        if ctx is None or not ctx.session.is_open:
+            return {
+                "ok": False,
+                "submitted": False,
+                "message": "浏览器页面未打开或已关闭，请在可见网页中手动完成验证",
+            }
+        try:
+            ctx.session.set_human_input_armed(True)
+            from backend.app.browser.agent_panel import apply_verification_code_in_page
+
+            return apply_verification_code_in_page(ctx.session, code)
+        except Exception as exc:
+            self.last_worker_error = self._redaction.sanitize_text(
+                f"{type(exc).__name__}: {exc}"
+            )
+            return {
+                "ok": False,
+                "submitted": False,
+                "message": "验证码填入失败，请在可见网页中手动完成验证",
+            }
 
     def _close_session(self, task_id: str) -> None:
         with self._session_lock:

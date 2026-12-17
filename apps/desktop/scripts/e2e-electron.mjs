@@ -385,13 +385,14 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 53 &&
+    security.bridgeKeys.length === 54 &&
       security.bridgeKeys.includes('getLlmSettings') &&
       security.bridgeKeys.includes('updateLlmSettings') &&
       security.bridgeKeys.includes('testLlmConnection') &&
       security.bridgeKeys.includes('getAuthorizedSites') &&
       security.bridgeKeys.includes('revokeAuthorizedSite') &&
       security.bridgeKeys.includes('getTaskChat') &&
+      security.bridgeKeys.includes('submitVerificationCode') &&
       security.bridgeKeys.includes('listChatConversations') &&
       security.bridgeKeys.includes('getChatConversation') &&
       security.bridgeKeys.includes('sendChatMessage') &&

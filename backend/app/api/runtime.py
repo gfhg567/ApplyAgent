@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from typing import Any
 from urllib.parse import urlsplit
@@ -12,7 +13,12 @@ from backend.app.chat.context import build_chat_context_summary
 from backend.app.chat.service import CHAT_SYSTEM_PROMPT, ChatService
 from backend.app.config import AppConfig
 from backend.app.tasks.agent_activity import STATE_LABELS_ZH, build_task_activity
-from backend.app.domain.exceptions import ApplyAgentError
+from backend.app.domain.exceptions import (
+    ApplyAgentError,
+    InvalidStateTransitionError,
+    RevisionConflictError,
+)
+from backend.app.domain.models import SensitivityLevel
 from backend.app.memory.memory_service import MemoryService
 from backend.app.memory.profile_entries import ProfileFillContext, build_profile_fill_context
 from backend.app.memory.profile_service import ProfileService
@@ -114,6 +120,7 @@ class AppRuntime:
             origin_authorized=self.is_real_site_origin_authorized,
             panel_state_provider=self.build_task_agent_panel,
             task_chat_handler=self.chat_with_ai,
+            panel_action_handler=self.handle_task_panel_action,
         )
 
     def is_real_site_origin_authorized(self, origin: str) -> bool:
@@ -261,6 +268,7 @@ class AppRuntime:
             "task_id": task.id,
             "state": task.state.value,
             "state_label": STATE_LABELS_ZH.get(task.state.value, task.state.value),
+            "revision": task.revision,
             "company": job.company_name if job else "",
             "title": job.title if job else "",
             "error_code": task.error_code,
@@ -272,6 +280,10 @@ class AppRuntime:
                     "field_key": req.field_key,
                     "field_label": req.field_label,
                     "required": req.required,
+                    "interaction": str(
+                        (req.question_schema or {}).get("interaction")
+                        or ("manual" if req.kind in ("login", "captcha") else "text")
+                    ),
                     "question": str((req.question_schema or {}).get("question") or ""),
                     "suggested_answer": str(
                         (req.question_schema or {}).get("suggested_answer") or ""
@@ -286,6 +298,253 @@ class AppRuntime:
             "messages": chat_messages,
         }
         return self.redaction.sanitize_payload(payload)
+
+    # --- Right-dock / browser-overlay human-in-the-loop actions ---
+
+    def handle_task_panel_action(
+        self, task_id: str, action: str, payload: dict[str, Any]
+    ) -> dict[str, object]:
+        if action == "continue_takeover":
+            return {
+                "ok": True,
+                "data": self.continue_takeover_from_panel(task_id),
+            }
+        if action == "answer":
+            request_id = str(payload.get("request_id") or "")
+            answer = str(payload.get("answer") or "")
+            remember_scope = str(payload.get("remember_scope") or "profile")
+            return {
+                "ok": True,
+                "data": self.answer_human_from_panel(
+                    task_id,
+                    request_id=request_id,
+                    answer=answer,
+                    remember_scope=remember_scope,
+                ),
+            }
+        if action == "submit_code":
+            request_id = payload.get("request_id")
+            code = str(payload.get("code") or "")
+            return {
+                "ok": True,
+                "data": self.submit_verification_code_from_panel(
+                    task_id,
+                    code=code,
+                    request_id=str(request_id) if request_id else None,
+                ),
+            }
+        raise ApplyAgentError(
+            code="INVALID_INPUT",
+            safe_message="不支持的对话操作",
+            retryable=False,
+        )
+
+    def continue_takeover_from_panel(self, task_id: str) -> dict[str, object]:
+        """Confirm manual login/captcha completion from the right chat dock or page overlay."""
+        task = self.store.get_task(task_id)
+        if task.state.value != "waiting_human":
+            raise InvalidStateTransitionError(
+                f"Only 'waiting_human' tasks can continue takeover (actual={task.state.value})"
+            )
+        pending = self.store.list_human_requests(task_id, status="pending")
+        takeover_req = next(
+            (req for req in pending if req.kind in ("login", "captcha")), None
+        )
+        if takeover_req is None:
+            raise InvalidStateTransitionError("当前没有待确认的登录或验证码请求")
+        resolved, queued = self.store.resolve_human_request(
+            task_id=task_id,
+            request_id=takeover_req.id,
+            answer_ref=f"takeover:{takeover_req.field_key}",
+            remember_scope="task_only",
+            expected_task_revision=task.revision,
+        )
+        claimed = self.worker.request_start(task_id, expected_revision=queued.revision)
+        return {
+            "task_id": claimed.id,
+            "state": claimed.state.value,
+            "revision": claimed.revision,
+            "request_id": resolved.id,
+            "request_status": resolved.status,
+        }
+
+    def answer_human_from_panel(
+        self,
+        task_id: str,
+        *,
+        request_id: str,
+        answer: str,
+        remember_scope: str = "profile",
+    ) -> dict[str, object]:
+        """Answer a missing-field/open-question request directly from the chat dock/overlay."""
+        safe_answer = self.redaction.sanitize_text((answer or "").strip())[:4000]
+        if not safe_answer:
+            raise ApplyAgentError(
+                code="INVALID_INPUT", safe_message="请输入回答内容", retryable=False
+            )
+        if remember_scope not in ("task_only", "job_scope", "profile"):
+            raise ApplyAgentError(
+                code="INVALID_INPUT", safe_message="不支持的保存范围", retryable=False
+            )
+        task = self.store.get_task(task_id)
+        all_reqs = self.store.list_human_requests(task_id)
+        target = next((req for req in all_reqs if req.id == request_id), None)
+        if target is None:
+            raise ApplyAgentError(
+                code="RESOURCE_NOT_FOUND",
+                safe_message=f"Human request '{request_id}' not found",
+            )
+        if target.kind in ("login", "captcha"):
+            raise InvalidStateTransitionError(
+                "登录/验证码请求请在右侧对话框使用验证码或「我已完成」处理"
+            )
+        if target.status == "resolved":
+            return {
+                "task_id": task.id,
+                "request_id": target.id,
+                "request_status": target.status,
+                "state": task.state.value,
+                "revision": task.revision,
+            }
+        if target.status != "pending":
+            raise InvalidStateTransitionError(
+                f"Human request '{request_id}' is not pending (status={target.status})"
+            )
+        meta = f"{target.field_key} {target.field_label}".lower()
+        sensitive = any(
+            keyword in meta
+            for keyword in (
+                "password",
+                "密码",
+                "验证码",
+                "captcha",
+                "身份证",
+                "id_number",
+                "手机",
+                "电话",
+                "phone",
+                "银行",
+                "证件",
+                "passport",
+                "ssn",
+            )
+        )
+        sensitivity = SensitivityLevel.PRIVATE if sensitive else SensitivityLevel.PUBLIC
+        scope_id = (
+            "global"
+            if remember_scope == "profile"
+            else (task.job_ref if remember_scope == "job_scope" else task_id)
+        )
+        source_ref = f"human_answer:{task_id}:{request_id}"
+        self.memory.write_memory(
+            mem_key=target.field_key,
+            kind="private" if sensitivity.value != "public" else "preference",
+            value=safe_answer,
+            scope_type=remember_scope,
+            scope_id=scope_id,
+            source_ref=source_ref,
+            sensitivity=sensitivity,
+            confirm=True,
+            allow_overwrite=True,
+        )
+        resolved, updated = self.store.resolve_human_request(
+            task_id=task_id,
+            request_id=request_id,
+            answer_ref=f"live:{target.field_key}",
+            remember_scope=remember_scope,
+            expected_task_revision=task.revision,
+        )
+        claimed = None
+        if updated.state.value == "queued":
+            claimed = self.worker.request_start(
+                task_id, expected_revision=updated.revision
+            )
+        final = claimed or updated
+        return {
+            "task_id": final.id,
+            "request_id": resolved.id,
+            "request_status": resolved.status,
+            "state": final.state.value,
+            "revision": final.revision,
+        }
+
+    def submit_verification_code_from_panel(
+        self,
+        task_id: str,
+        *,
+        code: str,
+        request_id: str | None = None,
+        expected_revision: int | None = None,
+    ) -> dict[str, object]:
+        """Fill a user-provided one-time SMS/verification code into the page and continue.
+
+        The code is never stored, logged, or written to memory/AI chat. It is only used for
+        this single page fill; image/slider captchas still require manual browser handling.
+        """
+        cleaned = (code or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9]{4,8}", cleaned):
+            raise ApplyAgentError(
+                code="INVALID_INPUT",
+                safe_message="请输入 4-8 位数字或字母验证码",
+                retryable=False,
+            )
+        task = self.store.get_task(task_id)
+        if expected_revision is not None and task.revision != expected_revision:
+            raise RevisionConflictError(
+                f"Expected revision {expected_revision}, got {task.revision}"
+            )
+        if task.state.value != "waiting_human":
+            raise InvalidStateTransitionError(
+                f"Only 'waiting_human' tasks can submit verification codes (actual={task.state.value})"
+            )
+        pending = self.store.list_human_requests(task_id, status="pending")
+        target = next(
+            (
+                req
+                for req in pending
+                if (request_id is None or req.id == request_id)
+                and req.kind in ("captcha", "login")
+            ),
+            None,
+        )
+        if target is None:
+            raise InvalidStateTransitionError("当前没有待提交的验证码请求")
+        interaction = str((target.question_schema or {}).get("interaction") or "")
+        if interaction != "sms_code":
+            raise InvalidStateTransitionError(
+                "当前页面需要图形/安全验证码，请在可见网页中由本人完成"
+            )
+        result = self.worker.apply_verification_code(task_id, cleaned)
+        if not result.get("ok"):
+            raise ApplyAgentError(
+                code="VERIFICATION_FILL_FAILED",
+                safe_message=str(result.get("message") or "验证码填写失败"),
+                retryable=False,
+            )
+        if not result.get("submitted"):
+            raise ApplyAgentError(
+                code="VERIFICATION_NEEDS_CONFIRM",
+                safe_message=str(
+                    result.get("message")
+                    or "验证码已填入页面，请在网页中点击验证/登录按钮后点击「我已完成」"
+                ),
+                retryable=False,
+            )
+        resolved, queued = self.store.resolve_human_request(
+            task_id=task_id,
+            request_id=target.id,
+            answer_ref=f"takeover:{target.field_key}",
+            remember_scope="task_only",
+            expected_task_revision=task.revision,
+        )
+        claimed = self.worker.request_start(task_id, expected_revision=queued.revision)
+        return {
+            "task_id": claimed.id,
+            "request_id": resolved.id,
+            "request_status": resolved.status,
+            "state": claimed.state.value,
+            "revision": claimed.revision,
+        }
 
     def _build_field_map_for_task(self, task: TaskRecord) -> dict[str, tuple[str, str]] | None:
         ref = task.profile_fixture_ref or ""

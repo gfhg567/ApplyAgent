@@ -50,16 +50,33 @@ def test_agent_panel_overlay_mounts_shows_agent_steps_and_chats(tmp_path: Path) 
             allow_explicit_loopback=True,
         )
         sent: list[tuple[str, str | None]] = []
+        actions: list[tuple[str, dict[str, object]]] = []
+        resolved = {"value": False}
 
         def poll_state(task_id: str) -> dict[str, object]:
             assert task_id == "task-demo"
             return {
                 "task_id": task_id,
-                "state": "running",
-                "state_label": "正在自动填写",
+                "state": "waiting_human" if not resolved["value"] else "running",
+                "state_label": "等待你处理" if not resolved["value"] else "正在自动填写",
+                "revision": 3,
                 "company": "星海科技",
                 "title": "后端工程师",
-                "pending_requests": [],
+                "pending_requests": (
+                    []
+                    if resolved["value"]
+                    else [
+                        {
+                            "request_id": "req-sms-1",
+                            "kind": "captcha",
+                            "interaction": "sms_code",
+                            "field_label": "短信验证码",
+                            "question": "请输入手机收到的验证码",
+                            "suggested_answer": "",
+                            "required": True,
+                        }
+                    ]
+                ),
                 "steps": [
                     {
                         "id": "evt-1",
@@ -79,6 +96,12 @@ def test_agent_panel_overlay_mounts_shows_agent_steps_and_chats(tmp_path: Path) 
                     }
                 ],
             }
+
+        def handle_action(action: str, payload: dict[str, object]) -> dict[str, object]:
+            actions.append((action, dict(payload)))
+            if action == "submit_code":
+                resolved["value"] = True
+            return {"ok": True, "data": {"state": "queued"}}
 
         def send_chat(content: str, conversation_id: str | None) -> dict[str, object]:
             sent.append((content, conversation_id))
@@ -102,7 +125,10 @@ def test_agent_panel_overlay_mounts_shows_agent_steps_and_chats(tmp_path: Path) 
             }
 
         bridge = TaskPanelBridge(
-            task_id="task-demo", poll_state=poll_state, send_chat=send_chat
+            task_id="task-demo",
+            poll_state=poll_state,
+            send_chat=send_chat,
+            handle_action=handle_action,
         )
         with SharedBrowserSession(policy=policy, config=cfg, panel_bridge=bridge) as session:
             page = session.page
@@ -120,8 +146,32 @@ def test_agent_panel_overlay_mounts_shows_agent_steps_and_chats(tmp_path: Path) 
             assert "AI 投递助手" in shadow_text
             assert "星海科技 · 后端工程师" in shadow_text
             assert "我会继续处理表单。" in shadow_text
+            page.wait_for_function(
+                "() => document.getElementById('apply-agent-panel-root').shadowRoot.textContent.includes('需要短信验证码')",
+                timeout=6000,
+            )
             # Shadow DOM keeps overlay controls invisible to the page observer.
             assert page.evaluate("() => document.querySelectorAll('textarea').length") == 0
+            assert page.evaluate("() => document.querySelectorAll('input').length") == 1
+
+            # Answer the SMS verification request directly in the in-page chat panel.
+            page.evaluate(
+                """() => {
+                  const sr = document.getElementById('apply-agent-panel-root').shadowRoot;
+                  const card = sr.querySelector('.req-card');
+                  const input = card.querySelector('.req-input');
+                  input.value = '654321';
+                  input.dispatchEvent(new Event('input', { bubbles: true }));
+                  card.querySelector('.req-btn').click();
+                }"""
+            )
+            page.wait_for_function(
+                "() => !document.getElementById('apply-agent-panel-root').shadowRoot.textContent.includes('需要短信验证码')",
+                timeout=6000,
+            )
+            assert actions == [
+                ("submit_code", {"action": "submit_code", "request_id": "req-sms-1", "code": "654321"})
+            ]
 
             page.evaluate(
                 """() => {

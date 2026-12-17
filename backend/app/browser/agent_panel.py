@@ -8,15 +8,141 @@ returns sanitized task activity and runs the configured AI chat model off the br
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any, Callable
+
+from playwright.sync_api import Error as PlaywrightError
 
 from backend.app.domain.exceptions import ApplyAgentError
 
 PANEL_BINDING_NAME = "__applyAgentPanelBridge"
 
+_CODE_INPUT_RE = re.compile(
+    r"(验证码|图形码|校验码|短信码|captcha|verification\s*code|verifycode|vcode|smscode|sms\s*code)",
+    re.IGNORECASE,
+)
+_CONFIRM_BTN_RE = re.compile(
+    r"^(登录|登录/注册|验证|验证码登录|确定|确认|继续|下一步|sign\s*in|verify|confirm|continue|next)$",
+    re.IGNORECASE,
+)
+
+
+def apply_verification_code_in_page(session: Any, code: str) -> dict[str, Any]:
+    """Fill a user-provided one-time verification code into the visible page and try to confirm.
+
+    The code is transient: it is never stored, logged or sent to the AI model. Image/slider
+    captchas still require manual completion in the visible browser.
+    """
+    cleaned = (code or "").strip()
+    try:
+        page = session.page
+        inputs = page.locator(
+            "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file])"
+        )
+        count = min(inputs.count(), 60)
+    except PlaywrightError:
+        return {
+            "ok": False,
+            "submitted": False,
+            "message": "无法读取页面输入框，请在可见网页中手动完成验证",
+        }
+
+    target = None
+    for index in range(count):
+        locator = inputs.nth(index)
+        try:
+            if not locator.is_visible() or not locator.is_enabled():
+                continue
+            meta = locator.evaluate(
+                """el => {
+                  const labels = el.labels && el.labels.length
+                    ? Array.from(el.labels).map(l => l.innerText || '').join(' ')
+                    : '';
+                  let parentText = '';
+                  const p = el.closest('.form-item, .form-item__content, .field, td, .ant-form-item');
+                  if (p) parentText = (p.innerText || '').slice(0, 120);
+                  return [
+                    el.getAttribute('placeholder') || '',
+                    el.getAttribute('name') || '',
+                    el.getAttribute('id') || '',
+                    el.getAttribute('aria-label') || '',
+                    labels,
+                    parentText,
+                  ].join(' ');
+                }"""
+            )
+        except PlaywrightError:
+            continue
+        if _CODE_INPUT_RE.search(str(meta or "")):
+            target = locator
+            break
+    if target is None:
+        return {
+            "ok": False,
+            "submitted": False,
+            "message": "未找到验证码输入框，请在可见网页中手动完成验证",
+        }
+    try:
+        target.fill(cleaned)
+    except PlaywrightError:
+        return {
+            "ok": False,
+            "submitted": False,
+            "message": "验证码填入失败，请在可见网页中手动完成验证",
+        }
+
+    clicked = False
+    buttons = None
+    bcount = 0
+    try:
+        buttons = page.locator("button, input[type=submit], input[type=button], [role=button]")
+        bcount = min(buttons.count(), 80)
+    except PlaywrightError:
+        buttons = None
+    if buttons is not None:
+        for index in range(bcount):
+            btn = buttons.nth(index)
+            try:
+                if not btn.is_visible() or not btn.is_enabled():
+                    continue
+                text = (btn.inner_text() or "").strip()
+                if not text:
+                    text = (btn.get_attribute("value") or "").strip()
+            except PlaywrightError:
+                continue
+            norm = " ".join(text.split())
+            if not norm or len(norm) > 12:
+                continue
+            if any(bad in norm for bad in ("发送", "获取", "重新", "send", "resend")):
+                continue
+            matched = bool(_CONFIRM_BTN_RE.match(norm)) or (
+                len(norm) <= 8 and any(k in norm for k in ("登录", "验证", "确定", "确认"))
+            )
+            if not matched:
+                continue
+            try:
+                btn.click()
+                clicked = True
+                try:
+                    page.wait_for_timeout(1200)
+                    page.wait_for_load_state("networkidle", timeout=3000)
+                except PlaywrightError:
+                    pass
+                break
+            except PlaywrightError:
+                continue
+
+    if clicked:
+        return {"ok": True, "submitted": True, "message": "验证码已填写并提交验证"}
+    return {
+        "ok": True,
+        "submitted": False,
+        "message": "验证码已填入页面，请在网页中点击验证/登录按钮后点击「我已完成」",
+    }
+
 
 class TaskPanelBridge:
-    """Async Playwright binding callback for one task tab (poll state + send chat)."""
+    """Async Playwright binding callback for one task tab (poll state + chat + HITL actions)."""
 
     def __init__(
         self,
@@ -24,10 +150,12 @@ class TaskPanelBridge:
         task_id: str,
         poll_state: Callable[[str], dict[str, Any]],
         send_chat: Callable[[str, str | None], dict[str, Any]],
+        handle_action: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
     ) -> None:
         self._task_id = task_id
         self._poll_state = poll_state
         self._send_chat = send_chat
+        self._handle_action = handle_action
 
     async def __call__(self, source: Any, payload: Any) -> dict[str, Any]:
         _ = source
@@ -51,6 +179,21 @@ class TaskPanelBridge:
                 return {"ok": False, "error": exc.safe_message}
             except Exception:
                 return {"ok": False, "error": "AI 暂时不可用，请稍后重试"}
+        if action in ("continue_takeover", "answer", "submit_code"):
+            if self._handle_action is None:
+                return {"ok": False, "error": "当前任务不支持该操作"}
+            try:
+                payload_dict = payload if isinstance(payload, dict) else {}
+                result = await asyncio.to_thread(
+                    self._handle_action, str(action), payload_dict
+                )
+                if isinstance(result, dict) and "ok" in result:
+                    return result
+                return {"ok": True, "data": result}
+            except ApplyAgentError as exc:
+                return {"ok": False, "error": exc.safe_message}
+            except Exception:
+                return {"ok": False, "error": "操作失败，请稍后重试"}
         return {"ok": False, "error": "不支持的操作"}
 
 
@@ -106,7 +249,22 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     .send:disabled { background: #bfdbfe; cursor: default; }
     .err { color: #b91c1c; font-size: 11px; }
     .toggle { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; cursor: pointer; background: #18181b; color: #fff; border: none; font: inherit; font-size: 11px; writing-mode: vertical-rl; letter-spacing: 2px; border-radius: 10px 0 0 10px; }
-    .wrap.collapsed .head, .wrap.collapsed .feed, .wrap.collapsed .composer, .wrap.collapsed .pending { display: none; }
+    .reqs { max-height: 46%; overflow-y: auto; padding: 8px 10px 2px; background: #fffbeb; border-top: 1px solid #fde68a; display: flex; flex-direction: column; gap: 8px; flex: none; }
+    .reqs:empty { display: none; }
+    .req-card { background: #fff; border: 1px solid #fcd34d; border-radius: 9px; padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+    .req-title { font-weight: 650; font-size: 12px; color: #92400e; }
+    .req-text { font-size: 12px; color: #3f3f46; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+    .req-input { width: 100%; box-sizing: border-box; border: 1px solid #d4d4d8; border-radius: 7px; padding: 6px 8px; font: inherit; font-size: 12px; background: #fff; color: #18181b; outline: none; resize: vertical; }
+    .req-input:focus { border-color: #d97706; }
+    .req-row { display: flex; align-items: center; gap: 6px; }
+    .req-btn { border: none; border-radius: 7px; background: #d97706; color: #fff; font-size: 11.5px; padding: 5px 10px; cursor: pointer; flex: none; }
+    .req-btn.secondary { background: #fff; color: #52525b; border: 1px solid #d4d4d8; }
+    .req-btn:disabled { opacity: 0.6; cursor: default; }
+    .req-check { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #71717a; flex: 1; cursor: pointer; }
+    .req-hint { font-size: 10.5px; color: #a1a1aa; line-height: 1.4; }
+    .req-err { color: #b91c1c; font-size: 11px; line-height: 1.4; }
+    .req-err:empty { display: none; }
+    .wrap.collapsed .head, .wrap.collapsed .feed, .wrap.collapsed .composer, .wrap.collapsed .pending, .wrap.collapsed .reqs { display: none; }
     .wrap.collapsed .toggle { display: flex; }
   `;
 
@@ -172,6 +330,9 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     empty.textContent = 'AI 正在准备执行投递，你可以在这里随时问它当前进度。';
     feed.appendChild(empty);
 
+    const reqsBox = document.createElement('div');
+    reqsBox.className = 'reqs';
+
     const composer = document.createElement('div');
     composer.className = 'composer';
     const textarea = document.createElement('textarea');
@@ -191,7 +352,7 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     errLine.className = 'err';
     composer.append(textarea, row, errLine);
 
-    wrap.append(head, pending, feed, composer);
+    wrap.append(head, pending, feed, reqsBox, composer);
     shadow.appendChild(wrap);
     document.documentElement.appendChild(host);
 
@@ -214,11 +375,14 @@ AGENT_PANEL_INIT_SCRIPT = r"""
       poll();
     });
 
-    let state = { conversation_id: null, pending_requests: [], steps: [], messages: [], state_label: '', company: '', title: '', state: '' };
+    let state = { conversation_id: null, pending_requests: [], steps: [], messages: [], state_label: '', company: '', title: '', state: '', revision: 0 };
     let pendingLocal = null;
     let lastSignature = '';
+    let requestSig = '';
     let polling = false;
     let sending = false;
+    const drafts = new Map();
+    const reqErrors = new Map();
 
     function setStatus() {
       const st = state.state || '';
@@ -229,16 +393,172 @@ AGENT_PANEL_INIT_SCRIPT = r"""
       sub.textContent = parts || 'ApplyAgent 自动投递中';
     }
 
+    function submitRequest(action, payload, card) {
+      const fn = bridge();
+      if (!fn) return;
+      const buttons = card.querySelectorAll('button');
+      buttons.forEach((b) => { b.disabled = true; });
+      const err = card.querySelector('.req-err');
+      if (err) err.textContent = '';
+      (async () => {
+        try {
+          const res = await fn(Object.assign({ action: action }, payload || {}));
+          if (res && res.ok) {
+            if (payload && payload.request_id) {
+              drafts.delete(payload.request_id);
+              reqErrors.delete(payload.request_id);
+            }
+            requestSig = '';
+            await poll();
+          } else {
+            const msg = (res && res.error) || '操作失败，请稍后重试';
+            if (payload && payload.request_id) reqErrors.set(payload.request_id, msg);
+            if (err) err.textContent = msg;
+            buttons.forEach((b) => { b.disabled = false; });
+          }
+        } catch (e) {
+          const msg = '操作失败，请稍后重试';
+          if (payload && payload.request_id) reqErrors.set(payload.request_id, msg);
+          if (err) err.textContent = msg;
+          buttons.forEach((b) => { b.disabled = false; });
+        }
+      })();
+    }
+
     function renderPending() {
+      pending.style.display = 'none';
+      pending.textContent = '';
       const reqs = Array.isArray(state.pending_requests) ? state.pending_requests : [];
-      if (!reqs.length) { pending.style.display = 'none'; pending.textContent = ''; return; }
-      pending.style.display = 'block';
-      const labels = reqs.map((r) => {
-        if (r.kind === 'login') return '请本人在网页中完成登录';
-        if (r.kind === 'captcha') return '请本人在网页中完成验证码';
-        return r.field_label || r.field_key || '补充信息';
+      const sig = JSON.stringify(reqs.map((r) => [r.request_id, r.kind, r.interaction, r.field_label, r.question, r.suggested_answer]));
+      const ids = new Set(reqs.map((r) => r.request_id));
+      Array.from(drafts.keys()).forEach((k) => { if (!ids.has(k)) drafts.delete(k); });
+      Array.from(reqErrors.keys()).forEach((k) => { if (!ids.has(k)) reqErrors.delete(k); });
+      if (sig === requestSig) return;
+      requestSig = sig;
+      reqsBox.textContent = '';
+      reqs.forEach((req) => {
+        const rid = req.request_id;
+        const card = document.createElement('div');
+        card.className = 'req-card';
+        card.dataset.requestId = rid;
+        const title = document.createElement('div');
+        title.className = 'req-title';
+        const interaction = req.interaction || ((req.kind === 'login' || req.kind === 'captcha') ? 'manual' : 'text');
+        if (req.kind === 'login') title.textContent = '需要你完成登录';
+        else if (req.kind === 'captcha') title.textContent = interaction === 'sms_code' ? '需要短信验证码' : '需要完成安全验证';
+        else title.textContent = '需要你补充信息';
+        const text = document.createElement('div');
+        text.className = 'req-text';
+        text.textContent = req.question || req.field_label || req.field_key || '';
+        card.append(title, text);
+
+        if (req.kind === 'login' || req.kind === 'captcha') {
+          if (interaction === 'sms_code') {
+            const input = document.createElement('input');
+            input.className = 'req-input';
+            input.type = 'text';
+            input.inputMode = 'numeric';
+            input.maxLength = 8;
+            input.placeholder = '输入手机收到的短信验证码';
+            const saved = drafts.get(rid);
+            input.value = saved && saved.value ? saved.value : '';
+            input.addEventListener('input', () => {
+              drafts.set(rid, Object.assign({}, drafts.get(rid) || {}, { value: input.value }));
+            });
+            const row = document.createElement('div');
+            row.className = 'req-row';
+            const btnCode = document.createElement('button');
+            btnCode.type = 'button';
+            btnCode.className = 'req-btn';
+            btnCode.textContent = '提交验证码';
+            btnCode.addEventListener('click', () => {
+              const value = input.value.trim();
+              if (!value) {
+                const errEl = card.querySelector('.req-err');
+                if (errEl) errEl.textContent = '请输入验证码';
+                return;
+              }
+              submitRequest('submit_code', { request_id: rid, code: value }, card);
+            });
+            const btnDone = document.createElement('button');
+            btnDone.type = 'button';
+            btnDone.className = 'req-btn secondary';
+            btnDone.textContent = '我已完成';
+            btnDone.addEventListener('click', () => {
+              submitRequest('continue_takeover', {}, card);
+            });
+            row.append(btnCode, btnDone);
+            const hint = document.createElement('div');
+            hint.className = 'req-hint';
+            hint.textContent = '验证码由你本人提供，仅用于本次页面填写，不会保存到记忆或日志';
+            card.append(input, row, hint);
+          } else {
+            const row = document.createElement('div');
+            row.className = 'req-row';
+            const btnDone = document.createElement('button');
+            btnDone.type = 'button';
+            btnDone.className = 'req-btn';
+            btnDone.textContent = '我已完成';
+            btnDone.addEventListener('click', () => {
+              submitRequest('continue_takeover', {}, card);
+            });
+            row.append(btnDone);
+            const hint = document.createElement('div');
+            hint.className = 'req-hint';
+            hint.textContent = '请在可见网页中完成登录或安全验证后点击';
+            card.append(row, hint);
+          }
+        } else {
+          const input = document.createElement('textarea');
+          input.className = 'req-input';
+          input.rows = 2;
+          input.maxLength = 4000;
+          input.placeholder = '输入你的回答';
+          const saved = drafts.get(rid);
+          input.value = saved && typeof saved.value === 'string' ? saved.value : (req.suggested_answer || '');
+          if (!saved && input.value) drafts.set(rid, { value: input.value, only: false });
+          input.addEventListener('input', () => {
+            drafts.set(rid, Object.assign({}, drafts.get(rid) || {}, { value: input.value }));
+          });
+          const row = document.createElement('div');
+          row.className = 'req-row';
+          const checkLabel = document.createElement('label');
+          checkLabel.className = 'req-check';
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = Boolean(drafts.get(rid) && drafts.get(rid).only);
+          cb.addEventListener('change', () => {
+            drafts.set(rid, Object.assign({}, drafts.get(rid) || {}, { value: input.value, only: cb.checked }));
+          });
+          const span = document.createElement('span');
+          span.textContent = '仅本次不记住';
+          checkLabel.append(cb, span);
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'req-btn';
+          btn.textContent = '提交回答';
+          btn.addEventListener('click', () => {
+            const value = input.value.trim();
+            if (!value) {
+              const errEl = card.querySelector('.req-err');
+              if (errEl) errEl.textContent = '请输入回答内容';
+              return;
+            }
+            submitRequest('answer', {
+              request_id: rid,
+              answer: value,
+              remember_scope: cb.checked ? 'task_only' : 'profile',
+            }, card);
+          });
+          row.append(checkLabel, btn);
+          card.append(input, row);
+        }
+        const err = document.createElement('div');
+        err.className = 'req-err';
+        err.textContent = reqErrors.get(rid) || '';
+        card.append(err);
+        reqsBox.appendChild(card);
       });
-      pending.textContent = '需要你处理：' + labels.join('；') + '（请在 ApplyAgent 中处理）';
     }
 
     function renderFeed(forceScroll) {
