@@ -86,7 +86,7 @@
   Set-Location D:\网申助手\ApplyAgent
   .\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss
   ```
-  Git Bash：`.venv/Scripts/python.exe -m backend.app.browser.manual_login_smoke --profile boss`。默认直接打开 BOSS 官方登录入口 `https://www.zhipin.com/web/user/?ka=header-login`（展示官方二维码/短信登录弹窗），独立可见窗口默认 `1100x760`；如需调整窗口大小用 `--window-size 1200,800`；如登录入口地址变化可用 `--url "https://www.zhipin.com/..."` 覆盖。
+  Git Bash：`.venv/Scripts/python.exe -m backend.app.browser.manual_login_smoke --profile boss --no-proxy`。默认直接打开 BOSS 官方登录入口 `https://www.zhipin.com/web/user/?ka=header-login`（展示官方二维码/短信登录弹窗），独立可见窗口默认 `1100x760`；如需调整窗口大小用 `--window-size 1200,800`；如登录入口地址变化可用 `--url "https://www.zhipin.com/..."` 覆盖。若环境存在失效的 `HTTP_PROXY/HTTPS_PROXY`（如指向未监听的回环端口）导致窗口空白，使用 `--no-proxy` 直连（2026-12-17 首次运行即因 `127.0.0.1:7892` 残留代理空白，已加该开关）。
 - **人工步骤**：窗口打开后由本人用手机 App 扫码登录（也可手动输入短信验证码/密码）→ 登录完成后直接关闭浏览器窗口，脚本自动退出（无需按回车）。不要把验证码/密码/cookie 发到对话中；完成后只需告知是否成功打开可见登录窗口、人工登录是否完成、是否正常退出。
 - **当前状态**：待用户本人手动执行并反馈结果；通过后再记录结果并进入 Gate C（S05-03、S05-04）。
 - **SMOKE-R01 交互调整（2026-12-17，Gate B 验收后）**：应用户「拉起 BOSS 登录页面，我扫码登录就行」诉求，将默认地址改为 BOSS 官方登录入口 `https://www.zhipin.com/web/user/?ka=header-login`，打开独立可见登录窗口（默认 `1100x760`，`--window-size` 可调），并改为「关闭浏览器窗口即自动退出」；保持仅人工、零自动填写/点击/读取/存储/提交约束，静态安全审计与 `--help` 验证通过。

@@ -41,6 +41,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_WINDOW_SIZE,
         help="Visible Chromium window size as WIDTH,HEIGHT (default 1100,760)",
     )
+    parser.add_argument(
+        "--no-proxy",
+        action="store_true",
+        help="Ignore HTTP(S)_PROXY environment variables and connect directly (use if the login window stays blank)",
+    )
     return parser
 
 
@@ -66,22 +71,28 @@ def main(argv: list[str] | None = None) -> int:
     print("[SMOKE-R01] 仅人工登录 smoke（不会自动填写、点击、读取或提交任何内容）", flush=True)
     print("[SMOKE-R01] 正在打开可见的 BOSS 登录窗口，请用手机 App 扫码登录（也可手动输入短信验证码/密码）。", flush=True)
     print("[SMOKE-R01] 登录完成后直接关闭浏览器窗口即可自动退出。", flush=True)
+    launch_args = [f"--window-size={width},{height}"]
+    if args.no_proxy:
+        launch_args.append("--no-proxy-server")
     with sync_playwright() as pw:
         context = pw.chromium.launch_persistent_context(
             user_data_dir=str(profile_dir),
             headless=False,
             locale="zh-CN",
             viewport={"width": width, "height": height},
-            args=[f"--window-size={width},{height}"],
+            args=launch_args,
             accept_downloads=False,
             ignore_https_errors=False,
         )
         try:
             page = context.pages[0] if context.pages else context.new_page()
             try:
-                page.goto(args.url, wait_until="domcontentloaded", timeout=30_000)
+                response = page.goto(args.url, wait_until="domcontentloaded", timeout=30_000)
+                if response is None or response.status >= 400:
+                    status = "none" if response is None else str(response.status)
+                    print(f"[SMOKE-R01] 页面响应异常（HTTP {status}），请检查网络/代理或 --url。", flush=True)
             except Exception:
-                print("[SMOKE-R01] 页面加载未完成，请在打开的窗口中视需要手动刷新。", flush=True)
+                print("[SMOKE-R01] 页面加载未完成，请检查网络/代理（可尝试 --no-proxy）或在打开的窗口中手动刷新。", flush=True)
             try:
                 # Only wait for the user to close the login window; never inspect page content.
                 while not page.is_closed():

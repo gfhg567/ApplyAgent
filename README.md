@@ -166,7 +166,7 @@ npm --prefix apps\desktop run desktop:demo
 > 7. 新建第二个同类型任务并开始执行 → 直接进入待审核且无人工请求，验证记忆跨任务复用。
 > 8. （可选）在待审核时修改记忆或档案 → 审核快照失效、授权按钮隐藏；或对同一链接再次创建任务验证重复投递提示。
 >
-> 复现 Gate D / Gate B 自动化验证：`npm --prefix apps/desktop run typecheck` → `build` → `test`（35 项）→ `test:e2e`（真实 Electron + 本地后端 + Mock ATS，摘要写入 `apps/desktop/artifacts/gate-d-e2e-summary.json`，含 Gate B 登录接管闭环）。Gate B 仅人工登录 smoke（不会自动操作页面，不访问自动化测试）：`.\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss`（默认打开 BOSS 官方登录页，扫码登录后关闭浏览器窗口自动退出）。
+> 复现 Gate D / Gate B 自动化验证：`npm --prefix apps/desktop run typecheck` → `build` → `test`（35 项）→ `test:e2e`（真实 Electron + 本地后端 + Mock ATS，摘要写入 `apps/desktop/artifacts/gate-d-e2e-summary.json`，含 Gate B 登录接管闭环）。Gate B 仅人工登录 smoke（不会自动操作页面，不访问自动化测试）：`.\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss`（默认打开 BOSS 官方登录页，扫码登录后关闭浏览器窗口自动退出；若受环境残留 `HTTP_PROXY` 影响页面空白，追加 `--no-proxy`）。
 
 ### 方式零：启动本地 REST/SSE API 服务（Sprint 03）
 
