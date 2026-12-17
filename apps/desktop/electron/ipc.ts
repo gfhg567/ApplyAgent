@@ -193,6 +193,21 @@ function parseVerificationCodeInput(raw: unknown): Record<string, unknown> {
   return out;
 }
 
+function parseSendVerificationCodeInput(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'send verification code input');
+  const out: Record<string, unknown> = {};
+  if (r.request_id !== undefined && r.request_id !== null) {
+    out.request_id = V.assertId(r.request_id, 'request_id');
+  }
+  if (r.expected_revision !== undefined && r.expected_revision !== null) {
+    out.expected_revision = V.assertInt(r.expected_revision, 'expected_revision', {
+      min: 0,
+      max: MAX_REVISION,
+    });
+  }
+  return out;
+}
+
 function parseChatSend(raw: unknown): Record<string, unknown> {
   const r = V.assertRecord(raw, 'chat message');
   const out: Record<string, unknown> = {
@@ -876,6 +891,15 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
       const id = V.assertId(rawId, 'taskId');
       return client.request('POST', `/api/v1/tasks/${pathId(id)}/verification-code`, {
         body: parseVerificationCodeInput(rawInput),
+      });
+    }),
+  );
+
+  handle(IPC.tasksSendVerification, (_e, rawId, rawInput) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'taskId');
+      return client.request('POST', `/api/v1/tasks/${pathId(id)}/verification-code/send`, {
+        body: parseSendVerificationCodeInput(rawInput),
       });
     }),
   );

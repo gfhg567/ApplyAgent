@@ -133,6 +133,9 @@ function PendingRequestCard({
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sendingCode, setSendingCode] = useState(false);
+  const [codeNotice, setCodeNotice] = useState<string | null>(null);
+  const [cooldown, setCooldown] = useState(0);
 
   useEffect(() => {
     setText(request.suggested_answer ?? '');
@@ -140,6 +143,20 @@ function PendingRequestCard({
     setOnlyThisTask(false);
     setError(null);
   }, [request.request_id, request.suggested_answer]);
+
+  useEffect(() => {
+    setSendingCode(false);
+    setCodeNotice(null);
+    setCooldown(0);
+  }, [request.request_id]);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setTimeout(() => {
+      setCooldown((value) => Math.max(0, value - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [cooldown]);
 
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
@@ -173,6 +190,38 @@ function PendingRequestCard({
 
   const openBrowser = () => {
     void getBridge().openTakeoverWindow(task.task_id);
+  };
+
+  const canSendCode = Boolean(request.sms_controls?.can_send);
+
+  const sendCode = () => {
+    if (busy || sendingCode || cooldown > 0) return;
+    setSendingCode(true);
+    setError(null);
+    setCodeNotice(null);
+    void (async () => {
+      try {
+        const res = await getBridge().sendVerificationCode(task.task_id, {
+          request_id: request.request_id,
+          expected_revision: task.revision,
+        });
+        if (!res.ok) throw new ApiClientError(res.status, res.error);
+        setCodeNotice(res.data.message || '验证码已发送，请查看手机短信后输入');
+        setCooldown(60);
+      } catch (exc) {
+        if (
+          exc instanceof ApiClientError &&
+          ['VERSION_CONFLICT', 'STATE_CONFLICT', 'RESOURCE_NOT_FOUND'].includes(
+            exc.detail.code,
+          )
+        ) {
+          onChanged();
+        }
+        setError(describeApiError(exc));
+      } finally {
+        setSendingCode(false);
+      }
+    })();
   };
 
   const submitCode = () => {
@@ -255,13 +304,30 @@ function PendingRequestCard({
               aria-label="短信验证码"
             />
             <div className="ag-agent-req-row">
-              <Button type="primary" size="small" loading={busy} onClick={submitCode}>
+              {canSendCode ? (
+                <Button
+                  size="small"
+                  loading={sendingCode}
+                  disabled={busy || sendingCode || cooldown > 0}
+                  onClick={sendCode}
+                >
+                  {cooldown > 0 ? `重新发送 (${cooldown}s)` : '发送验证码'}
+                </Button>
+              ) : null}
+              <Button
+                type="primary"
+                size="small"
+                loading={busy}
+                disabled={sendingCode}
+                onClick={submitCode}
+              >
                 提交验证码
               </Button>
-              <Button size="small" disabled={busy} onClick={submitTakeover}>
+              <Button size="small" disabled={busy || sendingCode} onClick={submitTakeover}>
                 我已完成
               </Button>
             </div>
+            {codeNotice ? <div className="ag-agent-req-hint">{codeNotice}</div> : null}
             <div className="ag-agent-req-hint">
               验证码由你本人提供，仅用于本次页面填写，不会保存到记忆或日志
             </div>

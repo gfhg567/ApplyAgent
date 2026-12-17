@@ -63,6 +63,7 @@ const CH = {
   tasksAnswer: 'ag:tasks.answer',
   tasksTakeoverContinue: 'ag:tasks.takeoverContinue',
   tasksSubmitVerification: 'ag:tasks.submitVerification',
+  tasksSendVerification: 'ag:tasks.sendVerification',
   tasksTakeoverOpen: 'ag:tasks.takeoverOpen',
   takeoverClearSession: 'ag:takeover.clearSession',
   tasksGetReview: 'ag:tasks.getReview',
@@ -163,6 +164,8 @@ const api: ApplyAgentBridge = {
   continueTakeover: (taskId, input) => invoke(CH.tasksTakeoverContinue, taskId, input),
   submitVerificationCode: (taskId, input) =>
     invoke(CH.tasksSubmitVerification, taskId, input),
+  sendVerificationCode: (taskId, input) =>
+    invoke(CH.tasksSendVerification, taskId, input),
   openTakeoverWindow: (taskId) => invoke(CH.tasksTakeoverOpen, taskId),
   clearTakeoverSession: (profile) => invoke(CH.takeoverClearSession, profile),
   getTaskReview: (taskId) => invoke(CH.tasksGetReview, taskId),

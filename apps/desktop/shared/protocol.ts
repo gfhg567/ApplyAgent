@@ -499,6 +499,11 @@ export interface HumanRequest {
   interaction?: string;
   question?: string;
   suggested_answer?: string;
+  sms_controls?: {
+    can_send: boolean;
+    send_label?: string | null;
+    has_phone_input?: boolean;
+  } | null;
 }
 
 export interface SubmitVerificationCodeInput {
@@ -513,6 +518,18 @@ export interface SubmitVerificationCodeResult {
   revision: number;
   request_id: string;
   request_status: string;
+}
+
+export interface SendVerificationCodeInput {
+  request_id?: string | null;
+  expected_revision?: number;
+}
+
+export interface SendVerificationCodeResult {
+  task_id: string;
+  request_id: string;
+  sent: boolean;
+  message: string;
 }
 
 export interface HumanInboxItem extends TaskDetail {
@@ -778,6 +795,10 @@ export interface ApplyAgentBridge {
     taskId: string,
     input: SubmitVerificationCodeInput,
   ): Promise<ApiResult<SubmitVerificationCodeResult>>;
+  sendVerificationCode(
+    taskId: string,
+    input: SendVerificationCodeInput,
+  ): Promise<ApiResult<SendVerificationCodeResult>>;
   openTakeoverWindow(taskId: string): Promise<ApiResult<TakeoverOpenResult>>;
   clearTakeoverSession(profile?: string): Promise<ApiResult<TakeoverClearResult>>;
   getTaskReview(taskId: string): Promise<ApiResult<ReviewSnapshot>>;
@@ -880,6 +901,7 @@ export const IPC = {
   tasksAnswer: 'ag:tasks.answer',
   tasksTakeoverContinue: 'ag:tasks.takeoverContinue',
   tasksSubmitVerification: 'ag:tasks.submitVerification',
+  tasksSendVerification: 'ag:tasks.sendVerification',
   tasksTakeoverOpen: 'ag:tasks.takeoverOpen',
   takeoverClearSession: 'ag:takeover.clearSession',
   tasksGetReview: 'ag:tasks.getReview',

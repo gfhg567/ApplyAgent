@@ -386,7 +386,8 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 62 &&
+    security.bridgeKeys.length === 63 &&
+      security.bridgeKeys.includes('sendVerificationCode') &&
       security.bridgeKeys.includes('listApplicationLists') &&
       security.bridgeKeys.includes('getApplicationList') &&
       security.bridgeKeys.includes('createApplicationList') &&
