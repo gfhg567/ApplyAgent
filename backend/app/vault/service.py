@@ -100,7 +100,9 @@ class PrivateVaultService:
             raise PolicyDeniedError("Cannot store an empty secret in vault")
 
         key = self._key_manager.get_or_create_master_key()
-        self._redaction.register_sensitive(f"vault:{record_key}", plaintext)
+        # Internal vault references (e.g. photo -> vault:attachment:...) are not secrets themselves.
+        if not plaintext.startswith(("vault:attachment:", "vault:secret:")):
+            self._redaction.register_sensitive(f"vault:{record_key}", plaintext)
 
         now = _iso_now()
         secret_id = f"sec-{uuid.uuid4().hex[:12]}"
@@ -154,7 +156,8 @@ class PrivateVaultService:
         )
         plaintext = plaintext_bytes.decode("utf-8")
         sens = SensitivityLevel(row["sensitivity"])
-        self._redaction.register_sensitive(vault_ref, plaintext)
+        if not plaintext.startswith(("vault:attachment:", "vault:secret:")):
+            self._redaction.register_sensitive(vault_ref, plaintext)
         return plaintext, sens
 
     def delete_secret(self, vault_ref: str) -> bool:

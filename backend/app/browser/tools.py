@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from typing import Any
@@ -32,8 +33,48 @@ from backend.app.policy.gateway import PolicyGateway
 from backend.app.policy.redaction import RedactionGuard, sha256_text
 
 
+_ADMIN_SUFFIX_RE = re.compile(
+    r"(?:壮族自治区|回族自治区|维吾尔自治区|自治区|特别行政区|自治州|省|市|县|区)"
+)
+
+
 def _norm_choice(value: str) -> str:
     return "".join((value or "").split()).lower()
+
+
+def _region_form(value: str) -> str:
+    return _ADMIN_SUFFIX_RE.sub("", _norm_choice(value))
+
+
+def pick_choice_label(target: str, labels: list[str]) -> str | None:
+    """Match a profile value to an option label (multi-value text and 省/市 suffix tolerant)."""
+    candidates = [target, *re.split(r"[，,、;；/|\s]+", target or "")]
+    for candidate in candidates:
+        norm_target = _norm_choice(candidate)
+        if not norm_target:
+            continue
+        for label in labels:
+            if _norm_choice(label) == norm_target:
+                return label
+        if len(norm_target) >= 2:
+            for label in labels:
+                norm_label = _norm_choice(label)
+                if norm_target in norm_label or norm_label in norm_target:
+                    return label
+    for candidate in candidates:
+        region_target = _region_form(candidate)
+        if len(region_target) < 2:
+            continue
+        for label in labels:
+            if _region_form(label) == region_target:
+                return label
+        for label in labels:
+            region_label = _region_form(label)
+            if len(region_label) >= 2 and (
+                region_target in region_label or region_label in region_target
+            ):
+                return label
+    return None
 
 
 class BrowserTools:
@@ -96,18 +137,7 @@ class BrowserTools:
         return self._observer.observe()
 
     def _pick_choice(self, target: str, labels: list[str]) -> str | None:
-        norm_target = _norm_choice(target)
-        if not norm_target:
-            return None
-        for label in labels:
-            if _norm_choice(label) == norm_target:
-                return label
-        if len(norm_target) >= 2:
-            for label in labels:
-                norm_label = _norm_choice(label)
-                if norm_target in norm_label or norm_label in norm_target:
-                    return label
-        return None
+        return pick_choice_label(target, labels)
 
     def _choose_custom_select(self, locator: Any, target_value: str) -> str:
         """Open a Phoenix/Beisen custom dropdown and click the best matching option."""
@@ -125,19 +155,56 @@ class BrowserTools:
                 f"Failed to open custom dropdown: {type(exc).__name__}",
                 retryable=True,
             ) from exc
-        option_nodes = page.locator("[class*='phoenix-selectList__listItem'], [role='option']")
-        entries: list[tuple[str, Any]] = []
-        for idx in range(min(option_nodes.count(), 120)):
-            opt = option_nodes.nth(idx)
-            try:
-                if not opt.is_visible():
+        def collect_entries() -> list[tuple[str, Any]]:
+            option_nodes = page.locator("[class*='phoenix-selectList__listItem'], [role='option']")
+            found: list[tuple[str, Any]] = []
+            for idx in range(min(option_nodes.count(), 120)):
+                opt = option_nodes.nth(idx)
+                try:
+                    if not opt.is_visible():
+                        continue
+                    text = (opt.inner_text() or "").strip()
+                    if text:
+                        found.append((text, opt))
+                except PlaywrightError:
                     continue
-                text = (opt.inner_text() or "").strip()
-                if text:
-                    entries.append((text, opt))
-            except PlaywrightError:
-                continue
+            return found
+
+        entries = collect_entries()
         match = self._pick_choice(target_value, [text for text, _ in entries])
+        if match is None:
+            # Long option lists (e.g. provinces) are virtualized: scroll the dropdown to reveal more.
+            has_scroll_box = page.evaluate(
+                """() => {
+                  const items = document.querySelectorAll("[class*='phoenix-selectList__listItem'], [role='option']");
+                  for (const item of items) {
+                    let box = item.parentElement;
+                    while (box) {
+                      const style = getComputedStyle(box);
+                      if ((style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+                          box.scrollHeight > box.clientHeight + 4) {
+                        window.__aaScrollBox = box;
+                        return true;
+                      }
+                      box = box.parentElement;
+                    }
+                  }
+                  return false;
+                }"""
+            )
+            if has_scroll_box:
+                for _ in range(14):
+                    page.evaluate(
+                        """() => {
+                          const box = window.__aaScrollBox;
+                          if (box) box.scrollTop = box.scrollTop + Math.max(box.clientHeight * 0.8, 120);
+                        }"""
+                    )
+                    page.wait_for_timeout(180)
+                    entries = collect_entries()
+                    match = self._pick_choice(target_value, [text for text, _ in entries])
+                    if match is not None:
+                        break
         if match is None:
             try:
                 page.keyboard.press("Escape")

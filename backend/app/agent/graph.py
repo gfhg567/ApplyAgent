@@ -17,7 +17,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
 
 from backend.app.agent.state import AgentState, assert_state_sanitized, initial_agent_state
-from backend.app.browser.tools import BrowserTools
+from backend.app.browser.tools import BrowserTools, pick_choice_label
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import ApplyAgentError, PolicyDeniedError
 from backend.app.domain.models import (
@@ -463,12 +463,9 @@ class HybridLangGraphAgent:
 
             if el.role == "combobox":
                 target_val = self._resolver.resolve_field(val_ref).value
+                matched_label = pick_choice_label(target_val, [opt.label for opt in el.options])
                 matched = next(
-                    (
-                        opt
-                        for opt in el.options
-                        if opt.label == target_val or opt.label in target_val or target_val in opt.label
-                    ),
+                    (opt for opt in el.options if opt.label == matched_label),
                     None,
                 )
                 if matched is None:

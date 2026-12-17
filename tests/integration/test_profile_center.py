@@ -97,7 +97,10 @@ def test_profile_center_upsert_sensitive_mask_and_photo_upload(tmp_path: Path) -
     assert field_map["证件号码"] == ("id_number", "live:id_number")
     assert field_map["学习形式"] == ("study_form", "live:study_form")
     assert field_map["证件照"][0] == "photo"
-    assert field_map["证件照"][1].startswith("vault:attachment:")
+    photo_ref = field_map["证件照"][1]
+    assert photo_ref.startswith("vault:attachment:")
+    # Internal attachment refs must not be registered as sensitive canaries in AgentState.
+    assert runtime.redaction.find_leaks(f'{{"attachment_ref":"{photo_ref}"}}') == []
 
 
 def test_profile_family_member_fields_masked_and_deleted(tmp_path: Path) -> None:

@@ -440,3 +440,12 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
 - **顺带修复**：`browser/tools.py` `fill` 在 blur 后增加 150ms 等待再等 `networkidle`，修复失焦异步校验响应尚未返回就被判定 `FIELD_VERIFIED` 的竞态。
 - **验证**：新增 `tests/integration/test_profile_autofill.py`（别名/分类单测 + 本地 HTTP 表单 + 真实 Observer + 真实资料/附件）：验证两段教育、两位家庭成员（含私密姓名/电话解密）、项目经历、成绩单附件均映射正确；首个计划为 `FillToolCall(profile:edu_1:university)`、附件控件为 `UploadToolCall(vault:attachment:…)`；无分节标题的重复「学校名称」按序映射 `edu_1`/`edu_2`；`section_hint` 正确提取。`test_profile_autofill.py + test_real_site_pilot.py + test_observer_and_tools.py` → **12 passed**；`test_langgraph_hybrid_agent.py + test_executor_and_human.py + test_profile_center.py + test_profile_autofill.py` → **13 passed**。
 - **说明与下一步**：真实北森页面的分节 DOM 可能不同，已按静态分节标题与重复标签顺序做兼容；若真实页面无可识别分节标题，仍会按原保守策略请用户补充，实测时只需在 `profile_entries.py` 别名/观察器关键词集中补充规则即可。面试可用时段仍按负责人要求暂缓。
+
+### 真实北森页面自动填表验证与修复（2026-12-17）
+
+- **验证方式**：停止桌面端后用独立本地后端进程（真实 app-data、`--headed --browser-profile real-pilot --real-site-pilot`）对「招商局集团 / 招商金科-AI算法实习生（J32187）」真实北森表单执行自动填表，不调用审核通过/提交接口，不进行任何提交；验证任务记录保留在本地库（`task-32784c02f053`、`task-a00ceff79929`、`task-fe7fe6dd309d`、`task-acb271a660b9`、`task-a48f86eb603f`，均未提交）。
+- **验证发现与修复**：
+  1. 意向工作地点（档案值「深圳，广州」）与 Phoenix 自定义下拉选项不匹配导致 `VALIDATION_FAILED`：在 `browser/tools.py` 抽取共享 `pick_choice_label()`（整值/多值拆分匹配 + 省/市/区行政后缀归一化精确与包含匹配），并支持虚拟化长下拉滚动查找；`agent/graph.py` 原生 `select` 分支复用同一匹配函数。
+  2. 证件照自动上传触发 `assert_state_sanitized` 误报 `POLICY_DENIED`：`profile:self:photo` 加密保存的是内部 `vault:attachment:` 引用，被 `PrivateVaultService` 注册为敏感 canary，进入 AgentState 的 `used_attachment_refs`/plan 时被拦截；修复 `store_secret`/`decrypt_secret` 不再把 `vault:attachment:`/`vault:secret:` 内部引用注册为敏感值。
+- **验证结果**：真实页面已自动核对/填写 20 项动作全部 verified：意向工作地点、性别、出生日期、邮箱、手机号、证件号码（此前阻塞项已自动填入）、最高学历、学习形式（教育条目绑定）、最高学位、民族、婚姻状况、政治面貌、出生地、国籍、通讯地址、紧急联系人、紧急联系电话、证件照上传（加密附件）、手头 Offer 情况。表单在「籍贯」Phoenix 自定义下拉处无法匹配选项（`Custom dropdown has no matching option for '福建漳州'`），重试后以 `NO_PROGRESS` 失败；未进入审核、未提交。后续需要抓取该控件真实选项/交互（可能为省市联动或非可见选项）并把此类重复失败转为人工补充而非任务失败。项目/家庭成员/其他附件在真实页面的自动填写尚未验证到（页面未进行到对应分节，且档案当前无家庭成员与其他附件）。
+- **测试**：`tests/integration/test_profile_autofill.py` 新增多值/行政区后缀匹配断言；`tests/integration/test_profile_center.py` 新增照片内部引用不得成为敏感 canary 断言；`test_profile_autofill.py + test_observer_and_tools.py + test_profile_center.py` 回归通过。
