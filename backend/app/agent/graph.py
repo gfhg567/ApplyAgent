@@ -33,6 +33,12 @@ from backend.app.domain.models import (
     VerifyFieldArgs,
 )
 from backend.app.domain.state_machine import TaskState
+from backend.app.memory.profile_entries import (
+    ProfileFillContext,
+    attachment_category_for,
+    entry_field_for,
+    section_kind,
+)
 from backend.app.persistence.checkpoints import LangGraphCheckpointManager
 from backend.app.persistence.repositories import TaskRecord, TaskStore
 from backend.app.policy.fixtures import FixtureValueResolver
@@ -73,6 +79,7 @@ class HybridLangGraphAgent:
         config: AppConfig | None = None,
         provider: BasePlannerProvider | None = None,
         field_map: dict[str, tuple[str, str]] | None = None,
+        fill_context: ProfileFillContext | None = None,
         available_fact_refs: list[FactRefSummary] | None = None,
         review_button_labels: tuple[str, ...] = ("前往审核", "Review"),
         next_button_labels: tuple[str, ...] = ("下一步", "Next"),
@@ -88,6 +95,7 @@ class HybridLangGraphAgent:
         self._provider = provider
         self._context_builder = ContextBuilder(redaction=redaction, max_chars=8_000)
         self._field_map = dict(field_map) if field_map is not None else dict(SEMANTIC_FIELD_MAP)
+        self._fill_context = fill_context
         self._explicit_fact_refs = list(available_fact_refs) if available_fact_refs is not None else None
         self._review_button_labels = review_button_labels
         self._next_button_labels = next_button_labels
@@ -113,10 +121,112 @@ class HybridLangGraphAgent:
         fallback_key = el.name_attr or el.label or el.element_id
         return fallback_key, None
 
+    def _entry_field_for_element(self, el: ObservedElement, kind: str) -> str | None:
+        return entry_field_for(kind, el.name_attr) or entry_field_for(kind, el.label)
+
+    def _entry_occurrence(
+        self, obs: PageObservation, el: ObservedElement, kind: str, entry_field: str
+    ) -> int:
+        occurrence = 0
+        for item in obs.elements:
+            if item.element_id == el.element_id:
+                return occurrence
+            if item.disabled or not item.visible or item.role in ("button", "link"):
+                continue
+            if section_kind(item.section_hint) != kind:
+                continue
+            if self._entry_field_for_element(item, kind) == entry_field:
+                occurrence += 1
+        return occurrence
+
+    def _resolve_entry_binding(
+        self, obs: PageObservation, el: ObservedElement
+    ) -> tuple[str, str] | None:
+        if self._fill_context is None or not self._fill_context.entries:
+            return None
+        kind = section_kind(el.section_hint)
+        if kind is not None:
+            field_key = self._entry_field_for_element(el, kind)
+            if field_key is None:
+                return None
+            bindings = self._fill_context.entries.get(field_key)
+            if not bindings:
+                return None
+            index = self._entry_occurrence(obs, el, kind, field_key)
+            if index < len(bindings):
+                binding = bindings[index]
+                return binding.unique_key, binding.ref
+            return None
+        # No section heading in the DOM: repeated known labels (e.g. multiple 学校/专业 rows)
+        # map to profile entries in DOM order instead of asking the human for each occurrence.
+        base_key, _ = self._resolve_semantic(el)
+        bindings = self._fill_context.entries.get(base_key)
+        if not bindings:
+            return None
+        label = (el.label or "").strip()
+        if not label:
+            return None
+        appearance = 0
+        total = 0
+        for item in obs.elements:
+            if item.disabled or not item.visible or item.role in ("button", "link"):
+                continue
+            if (item.label or "").strip() != label:
+                continue
+            total += 1
+            if item.element_id == el.element_id:
+                appearance = total - 1
+        if total <= 1:
+            return None
+        if appearance < len(bindings):
+            binding = bindings[appearance]
+            return binding.unique_key, binding.ref
+        return None
+
+    def _attachment_category_for_element(self, el: ObservedElement) -> str | None:
+        for text in (el.label, el.name_attr, el.section_hint):
+            category = attachment_category_for(text)
+            if category is not None:
+                return category
+        return None
+
+    def _resolve_attachment_binding(
+        self, obs: PageObservation, el: ObservedElement
+    ) -> tuple[str, str] | None:
+        if self._fill_context is None or not self._fill_context.attachments:
+            return None
+        category = self._attachment_category_for_element(el)
+        if category is None:
+            return None
+        refs = self._fill_context.attachments.get(category)
+        if not refs:
+            return None
+        occurrence = 0
+        for item in obs.elements:
+            if item.element_id == el.element_id:
+                break
+            if item.role != "file_input" or item.disabled:
+                continue
+            if self._attachment_category_for_element(item) == category:
+                occurrence += 1
+        if occurrence < len(refs):
+            return refs[occurrence]
+        return None
+
     def _semantic_field_key(
         self, obs: PageObservation, el: ObservedElement
     ) -> tuple[str, str | None]:
-        field_key, default_ref = self._resolve_semantic(el)
+        if el.role == "file_input":
+            field_key, default_ref = self._resolve_semantic(el)
+            if default_ref is None:
+                binding = self._resolve_attachment_binding(obs, el)
+                if binding is not None:
+                    return binding
+        else:
+            binding = self._resolve_entry_binding(obs, el)
+            if binding is not None:
+                return binding
+            field_key, default_ref = self._resolve_semantic(el)
         label = (el.label or "").strip()
         if self._config.real_site_pilot and label:
             count = sum(
@@ -459,7 +569,7 @@ class HybridLangGraphAgent:
         used_att = list(state["used_attachment_refs"])
         for el in obs.elements:
             if el.role == "file_input" and el.filled:
-                _, dref = self._resolve_semantic(el)
+                _, dref = self._semantic_field_key(obs, el)
                 if dref and dref not in used_att:
                     used_att.append(dref)
 
@@ -1036,6 +1146,7 @@ def make_langgraph_worker_runner(
     provider: BasePlannerProvider | None = None,
     provider_resolver: Callable[[], BasePlannerProvider | None] | None = None,
     field_map_provider: Callable[[TaskRecord], dict[str, tuple[str, str]] | None] | None = None,
+    fill_context_provider: Callable[[TaskRecord], ProfileFillContext | None] | None = None,
     lease_owner: str = "worker-langgraph",
 ):
     """Build a SingleTaskWorker-compatible RunnerFn backed by HybridLangGraphAgent."""
@@ -1057,6 +1168,9 @@ def make_langgraph_worker_runner(
             agent = cached[1]
         else:
             fmap = field_map_provider(task) if field_map_provider is not None else None
+            fill_context = (
+                fill_context_provider(task) if fill_context_provider is not None else None
+            )
             agent = HybridLangGraphAgent(
                 store=store,
                 tools=ctx.tools,
@@ -1067,6 +1181,7 @@ def make_langgraph_worker_runner(
                 config=config,
                 provider=_resolve_provider(),
                 field_map=fmap,
+                fill_context=fill_context,
             )
             agents_by_task[task.id] = (ctx, agent)
         return agent.run_until_review_or_wait(

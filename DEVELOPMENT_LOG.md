@@ -427,3 +427,16 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
 - **桌面端**（`ProfilePage.tsx`、`protocol.ts`/`preload.ts`/`ipc.ts`/`hooks.ts`）：个人档案页底部新增「其他附件」分区：选择类型（成绩单/证书/作品集/其他）、上传附件（PDF/PNG/JPG/TXT，单个不超过 5MB）、列表展示文件名/类型/格式/大小/上传时间/「已加密保存」、删除（Popconfirm 二次确认）；新增 3 个白名单 IPC `ag:profile.listAttachments/uploadAttachment/deleteAttachment`（通道 42→45，严格 MIME/分类/附件 ID 校验）；`invalidateResumeQueries` 同步刷新附件列表。
 - **验证**：后端 `test_profile_center.py` 新增 `test_profile_attachments_upload_list_delete_and_validation`（上传 TXT、列表无 `vault_ref`/明文、非法分类 422、非法 MIME 415、Vault 解密可还原且磁盘零明文、删除后列表为空），`test_profile_center.py` → **3 passed**；桌面 `typecheck` 通过、`vitest` **36 passed**、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`bridge methods=45`；新增流程：选择「成绩单」→上传 PDF→接口返回分类/大小且无 `vault_ref`→界面显示元数据与「已加密保存」→删除确认→列表消失；新增截图 `gate-c-02c-attachments.png`）。
 - **说明与下一步**：附件已加密保存在本机并带分类，暂支持 PDF/PNG/JPG/TXT、单文件 5MB；尚未接入自动填表上传（留待多段资料与表单联动一步）。
+
+### 个人资料中心联动自动填表：多段资料与附件自动匹配（2026-12-17）
+
+- **依据**：负责人要求把第一步剩余的多段资料与附件接入自动填表，并强调「不要屎山代码」。
+- **统一绑定模块**（新增 `backend/app/memory/profile_entries.py`）：`build_profile_fill_context(profile, vault)` 从已确认资料构建 `entries`（按实体序号排序：`edu_1.university→profile:edu_1:university`、`family_2.family_name→profile:family_2:family_name`、`proj_1.project_experience…`，教育兼容旧 `self` 字段）与 `attachments`（按 `profile_attachment:<category>` 分类，简历/证件照关键词不误匹配）；集中维护 `section_kind`、`entry_field_for`、`attachment_category_for` 别名规则。
+- **页面分节上下文**（`observer.py`、`domain/models.py`）：`_EXTRACT_JS` 为每个元素提取短静态分节标题 `section_hint`（仅教育经历/家庭成员/项目经历/获奖情况/成绩单/证书等标题文本，不采集用户输入）；`ObservedElement` 新增可选 `section_hint`，不参与结构指纹。
+- **执行器接入**（`agent/graph.py`、`api/runtime.py`）：
+  - `HybridLangGraphAgent` 支持 `fill_context`：`_resolve_entry_binding` 按 `section_hint` 判定条目类型，经 `entry_field_for` 映射字段，并按同类型同字段的 DOM 出现顺序依次绑定 `edu_1…`、`family_1…`、`work_1…`、`proj_1…`、`award_1…`；无分节标题时对重复教育类标签按出现顺序绑定；条目用尽或缺失时保持保守策略（必填转人工、选填留空）。
+  - 附件文件控件：在简历/证件照映射之外，按标签/名称/分节标题匹配附件分类（成绩单→transcript、证书→certificate、作品集→portfolio、其他→other），绑定对应加密附件 `vault:attachment:<id>`，同分类多文件按 DOM 顺序匹配；成功上传继续计入 `used_attachment_refs` 供审核清单脱敏展示。
+  - `make_langgraph_worker_runner` 与 `AppRuntime` 新增 `fill_context_provider`；单值字段仍走既有 `field_map`，Mock ATS 与普通表单路径不变。
+- **顺带修复**：`browser/tools.py` `fill` 在 blur 后增加 150ms 等待再等 `networkidle`，修复失焦异步校验响应尚未返回就被判定 `FIELD_VERIFIED` 的竞态。
+- **验证**：新增 `tests/integration/test_profile_autofill.py`（别名/分类单测 + 本地 HTTP 表单 + 真实 Observer + 真实资料/附件）：验证两段教育、两位家庭成员（含私密姓名/电话解密）、项目经历、成绩单附件均映射正确；首个计划为 `FillToolCall(profile:edu_1:university)`、附件控件为 `UploadToolCall(vault:attachment:…)`；无分节标题的重复「学校名称」按序映射 `edu_1`/`edu_2`；`section_hint` 正确提取。`test_profile_autofill.py + test_real_site_pilot.py + test_observer_and_tools.py` → **12 passed**；`test_langgraph_hybrid_agent.py + test_executor_and_human.py + test_profile_center.py + test_profile_autofill.py` → **13 passed**。
+- **说明与下一步**：真实北森页面的分节 DOM 可能不同，已按静态分节标题与重复标签顺序做兼容；若真实页面无可识别分节标题，仍会按原保守策略请用户补充，实测时只需在 `profile_entries.py` 别名/观察器关键词集中补充规则即可。面试可用时段仍按负责人要求暂缓。

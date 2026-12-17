@@ -333,6 +333,8 @@ class BrowserTools:
                 # Trigger blur so async validation listeners run
                 locator.evaluate("el => el.blur()")
                 try:
+                    # Let blur-triggered async validators start their request before waiting.
+                    self._session.page.wait_for_timeout(150)
                     self._session.page.wait_for_load_state("networkidle", timeout=1500)
                 except PlaywrightError:
                     pass

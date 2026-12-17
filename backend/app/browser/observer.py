@@ -80,6 +80,50 @@ _EXTRACT_JS = r"""
     return null;
   }
 
+  const SECTION_KEYWORDS = [
+    '家庭成员', '家庭主要成员', '主要家庭成员', '家庭成员信息', '亲属', '社会关系',
+    '教育经历', '教育背景', '学历信息', '教育信息',
+    '实习经历', '工作经历', '职业经历', '工作经验',
+    '项目经历', '项目经验', '科研经历',
+    '获奖情况', '获奖经历', '荣誉奖项', '获奖记录',
+    '成绩单', '成绩表', '证书', '资格证书', '作品集', '其他附件', '补充材料'
+  ];
+  function normalizeHint(text) {
+    const cleaned = (text || '').replace(/\s+/g, ' ').trim();
+    if (!cleaned || cleaned.length > 30) return '';
+    return SECTION_KEYWORDS.some(k => cleaned.includes(k)) ? cleaned : '';
+  }
+  function findSectionHint(el) {
+    let node = el.parentElement;
+    for (let depth = 0; node && depth < 8; depth += 1, node = node.parentElement) {
+      if (node === document.body || node === document.documentElement) break;
+      const attrHit = normalizeHint(
+        [node.getAttribute && node.getAttribute('data-title'), node.getAttribute && node.getAttribute('aria-label')]
+          .filter(Boolean)
+          .join(' ')
+      );
+      if (attrHit) return attrHit;
+      if (node.previousElementSibling) {
+        const prevHit = normalizeHint(node.previousElementSibling.innerText || node.previousElementSibling.textContent || '');
+        if (prevHit) return prevHit;
+      }
+      if (node.querySelectorAll) {
+        const headings = node.querySelectorAll(
+          ':scope > legend, :scope > caption, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > .form-item__title, :scope > .section-title, :scope > .card-title, :scope > .panel-title'
+        );
+        for (const heading of Array.from(headings).slice(0, 4)) {
+          const hit = normalizeHint(heading.innerText || heading.textContent || '');
+          if (hit) return hit;
+        }
+      }
+      if (node.tagName === 'TABLE' && node.caption) {
+        const captionHit = normalizeHint(node.caption.innerText || node.caption.textContent || '');
+        if (captionHit) return captionHit;
+      }
+    }
+    return '';
+  }
+
   const elements = [];
   for (const el of nodes) {
     let uid = el.getAttribute('data-aa-uid');
@@ -190,6 +234,7 @@ _EXTRACT_JS = r"""
       input_type: inputType,
       name_attr: el.getAttribute('name'),
       label: findLabel(el),
+      section_hint: findSectionHint(el),
       role,
       required: Boolean(el.required || el.getAttribute('aria-required') === 'true' || formRequired),
       filled,
@@ -471,6 +516,8 @@ class PageObserver:
                 )
 
             label_clean = self._redaction.sanitize_text(item["label"])
+            raw_hint = (item.get("section_hint") or "").strip()
+            section_hint = self._redaction.sanitize_text(raw_hint[:40]) if raw_hint else None
             is_submit_like = bool(
                 item["is_submit_attr"]
                 or (
@@ -513,6 +560,7 @@ class PageObserver:
                     value_hash=val_hash,
                     masked_preview=preview,
                     uploaded_filename=safe_upload,
+                    section_hint=section_hint,
                     dom_uid=item["dom_uid"],
                 )
             )

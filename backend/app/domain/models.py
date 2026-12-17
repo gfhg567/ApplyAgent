@@ -72,6 +72,8 @@ class ObservedElement(StrictModel):
     value_hash: str | None = None
     masked_preview: str | None = None
     uploaded_filename: str | None = None
+    # Sanitized short heading/section context (e.g. "教育经历", "家庭成员")
+    section_hint: str | None = None
     # Internal binding attributes (sanitized, never raw secrets)
     dom_uid: str
 

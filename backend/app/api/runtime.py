@@ -11,6 +11,7 @@ from backend.app.api.security import generate_session_token
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import ApplyAgentError
 from backend.app.memory.memory_service import MemoryService
+from backend.app.memory.profile_entries import ProfileFillContext, build_profile_fill_context
 from backend.app.memory.profile_service import ProfileService
 from backend.app.memory.resolver import VaultProfileMemoryResolver, build_live_field_map
 from backend.app.persistence.checkpoints import LangGraphCheckpointManager
@@ -92,6 +93,7 @@ class AppRuntime:
             config=self.config,
             provider_resolver=self.get_planner_provider,
             field_map_provider=self._build_field_map_for_task,
+            fill_context_provider=self._build_profile_fill_context,
         )
         self.worker = SingleTaskWorker(
             store=self.store,
@@ -156,6 +158,14 @@ class AppRuntime:
             field_map["证件照"] = ("photo", photo_ref)
             field_map["证件照附件"] = ("photo", photo_ref)
         return field_map
+
+    def _build_profile_fill_context(self, task: TaskRecord) -> ProfileFillContext | None:
+        """Bind confirmed multi-entry profile fields and supporting attachments for autofill."""
+        _ = task
+        try:
+            return build_profile_fill_context(self.profile, self.vault)
+        except Exception:
+            return None
 
     def register_task_urls(self, task_id: str, apply_url: str) -> str:
         """Register the task's approved apply_url and origin /applications check URL in resolver."""
