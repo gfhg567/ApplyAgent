@@ -111,6 +111,8 @@ class TaskPoolWorker:
         worker_id: str | None = None,
         on_action_hook: Callable[[str, dict[str, object]], None] | None = None,
         origin_authorized: Callable[[str], bool] | None = None,
+        panel_state_provider: Callable[[str], dict[str, object]] | None = None,
+        task_chat_handler: Callable[..., dict[str, object]] | None = None,
     ) -> None:
         self._store = store
         self._resolver = resolver
@@ -125,6 +127,8 @@ class TaskPoolWorker:
         self._worker_id = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
         self._on_action_hook = on_action_hook
         self._origin_authorized = origin_authorized
+        self._panel_state_provider = panel_state_provider
+        self._task_chat_handler = task_chat_handler
         self._max_concurrent_tasks = max(1, int(self._config.max_concurrent_tasks))
 
         self._lock = threading.RLock()
@@ -621,8 +625,28 @@ class TaskPoolWorker:
                 allow_explicit_loopback=self._allow_explicit_loopback,
                 allow_public_network=allow_public_network,
             )
+            panel_bridge = None
+            if (
+                self._config.real_site_pilot
+                and self._panel_state_provider is not None
+                and self._task_chat_handler is not None
+            ):
+                from backend.app.browser.agent_panel import TaskPanelBridge
+
+                panel_bridge = TaskPanelBridge(
+                    task_id=task.id,
+                    poll_state=self._panel_state_provider,
+                    send_chat=lambda content, conversation_id: self._task_chat_handler(
+                        content=content,
+                        conversation_id=conversation_id,
+                        task_id=task.id,
+                    ),
+                )
             session = SharedBrowserSession(
-                policy=policy, config=self._config, host=self._browser_host
+                policy=policy,
+                config=self._config,
+                host=self._browser_host,
+                panel_bridge=panel_bridge,
             )
             session.start()
             observer = PageObserver(session=session, redaction=self._redaction)

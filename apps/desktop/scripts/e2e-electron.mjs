@@ -385,12 +385,13 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 52 &&
+    security.bridgeKeys.length === 53 &&
       security.bridgeKeys.includes('getLlmSettings') &&
       security.bridgeKeys.includes('updateLlmSettings') &&
       security.bridgeKeys.includes('testLlmConnection') &&
       security.bridgeKeys.includes('getAuthorizedSites') &&
       security.bridgeKeys.includes('revokeAuthorizedSite') &&
+      security.bridgeKeys.includes('getTaskChat') &&
       security.bridgeKeys.includes('listChatConversations') &&
       security.bridgeKeys.includes('getChatConversation') &&
       security.bridgeKeys.includes('sendChatMessage') &&
@@ -1427,9 +1428,11 @@ try {
   await window.getByRole('heading', { name: '提交前确认清单' }).waitFor({ timeout: 20000 });
   await window.getByText('我已核对以上申请信息').click();
   await window.getByRole('button', { name: '确认授权提交' }).click();
-  await window.waitForFunction(() => document.body.innerText.includes('提交结果待核验'), null, {
-    timeout: 60000,
-  });
+  await window.waitForFunction(
+    () => (document.querySelector('.ag-center-scroll')?.innerText || '').includes('提交结果待核验'),
+    null,
+    { timeout: 60000 },
+  );
   const verifyingState = await window.evaluate(async (id) => {
     const res = await window.applyAgent.getTask(id);
     return res.ok ? { state: res.data.state, revision: res.data.revision } : null;
@@ -1547,6 +1550,8 @@ try {
   assert(layout.centerOverflowX === false, 'center workspace overflows horizontally');
   assert(layout.sidebarWidth >= 200, `sidebar width too small: ${layout.sidebarWidth}`);
   assert(layout.rightWidth >= 320, `right collaboration panel width too small: ${layout.rightWidth}`);
+  const rightDockText = await window.locator('.ag-right').innerText();
+  assert(rightDockText.includes('AI 助手'), 'always-on right AI dock missing');
 
   const unexpectedConsoleErrors = consoleErrors.filter((text) => !text.includes('127.0.0.1:9'));
   report.rendererConsoleErrors = unexpectedConsoleErrors;

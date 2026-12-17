@@ -143,3 +143,4 @@ class LLMConnectionTestRequest(StrictModel):
 class ChatMessageSendRequest(StrictModel):
     content: str = Field(min_length=1, max_length=4000)
     conversation_id: str | None = Field(default=None, max_length=120)
+    task_id: str | None = Field(default=None, max_length=120)

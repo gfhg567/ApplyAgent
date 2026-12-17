@@ -14,7 +14,7 @@
   --ag-danger: #dc2626;
   --ag-radius: 6px;
   --ag-sidebar-w: 216px;
-  --ag-right-w: 344px;
+  --ag-right-w: 380px;
   --ag-font: 'Inter', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system,
     sans-serif;
   --ag-mono: 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
@@ -1505,4 +1505,174 @@ select {
   .ag-chat-main {
     min-height: 520px;
   }
+}
+
+/* --- Always-on right AI agent dock --- */
+
+.ag-agent-taskbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px 7px 12px;
+  border-bottom: 1px solid var(--ag-border);
+  background: #fff;
+  flex: none;
+}
+
+.ag-agent-taskbar-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ag-agent-llm-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 10px 7px 12px;
+  background: #fffbeb;
+  border-bottom: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 11.5px;
+  line-height: 1.5;
+  flex: none;
+}
+
+.ag-agent-pending {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 8px 12px;
+  background: #fff7ed;
+  border-bottom: 1px solid #fed7aa;
+  color: #9a3412;
+  font-size: 11.5px;
+  line-height: 1.5;
+  flex: none;
+}
+
+.ag-agent-feed {
+  padding: 12px;
+  gap: 8px;
+  background: #fff;
+}
+
+.ag-agent-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 2px;
+}
+
+.ag-agent-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #a1a1aa;
+  margin-top: 6px;
+  flex: none;
+}
+
+.ag-agent-dot.ok {
+  background: var(--ag-success);
+}
+
+.ag-agent-dot.warn {
+  background: var(--ag-warning);
+}
+
+.ag-agent-dot.err {
+  background: var(--ag-danger);
+}
+
+.ag-agent-dot.key {
+  background: var(--ag-accent);
+}
+
+.ag-agent-step-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ag-text-2);
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.ag-agent-step-time {
+  font-size: 10.5px;
+  color: var(--ag-text-3);
+  flex: none;
+  margin-top: 1px;
+}
+
+.ag-agent-welcome {
+  padding: 12px 4px 4px;
+}
+
+.ag-agent-welcome h3 {
+  font-size: 15px;
+}
+
+.ag-agent-welcome p {
+  font-size: 12px;
+}
+
+.ag-agent-recent {
+  margin: 14px 0 10px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ag-agent-recent-title {
+  font-size: 11px;
+  color: var(--ag-text-3);
+  margin-bottom: 2px;
+}
+
+.ag-agent-recent-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border: 1px solid var(--ag-border);
+  background: #fff;
+  border-radius: 7px;
+  padding: 6px 8px;
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--ag-text);
+}
+
+.ag-agent-recent-btn:hover {
+  border-color: var(--ag-accent);
+  background: var(--ag-accent-soft);
+}
+
+.ag-agent-recent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-agent-composer {
+  padding: 8px 10px 9px;
+}
+
+.ag-agent-composer .ag-hint {
+  font-size: 10.5px;
+}
+
+.ag-agent-footer {
+  padding: 8px 12px;
+  font-size: 10.5px;
 }

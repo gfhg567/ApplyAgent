@@ -378,11 +378,13 @@ class SharedBrowserSession:
         policy: PolicyGateway,
         config: AppConfig | None = None,
         host: SharedBrowserHost | None = None,
+        panel_bridge: Any | None = None,
     ) -> None:
         self._policy = policy
         self._config = config or AppConfig()
         self._owns_host = host is None
         self._host = host or SharedBrowserHost(config=self._config)
+        self._panel_bridge = panel_bridge
         self._page_proxy: PlaywrightSyncProxy | None = None
         self._blocked_urls: list[str] = []
         self._last_document_status: int | None = None
@@ -478,6 +480,11 @@ class SharedBrowserSession:
         page.on("popup", self._on_popup_async)
         page.set_default_timeout(self._config.browser_timeout_ms)
         page.set_default_navigation_timeout(self._config.navigation_timeout_ms)
+        if self._panel_bridge is not None:
+            from backend.app.browser.agent_panel import AGENT_PANEL_INIT_SCRIPT, PANEL_BINDING_NAME
+
+            await page.expose_binding(PANEL_BINDING_NAME, self._panel_bridge)
+            await page.add_init_script(AGENT_PANEL_INIT_SCRIPT)
 
     async def _on_popup_async(self, popup: AsyncPage) -> None:
         try:

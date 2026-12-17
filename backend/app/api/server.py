@@ -63,6 +63,7 @@ from backend.app.policy.gateway import is_private_or_loopback_host
 from backend.app.policy.site_authorization import canonical_https_origin
 from backend.app.persistence.repositories import TaskEventRecord, TaskRecord
 from backend.app.registry.service import CompanyRecord, JobRecord, normalize_apply_url
+from backend.app.tasks.agent_activity import build_task_activity
 from backend.app.vault.service import StoredVaultAttachment
 
 _TERMINAL_STATES = {TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED}
@@ -436,11 +437,8 @@ def create_app(
             "conversation": conversation,
             "messages": [
                 {
-                    "id": msg.id,
-                    "conversation_id": msg.conversation_id,
-                    "role": msg.role,
+                    **msg.as_dict(),
                     "content": runtime.redaction.sanitize_text(msg.content),
-                    "created_at": msg.created_at,
                 }
                 for msg in messages
             ],
@@ -449,8 +447,32 @@ def create_app(
     @app.post("/api/v1/chat/messages")
     def send_chat_message(req: ChatMessageSendRequest):
         return runtime.chat_with_ai(
-            content=req.content, conversation_id=req.conversation_id
+            content=req.content,
+            conversation_id=req.conversation_id,
+            task_id=req.task_id,
         )
+
+    @app.get("/api/v1/tasks/{task_id}/chat")
+    def get_task_chat(task_id: str = PathParam(min_length=1, max_length=120)):
+        runtime.store.get_task(task_id)
+        conversation = runtime.chat.find_task_conversation(task_id)
+        steps = build_task_activity(
+            task_id, store=runtime.store, redaction=runtime.redaction, limit=40
+        )
+        if conversation is None:
+            return {"conversation": None, "messages": [], "steps": steps}
+        messages = runtime.chat.list_messages(conversation["id"], limit=100)
+        return {
+            "conversation": conversation,
+            "messages": [
+                {
+                    **msg.as_dict(),
+                    "content": runtime.redaction.sanitize_text(msg.content),
+                }
+                for msg in messages
+            ],
+            "steps": steps,
+        }
 
     @app.delete("/api/v1/chat/conversations/{conversation_id}")
     def delete_chat_conversation(

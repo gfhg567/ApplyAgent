@@ -116,6 +116,9 @@ function parseChatSend(raw: unknown): Record<string, unknown> {
   if (r.conversation_id !== undefined && r.conversation_id !== null) {
     out.conversation_id = V.assertId(r.conversation_id, 'conversation_id');
   }
+  if (r.task_id !== undefined && r.task_id !== null) {
+    out.task_id = V.assertId(r.task_id, 'task_id');
+  }
   return out;
 }
 
@@ -722,6 +725,13 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
     wrap(() => {
       const id = V.assertId(rawId, 'taskId');
       return client.request('GET', `/api/v1/tasks/${pathId(id)}`);
+    }),
+  );
+
+  handle(IPC.tasksGetChat, (_e, rawId) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'taskId');
+      return client.request('GET', `/api/v1/tasks/${pathId(id)}/chat`);
     }),
   );
 

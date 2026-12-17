@@ -155,6 +155,110 @@ def test_ai_chat_requires_configured_model_and_persists_sanitized_conversation(
         assert client.get("/api/v1/chat/conversations", headers=headers).json()["items"] == []
 
 
+def test_task_scoped_chat_and_agent_activity_steps(tmp_path: Path) -> None:
+    runtime = AppRuntime(
+        config=AppConfig(app_data_dir=tmp_path / "app-data"),
+        keyring_store=InMemoryKeyringStore(),
+        allow_explicit_loopback=False,
+    )
+    headers = {"Authorization": f"Bearer {runtime.session_token}"}
+    imp = runtime.registry.import_job(
+        company_name="招商金科",
+        title="AI算法实习生",
+        apply_url="https://cmhk.zhiye.com/form?jobAdId=abc",
+    )
+    task = runtime.store.create_task(
+        job_ref=imp.job.id,
+        profile_fixture_ref="live:default",
+        apply_url_ref="url:task-chat",
+        allowed_origin="https://cmhk.zhiye.com:443",
+        form_type="standard",
+        application_key="task-chat-1",
+    )
+    # Generate real action events (intent + verified) and one pending human request.
+    act_started = runtime.store.record_action_intent(
+        task_id=task.id,
+        action_key="fill:full_name",
+        operation="fill",
+        observation_id="obs_1",
+        page_fingerprint="fp",
+    )
+    runtime.store.record_action_outcome(
+        act_started.id,
+        status="verified",
+        evidence={"code": "FIELD_VERIFIED"},
+        observation_id="obs_1",
+    )
+    runtime.store.create_or_get_human_request(
+        task_id=task.id,
+        request_key="missing_field:available_date",
+        kind="missing_field",
+        field_key="available_date",
+        field_label="可到岗时间",
+        required=True,
+    )
+
+    panel = runtime.build_task_agent_panel(task.id)
+    assert panel["task_id"] == task.id
+    assert panel["company"] == "招商金科"
+    assert panel["title"] == "AI算法实习生"
+    texts = [str(step["text"]) for step in panel["steps"]]
+    assert "正在填写 姓名" in texts
+    assert "已填写 姓名" in texts
+    assert panel["pending_requests"][0]["field_label"] == "可到岗时间"
+    assert panel["conversation_id"] is None
+    assert panel["messages"] == []
+
+    class _TaskFakeProvider(_FakeChatProvider):
+        pass
+
+    fake = _TaskFakeProvider()
+    runtime._planner_provider = fake  # type: ignore[assignment]
+
+    with TestClient(create_app(runtime, allow_testserver_host=True)) as client:
+        first = client.post(
+            "/api/v1/chat/messages",
+            headers=headers,
+            json={"content": "现在进行到哪一步了？", "task_id": task.id},
+        )
+        assert first.status_code == 200, first.text
+        body = first.json()
+        conv = body["conversation"]
+        assert conv["task_id"] == task.id
+        assert "招商金科" in conv["title"]
+        system_prompt, sent_messages = fake.calls[-1]
+        assert "[当前投递任务]" in system_prompt
+        assert "招商金科 / AI算法实习生" in system_prompt
+        assert "待你处理: 可到岗时间" in system_prompt
+        assert "已填写 姓名" in system_prompt
+        assert "现在进行到哪一步了？" in json.dumps(sent_messages, ensure_ascii=False)
+
+        detail = client.get(f"/api/v1/tasks/{task.id}/chat", headers=headers)
+        assert detail.status_code == 200
+        data = detail.json()
+        assert data["conversation"]["id"] == conv["id"]
+        assert [m["role"] for m in data["messages"]] == ["user", "assistant"]
+
+        second = client.post(
+            "/api/v1/chat/messages",
+            headers=headers,
+            json={
+                "content": "谢谢，那我现在该做什么？",
+                "conversation_id": conv["id"],
+                "task_id": task.id,
+            },
+        )
+        assert second.status_code == 200, second.text
+        assert second.json()["conversation"]["id"] == conv["id"]
+        assert second.json()["conversation"]["message_count"] == 4
+        _, sent_messages_2 = fake.calls[-1]
+        assert [m["role"] for m in sent_messages_2] == ["user", "assistant", "user"]
+
+        updated_panel = runtime.build_task_agent_panel(task.id)
+        assert updated_panel["conversation_id"] == conv["id"]
+        assert len(updated_panel["messages"]) == 4
+
+
 def test_openai_provider_chat_completion_and_canary_firewall() -> None:
     seen: list[dict[str, object]] = []
 

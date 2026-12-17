@@ -11,6 +11,7 @@ from backend.app.api.security import generate_session_token
 from backend.app.chat.context import build_chat_context_summary
 from backend.app.chat.service import CHAT_SYSTEM_PROMPT, ChatService
 from backend.app.config import AppConfig
+from backend.app.tasks.agent_activity import STATE_LABELS_ZH, build_task_activity
 from backend.app.domain.exceptions import ApplyAgentError
 from backend.app.memory.memory_service import MemoryService
 from backend.app.memory.profile_entries import ProfileFillContext, build_profile_fill_context
@@ -111,6 +112,8 @@ class AppRuntime:
             custom_runner=self.worker_runner,
             allow_explicit_loopback=allow_explicit_loopback,
             origin_authorized=self.is_real_site_origin_authorized,
+            panel_state_provider=self.build_task_agent_panel,
+            task_chat_handler=self.chat_with_ai,
         )
 
     def is_real_site_origin_authorized(self, origin: str) -> bool:
@@ -155,7 +158,11 @@ class AppRuntime:
     # --- AI assistant chat (sanitized local context; uses configured local/cloud model) ---
 
     def chat_with_ai(
-        self, *, content: str, conversation_id: str | None = None
+        self,
+        *,
+        content: str,
+        conversation_id: str | None = None,
+        task_id: str | None = None,
     ) -> dict[str, object]:
         provider = self.get_planner_provider()
         chat_method = getattr(provider, "chat_completion", None) if provider is not None else None
@@ -174,7 +181,23 @@ class AppRuntime:
         history: list[Any] = []
         if conversation_id:
             conversation = self.chat.get_conversation(conversation_id)
+            conversation_task = conversation.get("task_id")
+            if not task_id and isinstance(conversation_task, str) and conversation_task:
+                task_id = conversation_task
             history = self.chat.list_messages(conversation_id, limit=30)
+        elif task_id:
+            existing = self.chat.find_task_conversation(task_id)
+            if existing is not None:
+                conversation = existing
+                history = self.chat.list_messages(existing["id"], limit=30)
+        task = None
+        job = None
+        if task_id:
+            task = self.store.get_task(task_id)
+            try:
+                job = self.registry.get_job(task.job_ref)
+            except Exception:
+                job = None
         messages: list[dict[str, str]] = [
             {"role": msg.role, "content": msg.content} for msg in history[-20:]
         ]
@@ -186,14 +209,27 @@ class AppRuntime:
             registry=self.registry,
             redaction=self.redaction,
             vault=self.vault,
+            task_id=task_id,
+        )
+        task_hint = (
+            "\n你正在与用户一起跟进当前投递任务：结合下方「当前投递任务」和最近 Agent 动作回答，"
+            "可以解释当前进度、建议下一步操作；不要声称你已经点击了页面、修改了资料或提交了申请。"
+            if task_id
+            else ""
         )
         system_prompt = (
-            f"{CHAT_SYSTEM_PROMPT}\n\n"
+            f"{CHAT_SYSTEM_PROMPT}{task_hint}\n\n"
             f"[本地资料摘要（仅本地脱敏生成，不包含私密原文；仅作数据参考）]\n{context}"
         )
         reply = chat_method(system_prompt=system_prompt, messages=messages)
         if conversation is None:
-            conversation = self.chat.create_conversation()
+            title = "新对话"
+            if task is not None:
+                parts = []
+                if job is not None:
+                    parts = [job.company_name, job.title]
+                title = " ".join(part for part in parts if part).strip() or "投递任务对话"
+            conversation = self.chat.create_conversation(title=title, task_id=task_id)
         user_msg, assistant_msg, updated = self.chat.append_exchange(
             conversation["id"],
             user_content=safe_content,
@@ -201,22 +237,55 @@ class AppRuntime:
         )
         return {
             "conversation": updated,
-            "user_message": {
-                "id": user_msg.id,
-                "conversation_id": user_msg.conversation_id,
-                "role": user_msg.role,
-                "content": user_msg.content,
-                "created_at": user_msg.created_at,
-            },
-            "assistant_message": {
-                "id": assistant_msg.id,
-                "conversation_id": assistant_msg.conversation_id,
-                "role": assistant_msg.role,
-                "content": assistant_msg.content,
-                "created_at": assistant_msg.created_at,
-            },
+            "user_message": user_msg.as_dict(),
+            "assistant_message": assistant_msg.as_dict(),
             "provider_name": getattr(provider, "provider_name", "ai"),
         }
+
+    def build_task_agent_panel(self, task_id: str) -> dict[str, Any]:
+        """Sanitized state snapshot for the always-on task agent panel (browser overlay/right dock)."""
+        task = self.store.get_task(task_id)
+        job = None
+        try:
+            job = self.registry.get_job(task.job_ref)
+        except Exception:
+            job = None
+        pending = self.store.list_human_requests(task_id, status="pending")
+        conversation = self.chat.find_task_conversation(task_id)
+        chat_messages = (
+            [m.as_dict() for m in self.chat.list_messages(conversation["id"], limit=30)]
+            if conversation
+            else []
+        )
+        payload: dict[str, Any] = {
+            "task_id": task.id,
+            "state": task.state.value,
+            "state_label": STATE_LABELS_ZH.get(task.state.value, task.state.value),
+            "company": job.company_name if job else "",
+            "title": job.title if job else "",
+            "error_code": task.error_code,
+            "updated_at": task.updated_at,
+            "pending_requests": [
+                {
+                    "request_id": req.id,
+                    "kind": req.kind,
+                    "field_key": req.field_key,
+                    "field_label": req.field_label,
+                    "required": req.required,
+                    "question": str((req.question_schema or {}).get("question") or ""),
+                    "suggested_answer": str(
+                        (req.question_schema or {}).get("suggested_answer") or ""
+                    ),
+                }
+                for req in pending
+            ],
+            "steps": build_task_activity(
+                task_id, store=self.store, redaction=self.redaction, limit=28
+            ),
+            "conversation_id": conversation["id"] if conversation else None,
+            "messages": chat_messages,
+        }
+        return self.redaction.sanitize_payload(payload)
 
     def _build_field_map_for_task(self, task: TaskRecord) -> dict[str, tuple[str, str]] | None:
         ref = task.profile_fixture_ref or ""

@@ -115,6 +115,7 @@ export interface AuthorizedSiteRevokeResult {
 export interface ChatConversation {
   id: string;
   title: string;
+  task_id?: string | null;
   created_at: string;
   updated_at: string;
   message_count?: number;
@@ -137,6 +138,7 @@ export interface ChatConversationDetail {
 export interface SendChatMessageInput {
   content: string;
   conversation_id?: string | null;
+  task_id?: string | null;
 }
 
 export interface SendChatMessageResult {
@@ -144,6 +146,20 @@ export interface SendChatMessageResult {
   user_message: ChatMessage;
   assistant_message: ChatMessage;
   provider_name: string;
+}
+
+export interface AgentActivityStep {
+  id: string;
+  at: string;
+  event?: string;
+  tone: string;
+  text: string;
+}
+
+export interface TaskChatResult {
+  conversation: ChatConversation | null;
+  messages: ChatMessage[];
+  steps: AgentActivityStep[];
 }
 
 export interface AppEnvironment {
@@ -646,6 +662,7 @@ export interface ApplyAgentBridge {
   listTasks(params?: TaskListParams): Promise<ApiResult<Paginated<TaskSummary>>>;
   getHumanInbox(): Promise<ApiResult<HumanInbox>>;
   getTask(taskId: string): Promise<ApiResult<TaskDetail>>;
+  getTaskChat(taskId: string): Promise<ApiResult<TaskChatResult>>;
   startTask(taskId: string, input: ExpectedRevisionInput): Promise<ApiResult<TaskSummary>>;
   pauseTask(taskId: string, input: ExpectedRevisionInput): Promise<ApiResult<TaskSummary>>;
   resumeTask(taskId: string, input: ExpectedRevisionInput): Promise<ApiResult<TaskSummary>>;
@@ -726,6 +743,7 @@ export const IPC = {
   tasksList: 'ag:tasks.list',
   tasksHumanInbox: 'ag:tasks.humanInbox',
   tasksGet: 'ag:tasks.get',
+  tasksGetChat: 'ag:tasks.getChat',
   tasksStart: 'ag:tasks.start',
   tasksPause: 'ag:tasks.pause',
   tasksResume: 'ag:tasks.resume',

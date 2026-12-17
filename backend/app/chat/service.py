@@ -43,6 +43,15 @@ class ChatMessageRecord:
     content: str
     created_at: str
 
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "id": self.id,
+            "conversation_id": self.conversation_id,
+            "role": self.role,
+            "content": self.content,
+            "created_at": self.created_at,
+        }
+
 
 class ChatService:
     """Manages local chat conversations and sanitized messages."""
@@ -52,15 +61,17 @@ class ChatService:
         self._redaction = redaction
 
     def _row_to_conversation(self, row: Any) -> dict[str, Any]:
+        keys = row.keys()
         return {
             "id": row["id"],
             "title": row["title"],
+            "task_id": row["task_id"] if "task_id" in keys else None,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
-            "message_count": int(row["message_count"]) if "message_count" in row.keys() else None,
+            "message_count": int(row["message_count"]) if "message_count" in keys else None,
             "last_message_preview": (
                 str(row["last_message_preview"] or "")[:80]
-                if "last_message_preview" in row.keys()
+                if "last_message_preview" in keys
                 else ""
             ),
         }
@@ -70,7 +81,7 @@ class ChatService:
         with self._db.read_connection() as con:
             rows = con.execute(
                 """
-                SELECT c.id, c.title, c.created_at, c.updated_at,
+                SELECT c.id, c.title, c.task_id, c.created_at, c.updated_at,
                        (SELECT COUNT(*) FROM chat_messages m WHERE m.conversation_id = c.id) AS message_count,
                        (SELECT m.content FROM chat_messages m
                          WHERE m.conversation_id = c.id
@@ -87,7 +98,7 @@ class ChatService:
         with self._db.read_connection() as con:
             row = con.execute(
                 """
-                SELECT c.id, c.title, c.created_at, c.updated_at,
+                SELECT c.id, c.title, c.task_id, c.created_at, c.updated_at,
                        (SELECT COUNT(*) FROM chat_messages m WHERE m.conversation_id = c.id) AS message_count,
                        (SELECT m.content FROM chat_messages m
                          WHERE m.conversation_id = c.id
@@ -103,18 +114,41 @@ class ChatService:
             )
         return self._row_to_conversation(row)
 
-    def create_conversation(self, *, title: str = "新对话") -> dict[str, Any]:
+    def find_task_conversation(self, task_id: str) -> dict[str, Any] | None:
+        with self._db.read_connection() as con:
+            row = con.execute(
+                """
+                SELECT c.id, c.title, c.task_id, c.created_at, c.updated_at,
+                       (SELECT COUNT(*) FROM chat_messages m WHERE m.conversation_id = c.id) AS message_count,
+                       (SELECT m.content FROM chat_messages m
+                         WHERE m.conversation_id = c.id
+                         ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_message_preview
+                FROM chat_conversations c
+                WHERE c.task_id = ?
+                ORDER BY c.updated_at DESC, c.rowid DESC LIMIT 1;
+                """,
+                (task_id,),
+            ).fetchone()
+        return self._row_to_conversation(row) if row is not None else None
+
+    def create_conversation(
+        self, *, title: str = "新对话", task_id: str | None = None
+    ) -> dict[str, Any]:
         now = _iso_now()
         cid = f"conv-{uuid.uuid4().hex[:12]}"
         safe_title = self._redaction.sanitize_text(title)[:60] or "新对话"
         with self._db.transaction(immediate=True) as con:
             con.execute(
-                "INSERT INTO chat_conversations(id, title, created_at, updated_at) VALUES (?, ?, ?, ?);",
-                (cid, safe_title, now, now),
+                """
+                INSERT INTO chat_conversations(id, title, task_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?);
+                """,
+                (cid, safe_title, task_id, now, now),
             )
         return {
             "id": cid,
             "title": safe_title,
+            "task_id": task_id,
             "created_at": now,
             "updated_at": now,
             "message_count": 0,

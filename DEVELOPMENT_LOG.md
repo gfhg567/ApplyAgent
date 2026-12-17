@@ -509,3 +509,24 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 后端定向回归（`test_ai_chat + test_llm_settings + test_providers_and_context + test_real_site_authorization + test_langgraph_hybrid_agent + test_api_rest_and_sse`）→ **25 passed**。
   - 桌面端：`typecheck` 通过、`vitest` **36 passed**、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`bridge methods=52`，新增 AI 助手页面加载与模型未配置引导断言）。
 - **说明与下一步**：AI 助手当前为只读问答与建议，不会自动修改资料/记忆或提交申请；需先在「模型设置」启用云端 API（推荐）或本地/混合模型。招商局 `cmhk.zhiye.com` 登录链接可作为真实站点测试链接在新建任务中粘贴使用（登录/验证码由本人在可见浏览器接管，提交仍需逐任务人工审核授权）。
+
+### 面灵风格常驻右侧 AI Agent：任务级对话 + 实时动作汇报 + 每个投递网页右侧对话框（2026-12-17）
+
+- **依据**：负责人要求「AI 做成一个 agent，参考面灵：AI 对话和 agent 操作一直出现在右边对话框，像 Codex/WorkBuddy；每次投递公司打开网页后，对话框出现在每个网页右边，网页一边操作，对话框一边显示 agent 现在在干嘛」。结合面灵更新日志（「AI 执行的每一步显示具体动作，如读取简历/填写教育经历」「AI 任务列表按公司、岗位或对话内容查找」「在对话中交给 AI 任务」）实现常驻右侧 Agent 面板与网页内浮层。
+- **后端：任务级对话与 Agent 动作描述**
+  - 新增迁移 `0007_task_chat.sql`（`chat_conversations.task_id` + 索引）；`ChatService` 支持任务级会话查找/创建（`find_task_conversation`、会话序列化含 `task_id`），`chat_with_ai` 支持 `task_id` 参数（同一任务复用同一对话，消息仍经脱敏与 canary 防火墙）；`GET /api/v1/chat/conversations/{id}`、`POST /api/v1/chat/messages` 兼容任务级对话；新增 `GET /api/v1/tasks/{task_id}/chat` 返回任务对话、消息与动作步骤；对话摘要新增「当前投递任务」区块（公司/岗位、状态、待处理请求、最近 Agent 动作）与任务协作提示词。
+  - 新增 `tasks/agent_activity.py`：把任务事件流翻译成具体动作（「正在打开招聘页面」「正在填写 姓名」「已选择 意向城市」「已上传 简历附件」「正在核对 姓名」「已点击 下一步」「需要你补充：可到岗时间」「等待你本人完成验证码」「表单已填写完成，等待你审核确认」「投递成功」等，含字段中文映射与状态中文标签，统一脱敏）。
+  - `AppRuntime.build_task_agent_panel(task_id)` 输出脱敏后的任务实时快照（状态、公司/岗位、待处理请求、最近 28 条动作步骤、任务对话最近 30 条消息、会话 ID），供网页浮层轮询；`AppRuntime.chat_with_ai` 增加 `task_id` 绑定并将历史会话自动关联任务。
+- **浏览器网页内右侧 AI Agent 浮层**（新增 `browser/agent_panel.py`、`browser/shared.py`、`tasks/worker.py`）
+  - 真实站点模式下为每个任务标签页通过 Playwright `expose_binding` + `add_init_script` 注入 Shadow DOM 浮层（`#apply-agent-panel-root`，360px 固定右侧，可收起为「AI 助手」竖条）；样式使用 constructable stylesheet/Shadow DOM 隔离，不影响网页 CSS、不进入页面 DOM 查询，也不被 `PageObserver` 识别为表单字段。
+  - 浮层每 1.5 秒通过绑定轮询当前任务状态与最近动作/对话，按时间线混合展示 Agent 动作步骤（带状态色点）与用户/AI 聊天气泡；顶部显示公司/岗位与任务状态（如「正在自动填写 / 等待你处理 / 等待你审核确认 / 投递成功」），有待你处理事项时显示提醒横幅；底部提供输入框（Enter 发送 / Shift+Enter 换行）直接与任务级 AI 对话（聊天在 executor 线程执行，不阻塞浏览器事件循环；未配置模型/异常时在浮层内提示）；登录、验证码与最终提交仍由本人确认。
+  - `TaskPanelBridge` 的轮询与聊天回调来自 `AppRuntime` 的任务面板快照与对话服务；普通本地测试/未启用真实站点模式时不会注入。
+- **桌面端：右侧常驻 AI Agent 面板**（`RightPanel.tsx`、`utils/agentSteps.ts`、`hooks.ts`、`protocol.ts`/`preload.ts`/`ipc.ts`、`global.css`）
+  - 右侧面板（宽度 344→380px，可收起）改为常驻「AI 助手」：头部显示标题、当前任务公司/岗位或当前模型；聚焦任务时展示任务状态条、待处理请求提醒（一键「去处理」）、Agent 实时动作步骤（SSE 事件 + `GET /tasks/{id}/chat` 持久化步骤合并去重）与任务级 AI 对话，时间线按时间排序自动滚动；底部输入框可随时问「现在在干嘛？」或补充要求；未聚焦任务时作为全局 AI 对话（加载最近非任务对话、欢迎快捷提问与最近任务快捷入口）；模型未配置时仍显示实时 Agent 动作并引导去设置；失效的本地聚焦任务会自动清空回退到全局对话。
+  - 新增白名单 IPC `ag:tasks.getChat`（通道 52→53）；`sendChatMessage` 校验并透传 `task_id`；新增 `describeAgentStep` 将任务事件映射为与后端一致的中文具体动作（字段名通过 `display.ts` 中文映射）。
+- **验证**：
+  - 后端新增 `tests/integration/test_agent_panel_overlay.py` **1 passed**：真实共享浏览器会话注入浮层，验证 Shadow DOM 挂载、状态/公司岗位/动作步骤/历史对话显示、动作更新（「已填写 姓名」）、浮层控件不被页面 `querySelectorAll('textarea')` 识别、通过浮层输入发送对话并收到 AI 回复、绑定轮询与聊天参数正确。
+  - `tests/integration/test_ai_chat.py` 增至 **3 passed**：新增任务级对话与动作步骤用例（任务对话创建与自动标题、任务上下文摘要包含公司/岗位/待处理请求/「已填写 姓名」、对话历史复用、`GET /tasks/{id}/chat` 返回步骤与消息、面板快照包含任务对话）。
+  - 后端定向回归（`test_ai_chat + test_agent_panel_overlay + test_real_site_authorization + test_task_pool_concurrency + test_providers_and_context`）→ **17 passed**。
+  - 桌面端：`typecheck` 通过、`vitest` **36 passed**、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`bridge methods=53`，新增右侧 AI 助手常驻面板断言；E2E 中 `提交结果待核验` 等待改为限定 `.ag-center-scroll` 避免右侧 Agent 面板文本提前命中）。
+- **说明与下一步**：桌面端右侧面板与投递网页内浮层均只展示脱敏动作与对话，不会绕过登录/验证码或自动提交；真实站点浮层仅在 `--real-site-pilot` 任务的浏览器标签页注入。AI 模型仍需在「模型设置」启用云端 API（推荐）或本地/混合模型；未配置时仍可看到 Agent 实时动作与任务进度。

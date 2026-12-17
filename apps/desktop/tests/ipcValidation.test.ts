@@ -90,7 +90,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(52);
+    expect(channels).toHaveLength(53);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -238,7 +238,9 @@ describe('IPC malicious / out-of-range / oversized input rejection', () => {
     await expectInvalid(h, IPC.chatSendMessage, { content: '' });
     await expectInvalid(h, IPC.chatSendMessage, { content: 'x'.repeat(4001) });
     await expectInvalid(h, IPC.chatSendMessage, { content: '你好', conversation_id: '../secrets' });
+    await expectInvalid(h, IPC.chatSendMessage, { content: '你好', task_id: '../secrets' });
     await expectInvalid(h, IPC.chatSendMessage, { content: 123 });
+    await expectInvalid(h, IPC.tasksGetChat, '../tasks');
 
     // answers
     await expectInvalid(h, IPC.tasksAnswer, 'task-1', { request_id: 'req-1', answer: '' }, VALID_KEY);
@@ -494,18 +496,30 @@ describe('IPC valid request mapping and envelope hygiene', () => {
     await h.invoke(IPC.chatSendMessage, {
       content: '帮我看看资料',
       conversation_id: 'conv-abc123',
+      task_id: 'task-abc123',
       evil_extra: 'x',
     });
     expect(h.calls.at(-1)).toMatchObject({
       method: 'POST',
       path: '/api/v1/chat/messages',
-      opts: { body: { content: '帮我看看资料', conversation_id: 'conv-abc123' } },
+      opts: {
+        body: {
+          content: '帮我看看资料',
+          conversation_id: 'conv-abc123',
+          task_id: 'task-abc123',
+        },
+      },
     });
     expect(JSON.stringify(h.calls.at(-1))).not.toContain('evil_extra');
     await h.invoke(IPC.chatDeleteConversation, 'conv-abc123');
     expect(h.calls.at(-1)).toMatchObject({
       method: 'DELETE',
       path: '/api/v1/chat/conversations/conv-abc123',
+    });
+    await h.invoke(IPC.tasksGetChat, 'task-abc123');
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/tasks/task-abc123/chat',
     });
 
     await h.invoke(IPC.tasksGet, 'task-abc123');

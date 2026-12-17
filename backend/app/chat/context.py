@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from backend.app.policy.redaction import RedactionGuard
+from backend.app.tasks.agent_activity import STATE_LABELS_ZH, build_task_activity
 
 
 def build_chat_context_summary(
@@ -15,9 +16,39 @@ def build_chat_context_summary(
     registry: Any,
     redaction: RedactionGuard,
     vault: Any | None = None,
+    task_id: str | None = None,
 ) -> str:
     """Return a concise, sanitized summary of confirmed profile/memories/tasks for chat."""
     sections: list[str] = []
+
+    if task_id:
+        try:
+            task = store.get_task(task_id)
+            job = None
+            try:
+                job = registry.get_job(task.job_ref)
+            except Exception:
+                job = None
+            lines = ["[当前投递任务]"]
+            if job is not None:
+                lines.append(f"- 公司 / 岗位: {job.company_name} / {job.title}")
+            lines.append(f"- 任务状态: {STATE_LABELS_ZH.get(task.state.value, task.state.value)}")
+            if task.error_code:
+                lines.append(f"- 最近错误码: {task.error_code}")
+            pending = store.list_human_requests(task_id, status="pending")
+            for req in pending[:5]:
+                label = req.field_label or req.field_key
+                question = str((req.question_schema or {}).get("question") or "").strip()
+                suffix = f"（{question}）" if question and question != label else ""
+                lines.append(f"- 待你处理: {label}{suffix}")
+            activity = build_task_activity(task_id, store=store, redaction=redaction, limit=16)
+            if activity:
+                lines.append("- 当前 Agent 最近动作:")
+                for step in activity:
+                    lines.append(f"  · {step['text']}")
+            sections.append("\n".join(lines))
+        except Exception:
+            pass
 
     try:
         fields = [

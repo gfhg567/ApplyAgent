@@ -114,6 +114,15 @@ export function useTaskRequests(taskId: string | null, status: 'pending' | 'reso
   });
 }
 
+export function useTaskChat(taskId: string | null) {
+  return useQuery({
+    queryKey: ['task-chat', taskId] as const,
+    queryFn: () => call((b) => b.getTaskChat(taskId as string)),
+    enabled: Boolean(taskId),
+    refetchInterval: 4000,
+  });
+}
+
 export function useTaskReview(taskId: string | null, enabled: boolean) {
   return useQuery({
     queryKey: ['task-review', taskId] as const,
