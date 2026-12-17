@@ -179,9 +179,9 @@ class OpenAICompatibleProvider:
         *,
         system_prompt: str,
         messages: list[dict[str, str]],
-        max_tokens: int = 1200,
+        max_tokens: int = 2000,
     ) -> str:
-        """Free-form AI assistant chat (NOT tool-calling) with strict canary firewall."""
+        """Free-form AI assistant chat (JSON tool protocol + strict canary firewall)."""
         outbound_text = system_prompt + "\n" + "\n".join(
             str(m.get("content", "")) for m in messages
         )
@@ -194,7 +194,7 @@ class OpenAICompatibleProvider:
             headers["Authorization"] = f"Bearer {self._api_key}"
         payload: dict[str, object] = {
             "model": self._model,
-            "temperature": 0.4,
+            "temperature": 0.2,
             "max_tokens": max_tokens,
             "messages": [{"role": "system", "content": system_prompt}, *messages],
         }
@@ -240,7 +240,7 @@ class OpenAICompatibleProvider:
             clean = content.strip()
             if self._redaction.find_leaks(clean):
                 raise PolicyDeniedError("AI chat reply leaked sensitive canary")
-            return clean[:8000]
+            return clean[:12000]
         finally:
             if close_client:
                 client.close()

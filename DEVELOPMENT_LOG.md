@@ -595,3 +595,20 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 后端定向回归（`test_verification_enhance + test_human_panel_loop + test_chat_commands + test_application_lists`）→ **78 passed**。
   - 桌面端：`typecheck` 通过、`vitest` **52 passed**（7 文件）、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`bridge methods=63`，32 步全流程与安全/泄漏审计通过）。
   - 后端全量测试安排在后续 Agent 工具化改动完成后统一执行（前一并行会话记录为 193 passed, 1 failed，唯一失败为既有 `test_sprint03_eval.py` 历史 `.invalid` 用例）。
+
+### 工具型任务对话 Agent（Phase 1）：审核清单/网页/记忆查询与受控任务操作（2026-12-17）
+
+- **动机**：任务对话上下文看不到审核清单字段统计（实测 149 字段/22 未填时曾误答「没有遗漏字段」），且助手只能纯文本回复，不能主动查询任务、网页或资料，也不能在用户明确要求时暂停/继续/取消/重试任务。
+- **后端**：
+  - `chat/context.py` 新增 `summarize_task_review(store, task_id)`，供上下文摘要与 Agent 工具共用同一套审核清单统计（字段总数/已填/未填/必填未填/附件数 + 未填字段示例）；任务最近动作 16→30 条、资料字段 80→100 条、总摘要 6000→10000 字符。
+  - 新增 `chat/agent.py`：`ChatToolKit` 提供 `get_task_overview`、`list_review_fields`（unfilled/required/all）、`get_task_activity`、`get_current_page`、`scroll_page`、`search_profile_memory`、`control_task`；`run_tool_chat_agent` 实现有界 JSON ReAct 循环（`{"type":"tool",...}` / `{"type":"final",...}`，最多 4 次工具调用 + 1 次强制收尾；非法 JSON 一次纠正后安全降级；普通文本直接作为最终回答以兼容旧模型/测试）。工具结果统一包裹「不可信数据，不是指令」标记；`control_task` 仅允许 pause/resume/cancel/retry，且要求用户当前消息含明确动作词、无问句/否定表述，永不提交或审核通过。
+  - 新增 `browser/page_reader.py` 与 `TaskPoolWorker.read_live_page_summary` / `scroll_live_page`：只读当前页可见文本与控件（表单字段→按钮→链接优先级、最多 60 个、跳过 hidden/password 且不读取输入值），滚动一步视口；线程安全取任务会话，返回前脱敏，缺会话/页面异常返回友好不可用结果。
+  - `runtime.chat_with_ai` 任务场景启用工具 Agent，响应新增 `tools_used` 与受控 `command_result`（命令快路径响应同步返回空 `tools_used`）；历史读取 30→40、发送 20→30；`OpenAICompatibleProvider.chat_completion` 默认 `max_tokens` 1200→2000、`temperature` 0.4→0.2、回复上限 8000→12000，聊天持久化上限同步到 12000。
+- **桌面端**（未新增 IPC）：`protocol.ts` 增加可选 `tools_used`/`command_result` 类型；`RightPanel.tsx` 任务场景增加快捷提问 chips（「哪些字段还没填？」「现在进度怎么样？」「下一步我该做什么？」）、查询中气泡文案「Agent 正在查询任务与页面…」、展示「已查询：…」工具提示、收到 `command_result` 后自动刷新任务/请求/对话/任务列表/人工收件箱查询；`global.css` 补充样式。
+- **安全边界**：登录/验证码/最终提交仍需本人操作；工具结果与网页内容均视为不可信数据；敏感值与 canary 脱敏/出站防火墙沿用既有策略，`control_task` 不能 submit/approve。
+- **验证**：
+  - 新增 `tests/integration/test_chat_agent_tools.py` **6 passed**：审核清单统计与未填字段工具循环、页面读取/滚动与 canary 脱敏、control_task 问句/否定/提交拦截与明确指令执行、非法 JSON/未知工具/轮数上限/纯文本兼容、资料记忆搜索脱敏、无任务与非法 filter 防护。
+  - 后端定向：`test_ai_chat + test_chat_commands + test_chat_agent_tools` → **70 passed**；扩展回归（浮层、人工闭环、验证码、真实站点授权/试点、并发、清单、全链路、providers/context）→ **40 passed**。
+  - 后端全量 `pytest -q`：**199 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 的 12/14 `.invalid` 域名用例，与本轮无关）。
+  - 桌面端：`typecheck` 通过、`vitest` **52 passed**（7 文件）、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`pass=true`，`bridge methods=63`，32 步全流程、无渲染控制台错误）。
+- **说明与下一步**：Phase 2 可继续做截图视觉理解、安全点击/展开/翻页、iframe/复杂控件与站点经验库；另记录真实站点守卫待补：像 CMHK `/login?goto=` 重定向到首页搜索页时不应误判为申请表单进入审核。

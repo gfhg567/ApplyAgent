@@ -141,11 +141,23 @@ export interface SendChatMessageInput {
   task_id?: string | null;
 }
 
+export interface ChatCommandResult {
+  command: string;
+  ok: boolean;
+  message: string;
+  task_id: string | null;
+  state: string | null;
+  revision: number | null;
+  blocked?: boolean;
+}
+
 export interface SendChatMessageResult {
   conversation: ChatConversation;
   user_message: ChatMessage;
   assistant_message: ChatMessage;
   provider_name: string;
+  tools_used?: string[];
+  command_result?: ChatCommandResult | null;
 }
 
 export interface AgentActivityStep {

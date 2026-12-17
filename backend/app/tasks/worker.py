@@ -760,6 +760,44 @@ class TaskPoolWorker:
                 "message": "发送验证码失败，请在可见网页中手动点击发送验证码",
             }
 
+    def read_live_page_summary(self, task_id: str) -> dict[str, object]:
+        """Return a read-only, sanitized summary of the task's visible browser tab."""
+        with self._session_lock:
+            ctx = self._sessions.get(task_id)
+        if ctx is None or not ctx.session.is_open:
+            return {"available": False, "message": "当前任务没有打开的浏览器页面"}
+        try:
+            from backend.app.browser.page_reader import read_page_summary_in_browser
+
+            summary = read_page_summary_in_browser(ctx.session)
+            if not summary.get("available"):
+                return summary
+            sanitized = self._redaction.sanitize_payload(summary)
+            return sanitized if isinstance(sanitized, dict) else summary
+        except Exception as exc:
+            self.last_worker_error = self._redaction.sanitize_text(
+                f"{type(exc).__name__}: {exc}"
+            )
+            return {"available": False, "message": "无法读取当前浏览器页面"}
+
+    def scroll_live_page(self, task_id: str, *, direction: str = "down") -> dict[str, object]:
+        """Scroll the task's visible tab one viewport step (never clicks or fills)."""
+        with self._session_lock:
+            ctx = self._sessions.get(task_id)
+        if ctx is None or not ctx.session.is_open:
+            return {"ok": False, "message": "当前任务没有打开的浏览器页面"}
+        try:
+            from backend.app.browser.page_reader import scroll_page_in_browser
+
+            result = scroll_page_in_browser(ctx.session, direction=direction)
+            sanitized = self._redaction.sanitize_payload(result)
+            return sanitized if isinstance(sanitized, dict) else result
+        except Exception as exc:
+            self.last_worker_error = self._redaction.sanitize_text(
+                f"{type(exc).__name__}: {exc}"
+            )
+            return {"ok": False, "message": "滚动当前页面失败"}
+
     def _close_session(self, task_id: str) -> None:
         with self._session_lock:
             ctx = self._sessions.pop(task_id, None)

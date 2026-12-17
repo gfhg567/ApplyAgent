@@ -35,6 +35,18 @@ const QUICK_PROMPTS = [
   '帮我写一段岗位申请理由',
 ];
 
+const TASK_QUICK_PROMPTS = ['哪些字段还没填？', '现在进度怎么样？', '下一步我该做什么？'];
+
+const TOOL_LABELS: Record<string, string> = {
+  get_task_overview: '任务概览',
+  list_review_fields: '审核清单',
+  get_task_activity: '最近动作',
+  get_current_page: '当前网页',
+  scroll_page: '滚动网页',
+  search_profile_memory: '资料与记忆',
+  control_task: '任务控制',
+};
+
 interface FeedItem {
   key: string;
   at: string;
@@ -127,6 +139,7 @@ export function RightPanel({
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [toolNotice, setToolNotice] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   // Reset conversation when the focused task changes; in global mode load the latest
@@ -135,6 +148,7 @@ export function RightPanel({
     setInput('');
     setErrorText(null);
     setOptimistic(null);
+    setToolNotice(null);
     setConversationId(null);
     setMessages([]);
     if (focusTaskId) return;
@@ -239,6 +253,7 @@ export function RightPanel({
     if (!content || sending || !model.ready) return;
     setSending(true);
     setErrorText(null);
+    setToolNotice(null);
     setInput('');
     const tempId = `temp-${Date.now()}`;
     const temp: ChatMessage = {
@@ -263,6 +278,15 @@ export function RightPanel({
       const data = res.data;
       setConversationId(data.conversation.id);
       setMessages((prev) => mergeMessages(prev, [data.user_message, data.assistant_message]));
+      const usedTools = data.tools_used ?? [];
+      if (usedTools.length > 0) {
+        setToolNotice(
+          `已查询：${usedTools.map((name) => TOOL_LABELS[name] ?? name).join(' · ')}`,
+        );
+      }
+      if (data.command_result) {
+        refreshTaskQueries();
+      }
     } catch (exc) {
       setInput(content);
       setErrorText(describeApiError(exc));
@@ -407,10 +431,28 @@ export function RightPanel({
               </Button>
             </div>
           ) : (
-            <div className="ag-empty-inline">
-              {taskQuery.isLoading
-                ? '正在读取任务与 Agent 动作…'
-                : '任务已打开，Agent 的每一步动作会实时显示在这里。'}
+            <div className="ag-chat-welcome ag-agent-welcome">
+              <div className="ag-chat-welcome-icon">
+                <RobotOutlined />
+              </div>
+              <h3>我可以帮你看这个任务</h3>
+              <p>
+                {taskQuery.isLoading
+                  ? '正在读取任务与 Agent 动作…'
+                  : 'Agent 的每一步动作会实时显示在这里；我也可以核对审核清单、查看当前网页，或帮你暂停、继续、重试任务。'}
+              </p>
+              <div className="ag-chat-prompts">
+                {TASK_QUICK_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="ag-chat-prompt"
+                    onClick={() => setInput(prompt)}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
             </div>
           )
         ) : (
@@ -450,14 +492,33 @@ export function RightPanel({
             <div className="ag-chat-avatar">
               <RobotOutlined />
             </div>
-            <div className="ag-chat-bubble ag-chat-typing">AI 正在思考…</div>
+            <div className="ag-chat-bubble ag-chat-typing">
+              {focusTaskId ? 'Agent 正在查询任务与页面…' : 'AI 正在思考…'}
+            </div>
           </div>
         ) : null}
+        {toolNotice ? <div className="ag-agent-tool-note">{toolNotice}</div> : null}
         <div ref={endRef} />
       </div>
 
       {errorText ? (
         <Alert type="error" showIcon message={errorText} style={{ margin: '0 12px 8px' }} />
+      ) : null}
+
+      {focusTaskId && model.ready ? (
+        <div className="ag-chat-task-prompts">
+          {TASK_QUICK_PROMPTS.map((prompt) => (
+            <button
+              key={prompt}
+              type="button"
+              className="ag-chat-prompt"
+              disabled={sending}
+              onClick={() => setInput(prompt)}
+            >
+              {prompt}
+            </button>
+          ))}
+        </div>
       ) : null}
 
       <div className="ag-chat-composer ag-agent-composer">
@@ -467,7 +528,7 @@ export function RightPanel({
           placeholder={
             model.ready
               ? focusTaskId
-                ? '问问 AI 当前进度，例如「现在在干嘛？」…'
+                ? '问问 AI 当前任务，例如「哪些字段还没填？」…'
                 : '输入你的问题，Enter 发送…'
               : '请先在「模型设置」配置 AI 模型…'
           }

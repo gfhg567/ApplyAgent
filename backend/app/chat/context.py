@@ -7,6 +7,86 @@ from typing import Any
 from backend.app.policy.redaction import RedactionGuard
 from backend.app.tasks.agent_activity import STATE_LABELS_ZH, build_task_activity
 
+CONTEXT_SUMMARY_LIMIT = 10000
+ACTIVITY_LIMIT = 30
+UNFILLED_PREVIEW_LIMIT = 12
+
+
+def summarize_task_review(store: Any, task_id: str) -> dict[str, Any] | None:
+    """Return sanitized review-manifest statistics and field details for a task.
+
+    Shared by the chat context summary and the task chat agent tools so both report the
+    exact same field counts.
+    """
+    try:
+        snapshot = store.get_latest_review(task_id)
+    except Exception:
+        return None
+    if snapshot is None:
+        return None
+    manifest = snapshot.manifest if isinstance(snapshot.manifest, dict) else {}
+    raw_fields = manifest.get("fields") if isinstance(manifest.get("fields"), list) else []
+    fields: list[dict[str, Any]] = []
+    for item in raw_fields:
+        if not isinstance(item, dict):
+            continue
+        uploaded = item.get("uploaded_filename")
+        fields.append(
+            {
+                "name": str(item.get("name") or ""),
+                "label": str(item.get("label") or ""),
+                "role": str(item.get("role") or ""),
+                "required": bool(item.get("required")),
+                "filled": bool(item.get("filled")),
+                "masked_preview": str(item.get("masked_preview") or ""),
+                "uploaded_filename": str(uploaded) if uploaded else None,
+            }
+        )
+    unfilled = [field for field in fields if not field["filled"]]
+    required_unfilled = [field for field in unfilled if field["required"]]
+    raw_attachments = (
+        manifest.get("attachments") if isinstance(manifest.get("attachments"), list) else []
+    )
+    attachments = [
+        str(item.get("display_name") or "")[:120]
+        for item in raw_attachments
+        if isinstance(item, dict) and item.get("display_name")
+    ]
+    return {
+        "review_id": snapshot.id,
+        "revision": snapshot.revision,
+        "status": snapshot.status,
+        "digest": snapshot.digest,
+        "expires_at": snapshot.expires_at,
+        "url_path": str(manifest.get("url_path") or ""),
+        "field_count": len(fields),
+        "filled_count": len(fields) - len(unfilled),
+        "unfilled_count": len(unfilled),
+        "required_unfilled_count": len(required_unfilled),
+        "attachment_count": len(raw_attachments),
+        "fields": fields,
+        "unfilled_fields": unfilled,
+        "required_unfilled_fields": required_unfilled,
+        "attachments": attachments,
+    }
+
+
+def _review_context_lines(review: dict[str, Any]) -> list[str]:
+    lines = [
+        f"- 审核清单: 共 {review['field_count']} 个字段，已填 {review['filled_count']}，"
+        f"未填 {review['unfilled_count']}（必填未填 {review['required_unfilled_count']}），"
+        f"附件 {review['attachment_count']} 个，状态 {review['status']}"
+    ]
+    unfilled = review.get("unfilled_fields") or []
+    if unfilled:
+        examples = "、".join(
+            f"{field['label'] or field['name']}{'（必填）' if field['required'] else ''}"
+            for field in unfilled[:UNFILLED_PREVIEW_LIMIT]
+        )
+        more = f" 等共 {len(unfilled)} 个" if len(unfilled) > UNFILLED_PREVIEW_LIMIT else ""
+        lines.append(f"- 未填字段: {examples}{more}")
+    return lines
+
 
 def build_chat_context_summary(
     *,
@@ -41,7 +121,12 @@ def build_chat_context_summary(
                 question = str((req.question_schema or {}).get("question") or "").strip()
                 suffix = f"（{question}）" if question and question != label else ""
                 lines.append(f"- 待你处理: {label}{suffix}")
-            activity = build_task_activity(task_id, store=store, redaction=redaction, limit=16)
+            review = summarize_task_review(store, task_id)
+            if review is not None:
+                lines.extend(_review_context_lines(review))
+            activity = build_task_activity(
+                task_id, store=store, redaction=redaction, limit=ACTIVITY_LIMIT
+            )
             if activity:
                 lines.append("- 当前 Agent 最近动作:")
                 for step in activity:
@@ -61,7 +146,7 @@ def build_chat_context_summary(
         fields.sort(key=lambda item: (str(item.get("entity_key")), str(item.get("field_key"))))
         if fields:
             lines = ["[已确认个人资料（私密/机密已掩码）]"]
-            for item in fields[:80]:
+            for item in fields[:100]:
                 lines.append(
                     f"- {item.get('entity_key')}.{item.get('field_key')}: {item.get('masked_value')}"
                 )
@@ -85,7 +170,7 @@ def build_chat_context_summary(
         pass
 
     try:
-        tasks = store.list_tasks(limit=8)
+        tasks = store.list_tasks(limit=10)
         lines = []
         for task in tasks:
             company = ""
@@ -117,4 +202,4 @@ def build_chat_context_summary(
 
     if not sections:
         sections.append("[本地资料摘要] 暂无已确认资料、AI 记忆或任务记录。")
-    return redaction.sanitize_text("\n\n".join(sections))[:6000]
+    return redaction.sanitize_text("\n\n".join(sections))[:CONTEXT_SUMMARY_LIMIT]

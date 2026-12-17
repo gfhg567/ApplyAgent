@@ -201,7 +201,7 @@ class ChatService:
         """Store a sanitized user/assistant exchange atomically and update conversation metadata."""
         conversation = self.get_conversation(conversation_id)
         safe_user = self._redaction.sanitize_text(user_content.strip())[:4000]
-        safe_assistant = self._redaction.sanitize_text(assistant_content.strip())[:8000]
+        safe_assistant = self._redaction.sanitize_text(assistant_content.strip())[:12000]
         now = _iso_now()
         user_id = f"msg-{uuid.uuid4().hex[:12]}"
         assistant_id = f"msg-{uuid.uuid4().hex[:12]}"

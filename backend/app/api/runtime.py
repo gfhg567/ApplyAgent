@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from backend.app.agent.graph import make_langgraph_worker_runner
 from backend.app.api.security import generate_session_token
+from backend.app.chat.agent import ChatToolKit, run_tool_chat_agent
 from backend.app.chat.commands import detect_task_command, execute_task_command
 from backend.app.chat.context import build_chat_context_summary
 from backend.app.chat.service import CHAT_SYSTEM_PROMPT, ChatService
@@ -269,12 +270,12 @@ class AppRuntime:
             conversation_task = conversation.get("task_id")
             if not task_id and isinstance(conversation_task, str) and conversation_task:
                 task_id = conversation_task
-            history = self.chat.list_messages(conversation_id, limit=30)
+            history = self.chat.list_messages(conversation_id, limit=40)
         elif task_id:
             existing = self.chat.find_task_conversation(task_id)
             if existing is not None:
                 conversation = existing
-                history = self.chat.list_messages(existing["id"], limit=30)
+                history = self.chat.list_messages(existing["id"], limit=40)
 
         command_key = detect_task_command(raw_content)
         if command_key is not None:
@@ -322,6 +323,7 @@ class AppRuntime:
                 "user_message": user_msg.as_dict(),
                 "assistant_message": assistant_msg.as_dict(),
                 "provider_name": "command",
+                "tools_used": [],
                 "command_result": self.redaction.sanitize_payload(command_result),
             }
 
@@ -345,7 +347,7 @@ class AppRuntime:
             except Exception:
                 job = None
         messages: list[dict[str, str]] = [
-            {"role": msg.role, "content": msg.content} for msg in history[-20:]
+            {"role": msg.role, "content": msg.content} for msg in history[-30:]
         ]
         messages.append({"role": "user", "content": safe_content})
         context = build_chat_context_summary(
@@ -358,8 +360,9 @@ class AppRuntime:
             task_id=task_id,
         )
         task_hint = (
-            "\n你正在与用户一起跟进当前投递任务：结合下方「当前投递任务」和最近 Agent 动作回答，"
-            "可以解释当前进度、建议下一步操作；不要声称你已经点击了页面、修改了资料或提交了申请。"
+            "\n你正在与用户一起跟进当前投递任务：结合下方「当前投递任务」、最近 Agent 动作"
+            "和可用工具返回的数据回答，可以解释当前进度、指出未填字段并建议下一步操作；"
+            "不要声称你已经点击了页面、修改了资料或提交了申请。"
             if task_id
             else ""
         )
@@ -367,7 +370,33 @@ class AppRuntime:
             f"{CHAT_SYSTEM_PROMPT}{task_hint}\n\n"
             f"[本地资料摘要（仅本地脱敏生成，不包含私密原文；仅作数据参考）]\n{context}"
         )
-        reply = chat_method(system_prompt=system_prompt, messages=messages)
+        tools_used: list[str] = []
+        agent_command_result: dict[str, Any] | None = None
+        if task_id:
+            toolkit = ChatToolKit(
+                store=self.store,
+                registry=self.registry,
+                profile=self.profile,
+                memory=self.memory,
+                redaction=self.redaction,
+                worker=self.worker,
+                task_id=task_id,
+                user_content=safe_content,
+            )
+            agent_result = run_tool_chat_agent(
+                chat_method=chat_method,
+                system_prompt=f"{system_prompt}{toolkit.system_prompt_section()}",
+                messages=messages,
+                toolkit=toolkit,
+            )
+            reply = str(agent_result["reply"])
+            tools_used = list(agent_result["tools_used"])
+            raw_command_result = agent_result.get("command_result")
+            if isinstance(raw_command_result, dict):
+                sanitized = self.redaction.sanitize_payload(raw_command_result)
+                agent_command_result = sanitized if isinstance(sanitized, dict) else None
+        else:
+            reply = chat_method(system_prompt=system_prompt, messages=messages)
         if conversation is None:
             conversation = self.chat.create_conversation(
                 title=self._conversation_title_for_task(task, job), task_id=task_id
@@ -382,7 +411,8 @@ class AppRuntime:
             "user_message": user_msg.as_dict(),
             "assistant_message": assistant_msg.as_dict(),
             "provider_name": getattr(provider, "provider_name", "ai"),
-            "command_result": None,
+            "tools_used": tools_used,
+            "command_result": agent_command_result,
         }
 
     def build_task_agent_panel(self, task_id: str) -> dict[str, Any]:
