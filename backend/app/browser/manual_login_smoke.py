@@ -1,16 +1,13 @@
 """SMOKE-R01: opt-in manual visible-browser login smoke (Sprint 05, ADR-010).
 
-Explicitly manual: opens the bundled Chromium as a plain visible browser window (NO
-automation/CDP/Playwright control) with an isolated persistent profile at the BOSS login
-page, solely for the user to scan the on-page QR code or manually type an SMS code /
-password directly into the page. This module never reads page content, never fills or
-clicks anything, never stores or logs credentials/cookies/codes, and never submits any
-application. It is NOT part of automated CI or any agent run.
+Explicitly manual: opens Microsoft Edge (default; or bundled Chromium) as a plain visible
+browser window (NO automation/CDP/Playwright control) with an isolated persistent profile
+at the BOSS login page, solely for the user to scan the on-page QR code or manually type
+an SMS code / password directly into the page. This module never reads page content,
+never fills or clicks anything, never stores or logs credentials/cookies/codes, and never
+submits any application. It is NOT part of automated CI or any agent run.
 
-Why a plain Chromium process instead of Playwright launch: the site blanks the page when
-it detects an automated/controlled browser; SMOKE-R01 performs zero automation, so a
-normal browser launch is the faithful manual-only implementation. No stealth/anti-
-detection flags or verification bypasses are used.
+No stealth/anti-detection flags or verification bypasses are used.
 """
 
 from __future__ import annotations
@@ -35,13 +32,19 @@ _WINDOW_SIZE_RE = re.compile(r"^(\d{3,4}),(\d{3,4})$")
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "SMOKE-R01 仅人工可见浏览器登录 smoke：以普通可见 Chromium 窗口打开独立持久化 profile "
-            "的 BOSS 登录页，由用户本人扫码或手动输入验证码/密码，关闭浏览器窗口后自动退出。"
+            "SMOKE-R01 仅人工可见浏览器登录 smoke：以普通可见 Edge（默认）或 Chromium 窗口打开独立持久化 "
+            "profile 的 BOSS 登录页，由用户本人扫码或手动输入验证码/密码，关闭浏览器窗口后自动退出。"
             "本工具不自动填写/点击/读取/存储/提交任何内容。"
         )
     )
     parser.add_argument("--url", default=DEFAULT_SMOKE_URL, help="Login page URL (user-supplied)")
     parser.add_argument("--profile", default="boss", help="Isolated profile name under browser-profiles")
+    parser.add_argument(
+        "--browser",
+        choices=("edge", "chromium"),
+        default="edge",
+        help="Plain installed browser to launch (default: edge; chromium uses bundled Playwright Chromium)",
+    )
     parser.add_argument(
         "--app-data-dir",
         default=None,
@@ -53,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--window-size",
         default=DEFAULT_WINDOW_SIZE,
-        help="Visible Chromium window size as WIDTH,HEIGHT (default 1100,760)",
+        help="Visible browser window size as WIDTH,HEIGHT (default 1100,760)",
     )
     parser.add_argument(
         "--no-proxy",
@@ -71,6 +74,25 @@ def _parse_window_size(raw: str) -> tuple[int, int]:
     if not (320 <= width <= 2560 and 480 <= height <= 1600):
         raise ValueError("window size out of supported range")
     return width, height
+
+
+def _resolve_edge_executable() -> Path:
+    """Locate installed Microsoft Edge without launching or controlling it."""
+    candidates: list[Path] = []
+    for env_key in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
+        base = os.environ.get(env_key)
+        if base:
+            candidates.append(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe")
+    candidates.extend(
+        [
+            Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+            Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+        ]
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError("Microsoft Edge executable not found")
 
 
 def _resolve_chromium_executable() -> Path:
@@ -92,17 +114,16 @@ def _default_app_data_dir() -> Path:
     return base / "ApplyAgent"
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    width, height = _parse_window_size(args.window_size)
-    app_data_dir = Path(args.app_data_dir) if args.app_data_dir else _default_app_data_dir()
-    cfg = AppConfig(
-        app_data_dir=app_data_dir,
-        headless=False,
-        persistent_browser_profile=args.profile,
-    )
-    profile_dir = ensure_profile_dir(cfg, args.profile)  # type: ignore[arg-type]
-    executable = _resolve_chromium_executable()
+def _build_browser_command(
+    *,
+    browser: str,
+    executable: Path,
+    profile_dir: Path,
+    width: int,
+    height: int,
+    no_proxy: bool,
+    url: str,
+) -> list[str]:
     cmd = [
         str(executable),
         f"--user-data-dir={profile_dir}",
@@ -113,16 +134,50 @@ def main(argv: list[str] | None = None) -> int:
         "--disable-background-mode",
         "--new-window",
     ]
-    if args.no_proxy:
+    if no_proxy:
         cmd.append("--no-proxy-server")
-    cmd.append(args.url)
+    cmd.append(url)
+    return cmd
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    width, height = _parse_window_size(args.window_size)
+    app_data_dir = Path(args.app_data_dir) if args.app_data_dir else _default_app_data_dir()
+    profiles_dirname = "edge-profiles" if args.browser == "edge" else "browser-profiles"
+    cfg = AppConfig(
+        app_data_dir=app_data_dir,
+        headless=False,
+        persistent_browser_profile=args.profile,
+        browser_profiles_dirname=profiles_dirname,
+    )
+    profile_dir = ensure_profile_dir(cfg, args.profile)  # type: ignore[arg-type]
+    try:
+        if args.browser == "edge":
+            executable = _resolve_edge_executable()
+            browser_label = "Microsoft Edge"
+        else:
+            executable = _resolve_chromium_executable()
+            browser_label = "Chromium"
+    except FileNotFoundError as exc:
+        print(f"[SMOKE-R01] 未找到可用浏览器：{exc}", flush=True)
+        return 1
+    cmd = _build_browser_command(
+        browser=args.browser,
+        executable=executable,
+        profile_dir=profile_dir,
+        width=width,
+        height=height,
+        no_proxy=args.no_proxy,
+        url=args.url,
+    )
     print("[SMOKE-R01] 仅人工登录 smoke（不会自动填写、点击、读取或提交任何内容）", flush=True)
-    print("[SMOKE-R01] 正在打开可见的普通 Chromium 登录窗口，请用手机 App 扫码登录（也可手动输入短信验证码/密码）。", flush=True)
+    print(f"[SMOKE-R01] 正在打开可见的普通 {browser_label} 登录窗口，请用手机 App 扫码登录（也可手动输入短信验证码/密码）。", flush=True)
     print("[SMOKE-R01] 登录完成后直接关闭浏览器窗口即可自动退出。", flush=True)
     try:
         proc = subprocess.Popen(cmd)
     except OSError as exc:
-        print(f"[SMOKE-R01] 无法启动 Chromium：{type(exc).__name__}", flush=True)
+        print(f"[SMOKE-R01] 无法启动 {browser_label}：{type(exc).__name__}", flush=True)
         return 1
     try:
         proc.wait()

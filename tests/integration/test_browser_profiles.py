@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -121,10 +122,15 @@ def test_manual_login_smoke_is_opt_in_and_never_automates_or_reads_page() -> Non
         "launch_persistent_context",
         "new_page",
         "page.goto",
+        "--disable-blink-features=AutomationControlled",
+        "--enable-automation",
+        "navigator.webdriver",
     ):
         assert forbidden not in source
     assert "subprocess.Popen" in source
     assert smoke._resolve_chromium_executable().is_file()
+    if os.name == "nt":
+        assert smoke._resolve_edge_executable().is_file()
     args = smoke.build_parser().parse_args([])
     assert args.profile == "boss"
     assert args.url.startswith("https://www.zhipin.com")
@@ -133,6 +139,8 @@ def test_manual_login_smoke_is_opt_in_and_never_automates_or_reads_page() -> Non
     assert args.window_size == "1100,760"
     assert args.no_proxy is False
     assert args.app_data_dir is None
+    assert args.browser == "edge"
+    assert smoke.build_parser().parse_args(["--browser", "chromium"]).browser == "chromium"
     assert smoke.build_parser().parse_args(["--no-proxy"]).no_proxy is True
     assert smoke._default_app_data_dir().name == "ApplyAgent"
     assert smoke._default_app_data_dir().is_absolute()
