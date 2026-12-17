@@ -46,6 +46,18 @@ from backend.app.vault.keyring_store import KeyringStore, VaultKeyManager
 from backend.app.vault.service import PrivateVaultService
 
 
+def sms_controls_meta(question_schema: dict[str, Any] | None) -> dict[str, object] | None:
+    raw = (question_schema or {}).get("sms_controls")
+    if not isinstance(raw, dict):
+        return None
+    raw_label = raw.get("send_label")
+    return {
+        "can_send": bool(raw.get("can_send")),
+        "send_label": str(raw_label) if raw_label else None,
+        "has_phone_input": bool(raw.get("has_phone_input")),
+    }
+
+
 class AppRuntime:
     """Owns the full backend service graph for the local FastAPI server."""
 
@@ -395,6 +407,7 @@ class AppRuntime:
                     "suggested_answer": str(
                         (req.question_schema or {}).get("suggested_answer") or ""
                     ),
+                    "sms_controls": sms_controls_meta(req.question_schema),
                 }
                 for req in pending
             ],
@@ -438,6 +451,22 @@ class AppRuntime:
                     task_id,
                     code=code,
                     request_id=str(request_id) if request_id else None,
+                ),
+            }
+        if action == "send_code":
+            request_id = payload.get("request_id")
+            raw_revision = payload.get("expected_revision")
+            expected_revision: int | None = None
+            if isinstance(raw_revision, int) and not isinstance(raw_revision, bool):
+                expected_revision = raw_revision
+            elif isinstance(raw_revision, str) and raw_revision.isdigit():
+                expected_revision = int(raw_revision)
+            return {
+                "ok": True,
+                "data": self.send_verification_code_from_panel(
+                    task_id,
+                    request_id=str(request_id) if request_id else None,
+                    expected_revision=expected_revision,
                 ),
             }
         raise ApplyAgentError(
@@ -573,6 +602,68 @@ class AppRuntime:
             "request_status": resolved.status,
             "state": final.state.value,
             "revision": final.revision,
+        }
+
+    def send_verification_code_from_panel(
+        self,
+        task_id: str,
+        *,
+        request_id: str | None = None,
+        expected_revision: int | None = None,
+    ) -> dict[str, object]:
+        """Ask the visible page to click its "send verification code" button.
+
+        This only triggers the page button for the user; it does not resolve the request,
+        change task state, or persist any phone number/code/log/memory.
+        """
+        task = self.store.get_task(task_id)
+        if expected_revision is not None and task.revision != expected_revision:
+            raise RevisionConflictError(
+                f"Expected revision {expected_revision}, got {task.revision}"
+            )
+        if task.state.value != "waiting_human":
+            raise InvalidStateTransitionError(
+                "当前任务不在等待你处理的状态，暂时不能发送验证码"
+            )
+        pending = self.store.list_human_requests(task_id, status="pending")
+        takeover_reqs = [req for req in pending if req.kind in ("captcha", "login")]
+        if request_id is not None:
+            target = next((req for req in takeover_reqs if req.id == request_id), None)
+        else:
+            target = next(
+                (
+                    req
+                    for req in takeover_reqs
+                    if str((req.question_schema or {}).get("interaction") or "") == "sms_code"
+                ),
+                None,
+            )
+        if target is None:
+            if request_id is not None or not takeover_reqs:
+                raise InvalidStateTransitionError("当前没有待发送验证码的请求")
+            raise InvalidStateTransitionError(
+                "当前页面需要图形或安全校验，请在可见网页中由本人完成"
+            )
+        interaction = str((target.question_schema or {}).get("interaction") or "")
+        if interaction != "sms_code":
+            raise InvalidStateTransitionError(
+                "当前页面需要图形或安全校验，请在可见网页中由本人完成"
+            )
+        result = self.worker.send_verification_code(task_id)
+        if not result.get("ok") or not result.get("sent"):
+            raise ApplyAgentError(
+                code="VERIFICATION_SEND_FAILED",
+                safe_message=str(
+                    result.get("message")
+                    or "未找到发送验证码按钮，请在可见网页中点击发送验证码"
+                ),
+                retryable=False,
+            )
+        return {
+            "task_id": task.id,
+            "request_id": target.id,
+            "sent": True,
+            "message": str(result.get("message") or "验证码已发送，请查看手机短信后输入"),
         }
 
     def submit_verification_code_from_panel(

@@ -25,6 +25,14 @@ _CONFIRM_BTN_RE = re.compile(
     r"^(登录|登录/注册|验证|验证码登录|确定|确认|继续|下一步|sign\s*in|verify|confirm|continue|next)$",
     re.IGNORECASE,
 )
+_SEND_CODE_BTN_RE = re.compile(
+    r"(发送验证码|获取验证码|重新发送|重新获取|获取短信验证码|发送短信|发送动态码|获取动态码)",
+    re.IGNORECASE,
+)
+_SEND_CODE_EXCLUDE_RE = re.compile(
+    r"(登录|注册|提交|确认|确定|下一步|继续|login|sign\s*in|submit|confirm|register)",
+    re.IGNORECASE,
+)
 
 
 def apply_verification_code_in_page(session: Any, code: str) -> dict[str, Any]:
@@ -141,6 +149,62 @@ def apply_verification_code_in_page(session: Any, code: str) -> dict[str, Any]:
     }
 
 
+def send_verification_code_in_page(session: Any) -> dict[str, Any]:
+    """Click the page's visible "send verification code" button for the user.
+
+    Never reads SMS messages, phone numbers or codes, never stores anything, and never
+    clicks login/verify/submit buttons. Image/slider captchas remain manual in the browser.
+    """
+    failure = {
+        "ok": False,
+        "sent": False,
+        "message": "未找到发送验证码按钮，请在可见网页中点击发送验证码",
+    }
+    try:
+        page = session.page
+        buttons = page.locator("button, a, [role=button], input[type=button]")
+        count = min(buttons.count(), 100)
+    except PlaywrightError:
+        return {
+            "ok": False,
+            "sent": False,
+            "message": "无法读取页面按钮，请在可见网页中手动点击发送验证码",
+        }
+
+    for index in range(count):
+        btn = buttons.nth(index)
+        try:
+            if not btn.is_visible() or not btn.is_enabled():
+                continue
+            text = (btn.inner_text() or "").strip()
+            if not text:
+                text = (btn.get_attribute("value") or "").strip()
+        except PlaywrightError:
+            continue
+        norm = " ".join(text.split())
+        if not norm or len(norm) > 40:
+            continue
+        if not _SEND_CODE_BTN_RE.search(norm):
+            continue
+        if _SEND_CODE_EXCLUDE_RE.search(norm):
+            continue
+        try:
+            btn.click()
+        except PlaywrightError:
+            continue
+        try:
+            page.wait_for_timeout(700)
+            page.wait_for_load_state("networkidle", timeout=2500)
+        except PlaywrightError:
+            pass
+        return {
+            "ok": True,
+            "sent": True,
+            "message": "验证码已发送，请查看手机短信后输入",
+        }
+    return failure
+
+
 class TaskPanelBridge:
     """Async Playwright binding callback for one task tab (poll state + chat + HITL actions)."""
 
@@ -179,7 +243,7 @@ class TaskPanelBridge:
                 return {"ok": False, "error": exc.safe_message}
             except Exception:
                 return {"ok": False, "error": "AI 暂时不可用，请稍后重试"}
-        if action in ("continue_takeover", "answer", "submit_code"):
+        if action in ("continue_takeover", "answer", "submit_code", "send_code"):
             if self._handle_action is None:
                 return {"ok": False, "error": "当前任务不支持该操作"}
             try:
@@ -383,6 +447,8 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     let sending = false;
     const drafts = new Map();
     const reqErrors = new Map();
+    const sendStates = new Map();
+    const sendEls = new Map();
 
     function setStatus() {
       const st = state.state || '';
@@ -425,16 +491,80 @@ AGENT_PANEL_INIT_SCRIPT = r"""
       })();
     }
 
+    function applySendState(rid) {
+      const entry = sendEls.get(rid);
+      if (!entry) return;
+      const st = sendStates.get(rid);
+      if (!st || st.sending) {
+        entry.btn.disabled = Boolean(st && st.sending);
+        entry.btn.textContent = (st && st.sending) ? '发送中…' : '发送验证码';
+        entry.hint.textContent = '';
+        return;
+      }
+      if (!st.sent) {
+        entry.btn.disabled = false;
+        entry.btn.textContent = '发送验证码';
+        entry.hint.textContent = '';
+        return;
+      }
+      const remain = Math.ceil((st.deadline - Date.now()) / 1000);
+      if (remain > 0) {
+        entry.btn.disabled = true;
+        entry.btn.textContent = '重新发送 (' + remain + 's)';
+      } else {
+        entry.btn.disabled = false;
+        entry.btn.textContent = '重新发送';
+      }
+      entry.hint.textContent = '验证码已发送，请查看手机短信';
+    }
+
+    async function sendCode(rid, card, btn) {
+      const fn = bridge();
+      if (!fn) return;
+      const st = sendStates.get(rid) || { sent: false, deadline: 0 };
+      if (st.sending) return;
+      st.sending = true;
+      sendStates.set(rid, st);
+      applySendState(rid);
+      const err = card.querySelector('.req-err');
+      if (err) err.textContent = '';
+      try {
+        const res = await fn({ action: 'send_code', request_id: rid, expected_revision: state.revision });
+        st.sending = false;
+        if (res && res.ok) {
+          st.sent = true;
+          st.deadline = Date.now() + 60000;
+          sendStates.set(rid, st);
+          reqErrors.delete(rid);
+          if (err) err.textContent = '';
+          applySendState(rid);
+        } else {
+          const msg = (res && res.error) || '发送验证码失败，请稍后在网页中手动点击发送验证码';
+          reqErrors.set(rid, msg);
+          if (err) err.textContent = msg;
+          applySendState(rid);
+        }
+      } catch (e) {
+        st.sending = false;
+        const msg = '发送验证码失败，请稍后在网页中手动点击发送验证码';
+        reqErrors.set(rid, msg);
+        if (err) err.textContent = msg;
+        applySendState(rid);
+      }
+    }
+
     function renderPending() {
       pending.style.display = 'none';
       pending.textContent = '';
       const reqs = Array.isArray(state.pending_requests) ? state.pending_requests : [];
-      const sig = JSON.stringify(reqs.map((r) => [r.request_id, r.kind, r.interaction, r.field_label, r.question, r.suggested_answer]));
+      const sig = JSON.stringify(reqs.map((r) => [r.request_id, r.kind, r.interaction, r.field_label, r.question, r.suggested_answer, r.sms_controls || null]));
       const ids = new Set(reqs.map((r) => r.request_id));
       Array.from(drafts.keys()).forEach((k) => { if (!ids.has(k)) drafts.delete(k); });
       Array.from(reqErrors.keys()).forEach((k) => { if (!ids.has(k)) reqErrors.delete(k); });
+      Array.from(sendStates.keys()).forEach((k) => { if (!ids.has(k)) sendStates.delete(k); });
       if (sig === requestSig) return;
       requestSig = sig;
+      sendEls.clear();
       reqsBox.textContent = '';
       reqs.forEach((req) => {
         const rid = req.request_id;
@@ -492,6 +622,21 @@ AGENT_PANEL_INIT_SCRIPT = r"""
             hint.className = 'req-hint';
             hint.textContent = '验证码由你本人提供，仅用于本次页面填写，不会保存到记忆或日志';
             card.append(input, row, hint);
+            if (req.sms_controls && req.sms_controls.can_send) {
+              const sendRow = document.createElement('div');
+              sendRow.className = 'req-row';
+              const btnSend = document.createElement('button');
+              btnSend.type = 'button';
+              btnSend.className = 'req-btn secondary req-send-btn';
+              btnSend.textContent = '发送验证码';
+              const sendHint = document.createElement('div');
+              sendHint.className = 'req-hint req-send-hint';
+              sendEls.set(rid, { btn: btnSend, hint: sendHint });
+              btnSend.addEventListener('click', () => { sendCode(rid, card, btnSend); });
+              sendRow.append(btnSend);
+              card.append(sendRow, sendHint);
+              applySendState(rid);
+            }
           } else {
             const row = document.createElement('div');
             row.className = 'req-row';
@@ -673,6 +818,9 @@ AGENT_PANEL_INIT_SCRIPT = r"""
 
     poll();
     window.setInterval(poll, 1500);
+    window.setInterval(() => {
+      Array.from(sendStates.keys()).forEach((rid) => applySendState(rid));
+    }, 500);
   }
 
   if (document.readyState === 'loading') {

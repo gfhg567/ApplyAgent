@@ -28,6 +28,8 @@ class AgentState(TypedDict):
     pending_question: str | None
     pending_suggestion: str | None
     pending_interaction: str | None
+    # Safe SMS control metadata only: {"can_send": bool, "send_label": str|None, "has_phone_input": bool}
+    pending_sms_controls: dict[str, object] | None
     plan_action_json: str | None
     review_id: str | None
     review_revision: int | None
@@ -65,6 +67,7 @@ def initial_agent_state(
         pending_question=None,
         pending_suggestion=None,
         pending_interaction=None,
+        pending_sms_controls=None,
         plan_action_json=None,
         review_id=None,
         review_revision=None,

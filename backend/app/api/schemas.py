@@ -172,3 +172,8 @@ class ApplicationListCreateRequest(StrictModel):
 class ApplicationListReorderRequest(StrictModel):
     expected_revision: int = Field(ge=0)
     item_ids: list[str] = Field(min_length=1, max_length=100)
+
+
+class VerificationCodeSendRequest(StrictModel):
+    request_id: str | None = Field(default=None, max_length=120)
+    expected_revision: int | None = Field(default=None, ge=0)

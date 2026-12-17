@@ -23,7 +23,7 @@ from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from backend.app.api.runtime import AppRuntime
+from backend.app.api.runtime import AppRuntime, sms_controls_meta
 from backend.app.api.schemas import (
     ApplicationListCreateRequest,
     ApplicationListReorderRequest,
@@ -44,6 +44,7 @@ from backend.app.api.schemas import (
     ReviewApproveRequest,
     TaskCreateRequest,
     VerificationCodeRequest,
+    VerificationCodeSendRequest,
 )
 from backend.app.api.security import LocalSecurityMiddleware
 from backend.app.config import AppConfig
@@ -999,6 +1000,7 @@ def create_app(
                         "suggested_answer": runtime.redaction.sanitize_text(
                             str((r.question_schema or {}).get("suggested_answer") or "")
                         ),
+                        "sms_controls": sms_controls_meta(r.question_schema),
                     }
                     for r in pending_reqs
                 ]
@@ -1086,6 +1088,7 @@ def create_app(
                     "suggested_answer": runtime.redaction.sanitize_text(
                         str((r.question_schema or {}).get("suggested_answer") or "")
                     ),
+                    "sms_controls": sms_controls_meta(r.question_schema),
                 }
                 for r in reqs
             ]
@@ -1208,6 +1211,18 @@ def create_app(
             expected_revision=req.expected_revision,
         )
         return result
+
+    @app.post("/api/v1/tasks/{task_id}/verification-code/send", status_code=202)
+    def send_verification_code_endpoint(
+        task_id: str, req: VerificationCodeSendRequest | None = None
+    ):
+        runtime.store.get_task(task_id)
+        body = req or VerificationCodeSendRequest()
+        return runtime.send_verification_code_from_panel(
+            task_id,
+            request_id=body.request_id,
+            expected_revision=body.expected_revision,
+        )
 
     @app.post("/api/v1/tasks/{task_id}/takeover/continue", status_code=202)
     def continue_takeover(task_id: str, req: ExpectedRevisionRequest):
