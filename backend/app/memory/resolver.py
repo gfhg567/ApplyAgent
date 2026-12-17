@@ -195,6 +195,27 @@ class VaultProfileMemoryResolver(FixtureValueResolver):
             )
         return None
 
+    def list_confirmed_memory_facts(self, *, limit: int = 80) -> list[tuple[str, str, str, str]]:
+        """List profile-scoped confirmed memories as safe (ref, key, sensitivity, preview) tuples.
+
+        Private/secret values are NEVER decrypted/exposed here; only an opaque ref + masked preview.
+        """
+        tuples: list[tuple[str, str, str, str]] = []
+        try:
+            entries = self._memory.list_memories(status="confirmed", limit=max(1, min(100, limit)))
+        except Exception:
+            return tuples
+        for entry in entries:
+            if entry.scope_type != "profile":
+                continue
+            sensitivity = entry.sensitivity.value
+            if sensitivity != "public" or entry.value_vault_ref:
+                preview = "[SENSITIVE_MASKED]"
+            else:
+                preview = self._redaction.sanitize_text((entry.value_plain or "")[:40])
+            tuples.append((f"live:{entry.mem_key}", entry.mem_key, sensitivity, preview))
+        return tuples
+
     def has_field(self, ref: str) -> bool:
         if ref.startswith("live:"):
             return self._resolve_live_key(ref.removeprefix("live:")) is not None

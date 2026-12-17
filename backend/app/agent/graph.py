@@ -11,6 +11,7 @@ Combines:
 
 from __future__ import annotations
 
+import re
 from typing import Callable
 
 from langgraph.graph import END, StateGraph
@@ -63,6 +64,14 @@ from backend.app.providers.schemas import (
 from backend.app.tasks.executor import SEMANTIC_FIELD_MAP, ExecutionOutcome
 from backend.app.tasks.review import ReviewManager
 
+# Open-ended/subjective question hints used only when the deterministic profile map is absent.
+_OPEN_QUESTION_HINT = re.compile(
+    r"(自我评价|自我介绍|个人优势|优势特长|为什么|为何|申请理由|求职动机|职业规划|"
+    r"兴趣爱好|特长|获奖情况|项目经历|实习经历|工作经历|补充说明|其他说明|备注|开放题|"
+    r"请描述|请简述|请说明|谈谈|motivation|cover\s*letter|self.?introduction|why\b|describe)",
+    re.IGNORECASE,
+)
+
 
 class HybridLangGraphAgent:
     """Compiled LangGraph agent executing deterministic-first + pluggable sanitized LLM planning."""
@@ -81,8 +90,14 @@ class HybridLangGraphAgent:
         field_map: dict[str, tuple[str, str]] | None = None,
         fill_context: ProfileFillContext | None = None,
         available_fact_refs: list[FactRefSummary] | None = None,
-        review_button_labels: tuple[str, ...] = ("前往审核", "Review"),
-        next_button_labels: tuple[str, ...] = ("下一步", "Next"),
+        review_button_labels: tuple[str, ...] = ("前往审核", "审核", "预览", "Review", "Preview"),
+        next_button_labels: tuple[str, ...] = (
+            "下一步",
+            "下一页",
+            "继续",
+            "Next",
+            "Continue",
+        ),
         on_event_hook: Callable[[str, dict[str, object]], None] | None = None,
     ) -> None:
         self._store = store
@@ -93,7 +108,9 @@ class HybridLangGraphAgent:
         self._redaction = redaction
         self._config = config or AppConfig()
         self._provider = provider
-        self._context_builder = ContextBuilder(redaction=redaction, max_chars=8_000)
+        self._context_builder = ContextBuilder(
+            redaction=redaction, max_chars=12_000 if self._config.real_site_pilot else 8_000
+        )
         self._field_map = dict(field_map) if field_map is not None else dict(SEMANTIC_FIELD_MAP)
         self._fill_context = fill_context
         self._explicit_fact_refs = list(available_fact_refs) if available_fact_refs is not None else None
@@ -238,6 +255,13 @@ class HybridLangGraphAgent:
                 return f"{field_key}#{el.element_id}", None
         return field_key, default_ref
 
+    def _looks_like_open_question(self, el: ObservedElement) -> bool:
+        """Heuristic for subjective/optional prompts that AI may draft or ask the human about."""
+        label = (el.label or "").strip()
+        if not label or el.role != "textbox":
+            return False
+        return bool(_OPEN_QUESTION_HINT.search(label))
+
     def _lookup_value_ref(
         self, task_id: str, field_key: str, default_ref: str | None
     ) -> str | None:
@@ -248,6 +272,12 @@ class HybridLangGraphAgent:
                     return req.answer_ref
         if default_ref and self._resolver.has_field(default_ref):
             return default_ref
+        if default_ref is None:
+            # Reuse profile-scoped memory auto-learned from earlier human answers for the same
+            # field key (e.g. an open question or site-specific field answered before).
+            live_ref = f"live:{field_key}"
+            if self._resolver.has_field(live_ref):
+                return live_ref
         return None
 
     def _build_safe_fact_refs(self, task_id: str) -> list[FactRefSummary]:
@@ -309,6 +339,50 @@ class HybridLangGraphAgent:
                         masked_preview=preview,
                     )
                 )
+        # Include multi-entry profile bindings (education/family/work/project/award) as safe refs
+        # so AI can map unfamiliar labels to the same confirmed entries deterministic fill uses.
+        if self._fill_context is not None:
+            for entry_field, bindings in self._fill_context.entries.items():
+                for binding in bindings:
+                    if not binding.ref or binding.ref in seen_refs:
+                        continue
+                    try:
+                        field = self._resolver.resolve_field(binding.ref)
+                    except Exception:
+                        continue
+                    seen_refs.add(binding.ref)
+                    preview = (
+                        "[SENSITIVE_MASKED]"
+                        if field.sensitivity.value in ("private", "secret")
+                        else self._redaction.sanitize_text(field.value[:40])
+                    )
+                    summaries.append(
+                        FactRefSummary(
+                            ref=binding.ref,
+                            field_key=f"{binding.entity_key}.{entry_field}",
+                            sensitivity=field.sensitivity.value,
+                            masked_preview=preview,
+                        )
+                    )
+        # Include profile-scoped confirmed memories so AI can map unknown fields to facts the
+        # user confirmed previously (only opaque refs + masked previews, never private plaintext).
+        list_memory_facts = getattr(self._resolver, "list_confirmed_memory_facts", None)
+        if callable(list_memory_facts):
+            try:
+                for ref, field_key, sensitivity, preview in list_memory_facts():
+                    if ref in seen_refs:
+                        continue
+                    seen_refs.add(ref)
+                    summaries.append(
+                        FactRefSummary(
+                            ref=ref,
+                            field_key=field_key,
+                            sensitivity=sensitivity,
+                            masked_preview=self._redaction.sanitize_text(preview),
+                        )
+                    )
+            except Exception:
+                pass
         return summaries
 
     def _find_next_nav_button(
@@ -458,7 +532,11 @@ class HybridLangGraphAgent:
                 val_ref = self._lookup_value_ref(task_id, field_key, None)
                 if val_ref is None:
                     if self._config.real_site_pilot:
-                        # Optional unknown fields stay blank; do not flood the model with pages.
+                        # Required unknown fields and open-ended questions are delegated to the
+                        # configured (cloud) LLM planner for fact mapping / draft suggestions.
+                        # Other optional unknown fields stay blank to avoid flooding the inbox.
+                        if el.required or self._looks_like_open_question(el):
+                            has_unmapped_unfilled = True
                         if el.required and missing_known_required is None:
                             missing_known_required = (field_key, label or el.element_id)
                     else:
@@ -492,6 +570,9 @@ class HybridLangGraphAgent:
                 if matched is None:
                     if el.required and missing_known_required is None:
                         missing_known_required = (field_key, label or el.element_id)
+                    if self._config.real_site_pilot:
+                        # Let AI choose semantically among the observed options (real-site only).
+                        has_unmapped_unfilled = True
                     continue
                 return (
                     SelectToolCall(
@@ -623,6 +704,74 @@ class HybridLangGraphAgent:
         assert_state_sanitized(updates, self._redaction)
         return updates
 
+    def _human_missing_update(
+        self,
+        field_key: str,
+        field_label: str,
+        *,
+        question: str | None = None,
+        suggestion: str | None = None,
+    ) -> dict[str, object]:
+        safe_label = self._redaction.sanitize_text(field_label or field_key)[:240]
+        safe_question = self._redaction.sanitize_text(question or field_label or field_key)[:300]
+        safe_suggestion = (
+            self._redaction.sanitize_text(suggestion)[:2000] if suggestion else None
+        )
+        return {
+            "pending_request_kind": "missing_field",
+            "pending_field_key": field_key,
+            "pending_field_label": safe_label,
+            "pending_question": safe_question,
+            "pending_suggestion": safe_suggestion,
+            "next_route": "human",
+        }
+
+    def _canonical_ask_field_key(
+        self,
+        obs: PageObservation,
+        plan: AskHumanAction,
+        missing_req: tuple[str, str] | None,
+    ) -> str:
+        """Map model-provided field_key/field_label onto the deterministic semantic key.
+
+        Ensures the human answer can be matched and filled after LangGraph resumes, even if the
+        model used the visible label instead of the element name_attr (or invented a key).
+        """
+        semantic_keys: list[str] = []
+        by_alias: dict[str, list[str]] = {}
+        for item in obs.elements:
+            if item.disabled or item.is_submit_like:
+                continue
+            key, _ = self._semantic_field_key(obs, item)
+            if not key:
+                continue
+            if key not in semantic_keys:
+                semantic_keys.append(key)
+            for alias in (item.name_attr, item.label):
+                cleaned = (alias or "").strip()
+                if not cleaned:
+                    continue
+                bucket = by_alias.setdefault(cleaned, [])
+                if key not in bucket:
+                    bucket.append(key)
+        raw = (plan.field_key or "").strip()
+        if raw in semantic_keys:
+            return raw
+        label = (plan.field_label or "").strip()
+        for candidate in (raw, label):
+            if not candidate:
+                continue
+            matches = by_alias.get(candidate)
+            if not matches:
+                continue
+            if missing_req is not None and missing_req[0] in matches:
+                return missing_req[0]
+            if len(matches) == 1:
+                return matches[0]
+        if missing_req is not None:
+            return missing_req[0]
+        return raw or label or "unknown_field"
+
     def _plan_node_body(self, state: AgentState) -> dict[str, object]:
         task = self._store.get_task(state["task_id"])
         obs = self._live_obs[task.id]
@@ -637,10 +786,11 @@ class HybridLangGraphAgent:
                 "next_route": "execute",
             }
 
-        # 2. Pluggable sanitized LLM Planner for unmapped/complex elements (08_Agent §7 / A01 / A02).
-        # Real-site pilot uses deterministic known-field fills + human interrupts only; whole-page
-        # planning was unreliable on large Beisen forms and must not block basic filling.
-        if has_unmapped and self._provider is not None and not self._config.real_site_pilot:
+        # 2. Pluggable sanitized LLM Planner for unmapped/unknown controls and open questions.
+        # Deterministic known-field mapping always runs first; the model is only consulted for
+        # fields that cannot be resolved from confirmed facts, or when real-site AI mode needs
+        # semantic option matching / a subjective answer draft for human review.
+        if has_unmapped and self._provider is not None:
             ctx = self._context_builder.build(
                 task_id=task.id,
                 job_title=task.job_ref,
@@ -649,25 +799,45 @@ class HybridLangGraphAgent:
                 fact_refs=self._build_safe_fact_refs(task.id),
                 recent_results=list(state["recent_results"]),
             )
+            plan: ActionPlan | None = None
             try:
                 plan = self._provider.plan_next_action(ctx)
             except (ApplyAgentError, PolicyDeniedError) as exc:
-                return {
-                    "last_error_code": exc.code,
-                    "last_tool_status": "denied" if isinstance(exc, PolicyDeniedError) else "error",
-                    "last_tool_code": exc.code,
-                    "no_progress_count": state["no_progress_count"] + 1,
-                    "next_route": "recover",
-                }
+                if not self._config.real_site_pilot:
+                    return {
+                        "last_error_code": exc.code,
+                        "last_tool_status": "denied" if isinstance(exc, PolicyDeniedError) else "error",
+                        "last_tool_code": exc.code,
+                        "no_progress_count": state["no_progress_count"] + 1,
+                        "next_route": "recover",
+                    }
+                # Real-site resilience: a model outage/denial must not block deterministic flow.
+                if missing_req is not None:
+                    fkey, flabel = missing_req
+                    return self._human_missing_update(fkey, flabel)
+                plan = None
 
             if isinstance(plan, AskHumanAction):
+                fkey = plan.field_key
+                if self._config.real_site_pilot:
+                    fkey = self._canonical_ask_field_key(obs, plan, missing_req)
+                label = (plan.field_label or "").strip() or plan.question or fkey
                 return {
                     "pending_request_kind": plan.request_kind,
-                    "pending_field_key": plan.field_key,
-                    "pending_field_label": self._redaction.sanitize_text(plan.question),
+                    "pending_field_key": fkey,
+                    "pending_field_label": self._redaction.sanitize_text(label)[:240],
+                    "pending_question": self._redaction.sanitize_text(plan.question)[:300],
+                    "pending_suggestion": (
+                        self._redaction.sanitize_text(plan.suggested_answer)[:2000]
+                        if plan.suggested_answer
+                        else None
+                    ),
                     "next_route": "human",
                 }
             if isinstance(plan, StopAction):
+                if self._config.real_site_pilot and missing_req is not None:
+                    fkey, flabel = missing_req
+                    return self._human_missing_update(fkey, flabel)
                 return {
                     "last_error_code": plan.reason_code,
                     "next_route": "stop_failed",
@@ -683,6 +853,13 @@ class HybridLangGraphAgent:
                             "reason": "; ".join(reasons)[:180],
                         }
                     )
+                    if self._config.real_site_pilot and missing_req is not None:
+                        fkey, flabel = missing_req
+                        update = self._human_missing_update(
+                            fkey, flabel, question="; ".join(reasons)[:180]
+                        )
+                        update["recent_results"] = recent
+                        return update
                     return {
                         "recent_results": recent,
                         "last_error_code": "PREMATURE_READY_FOR_REVIEW",
@@ -691,7 +868,7 @@ class HybridLangGraphAgent:
                         "no_progress_count": state["no_progress_count"] + 1,
                         "next_route": "recover",
                     }
-                if obs.page_kind == PageKind.MULTI_STEP_FORM:
+                if obs.page_kind == PageKind.MULTI_STEP_FORM or self._config.real_site_pilot:
                     nav = self._find_next_nav_button(obs)
                     if nav is not None:
                         btn_el, btn_intent = nav
@@ -710,21 +887,28 @@ class HybridLangGraphAgent:
                         }
                 return {"next_route": "review"}
 
-            # Strictly validated ToolCallAction
-            return {
-                "plan_action_json": plan.model_dump_json(),
-                "next_route": "execute",
-            }
+            if plan is not None:
+                # Real-site guard: never let the model skip unresolved required fields by
+                # clicking next/review while deterministic planning still reports a gap.
+                if (
+                    self._config.real_site_pilot
+                    and missing_req is not None
+                    and isinstance(plan, ClickToolCall)
+                    and plan.arguments.intent
+                    in (SafeClickIntent.NEXT_STEP, SafeClickIntent.REVIEW_FORM)
+                ):
+                    fkey, flabel = missing_req
+                    return self._human_missing_update(fkey, flabel)
+                # Strictly validated ToolCallAction
+                return {
+                    "plan_action_json": plan.model_dump_json(),
+                    "next_route": "execute",
+                }
 
         # 3. Missing required fact (never guess!) -> human interrupt
         if missing_req is not None:
             fkey, flabel = missing_req
-            return {
-                "pending_request_kind": "missing_field",
-                "pending_field_key": fkey,
-                "pending_field_label": self._redaction.sanitize_text(flabel),
-                "next_route": "human",
-            }
+            return self._human_missing_update(fkey, flabel)
 
         # Never treat an unrecognized/empty page as ready for review.
         if obs.page_kind == PageKind.UNKNOWN and not any(el.visible for el in obs.elements):
@@ -738,7 +922,9 @@ class HybridLangGraphAgent:
         # 4. All required fields satisfied -> advance multi-step or enter review
         ready_ok, _ = verify_ready_for_review(obs)
         if ready_ok:
-            if obs.page_kind == PageKind.MULTI_STEP_FORM:
+            # Real sites don't carry mock page-kind attributes: a visible non-submit
+            # 下一步/继续/预览 button is the multi-step progression signal there too.
+            if obs.page_kind == PageKind.MULTI_STEP_FORM or self._config.real_site_pilot:
                 nav = self._find_next_nav_button(obs)
                 if nav is not None:
                     btn_el, btn_intent = nav
@@ -933,6 +1119,13 @@ class HybridLangGraphAgent:
             request_key = f"{req_kind}:{field_key}:{state['observation_id']}"
         else:
             request_key = f"{req_kind}:{field_key}"
+        question = str(state.get("pending_question") or field_label or "").strip()
+        suggestion = str(state.get("pending_suggestion") or "").strip()
+        question_schema: dict[str, object] = {}
+        if question:
+            question_schema["question"] = question
+        if suggestion:
+            question_schema["suggested_answer"] = suggestion
         req = self._store.create_or_get_human_request(
             task_id=task.id,
             request_key=request_key,
@@ -940,6 +1133,7 @@ class HybridLangGraphAgent:
             field_key=field_key,
             field_label=field_label,
             required=True,
+            question_schema=question_schema or None,
         )
         # On LangGraph interrupt() replay during Command(resume=...), req is ALREADY 'resolved' —
         # NEVER re-transition the resumed RUNNING task back into WAITING_HUMAN! (08_Agent §4)
@@ -969,6 +1163,8 @@ class HybridLangGraphAgent:
             "pending_field_key": None,
             "pending_field_label": None,
             "pending_request_kind": None,
+            "pending_question": None,
+            "pending_suggestion": None,
             "no_progress_count": 0,
             "next_route": "initialize" if not state["navigated"] else "observe",
         }

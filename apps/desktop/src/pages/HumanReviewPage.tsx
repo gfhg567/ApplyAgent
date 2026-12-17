@@ -62,13 +62,20 @@ function RequestAnswerCard({
 }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
-  const [answer, setAnswer] = useState('');
+  const [answer, setAnswer] = useState(request.suggested_answer ?? '');
   const [onlyThisTask, setOnlyThisTask] = useState(false);
   const [sensitivity, setSensitivity] = useState<SensitivityLevel>('public');
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const attemptRef = useRef<IdempotencyAttempt | null>(null);
   const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    setAnswer(request.suggested_answer ?? '');
+    setOnlyThisTask(false);
+    setSensitivity('public');
+    setErrorText(null);
+  }, [request.request_id, request.suggested_answer]);
 
   const submit = async () => {
     const trimmed = answer.trim();
@@ -149,8 +156,21 @@ function RequestAnswerCard({
             {request.field_label || fieldLabel(request.field_key)} · 创建于{' '}
             {formatDateTime(request.created_at)}
           </div>
+          {request.question && request.question !== request.field_label ? (
+            <div className="ag-answer-meta">{request.question}</div>
+          ) : null}
         </div>
       </div>
+
+      {request.suggested_answer ? (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="AI 已草拟参考答案"
+          description="请核对并按你的真实情况修改；只有点击「提交回答并继续」后才会填写到表单并记入 AI 记忆。"
+        />
+      ) : null}
 
       <div className="ag-field-block" style={{ marginBottom: 12 }}>
         <label htmlFor={`answer-${request.request_id}`}>回答内容</label>

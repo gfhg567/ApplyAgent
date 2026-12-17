@@ -496,7 +496,7 @@ class SharedBrowserSession:
                 if location:
                     target_url = urljoin(response.url, location)
                     try:
-                        self._policy.authorize_url(target_url)
+                        self._policy.authorize_subresource_url(target_url)
                     except PolicyDeniedError:
                         stripped = strip_url_query(target_url)
                         if stripped not in self._blocked_urls:
@@ -506,11 +506,11 @@ class SharedBrowserSession:
 
     async def _route_guard_async(self, route: AsyncRoute) -> None:
         url = route.request.url
-        if url in ("about:blank",):
+        if url in ("about:blank",) or url.startswith(("data:", "blob:")):
             await route.continue_()
             return
         try:
-            self._policy.authorize_url(url)
+            self._policy.authorize_subresource_url(url)
         except PolicyDeniedError:
             self._blocked_urls.append(strip_url_query(url))
             await route.abort("blockedbyclient")
@@ -541,7 +541,7 @@ class SharedBrowserSession:
                 if location:
                     target_url = urljoin(url, location)
                     try:
-                        self._policy.authorize_url(target_url)
+                        self._policy.authorize_subresource_url(target_url)
                     except PolicyDeniedError:
                         self._blocked_urls.append(strip_url_query(target_url))
                         await route.abort("blockedbyclient")
@@ -562,7 +562,7 @@ class SharedBrowserSession:
                                     break
                                 current_url = urljoin(current_url, next_loc)
                                 try:
-                                    self._policy.authorize_url(current_url)
+                                    self._policy.authorize_subresource_url(current_url)
                                 except PolicyDeniedError:
                                     self._blocked_urls.append(strip_url_query(current_url))
                                     await route.abort("blockedbyclient")

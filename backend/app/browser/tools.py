@@ -435,7 +435,7 @@ class BrowserTools:
                 pass
 
             # Re-verify final landing URL after any redirect
-            self._policy.authorize_url(page.url)
+            self._policy.authorize_subresource_url(page.url)
             obs = self.observe_settled(timeout_ms=12000)
             return ToolResult(
                 status="ok",
@@ -655,7 +655,7 @@ class BrowserTools:
                     "Click triggered unauthorized cross-origin request"
                 )
 
-            self._policy.authorize_url(self._session.page.url)
+            self._policy.authorize_subresource_url(self._session.page.url)
             obs = self._observer.observe()
             return ToolResult(
                 status="ok",

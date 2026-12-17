@@ -20,6 +20,7 @@ from backend.app.persistence.idempotency import IdempotencyStore
 from backend.app.persistence.migrator import run_migrations
 from backend.app.persistence.repositories import TaskRecord, TaskStore
 from backend.app.policy.redaction import RedactionGuard
+from backend.app.policy.site_authorization import SiteAuthorizationService
 from backend.app.providers.base import BasePlannerProvider
 from backend.app.providers.settings import LLMSettingsService, LLMTarget
 from backend.app.registry.service import CompanyRegistryService
@@ -68,6 +69,7 @@ class AppRuntime:
         )
         self.registry = CompanyRegistryService(self.db)
         self.store = TaskStore(self.db, redaction=self.redaction)
+        self.site_auth = SiteAuthorizationService(db=self.db)
         self.idempotency = IdempotencyStore(self.db, redaction=self.redaction)
         self.resolver = VaultProfileMemoryResolver(
             vault=self.vault,
@@ -105,7 +107,17 @@ class AppRuntime:
             field_map_provider=self._build_field_map_for_task,
             custom_runner=self.worker_runner,
             allow_explicit_loopback=allow_explicit_loopback,
+            origin_authorized=self.is_real_site_origin_authorized,
         )
+
+    def is_real_site_origin_authorized(self, origin: str) -> bool:
+        """Worker-side check: legacy pilot allowlist or persisted user-confirmed origin."""
+        if origin in self.config.real_site_allowed_origins:
+            return True
+        try:
+            return self.site_auth.is_authorized(origin)
+        except Exception:
+            return False
 
     def get_planner_provider(self) -> BasePlannerProvider | None:
         with self._provider_lock:

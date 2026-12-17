@@ -279,6 +279,7 @@ _EXTRACT_JS = r"""
     }
   }
   const passwordInput = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisibleBox);
+  const passwordHint = Boolean(passwordInput);
 
   let captchaHint = false;
   const captchaFieldRe = /(验证码|图形码|校验码|captcha|verification\s*code|verifycode|vcode|smscode)/i;
@@ -326,6 +327,7 @@ _EXTRACT_JS = r"""
     elements,
     form_errors: formErrors,
     login_hint: Boolean(loginCta || passwordInput),
+    password_hint: passwordHint,
     captcha_hint: captchaHint,
   };
 }
@@ -352,6 +354,7 @@ def _infer_page_kind(
     has_form_inputs: bool = False,
     login_hint: bool = False,
     captcha_hint: bool = False,
+    password_hint: bool = False,
 ) -> PageKind:
     mapping = {
         "application_form": PageKind.APPLICATION_FORM,
@@ -367,10 +370,14 @@ def _infer_page_kind(
     if captcha_hint:
         return PageKind.CAPTCHA
     route_text = url_path.lower()
-    if login_hint or any(
+    if any(
         marker in route_text
         for marker in ("/login", "/signin", "/register", "/passport", "login.html")
     ):
+        return PageKind.LOGIN
+    # A public header "登录" link on an otherwise visible application form must not be
+    # misclassified as a login wall on arbitrary sites; a password input still wins.
+    if password_hint or (login_hint and not has_form_inputs):
         return PageKind.LOGIN
     if "/receipt/" in url_path:
         return PageKind.RECEIPT_PAGE
@@ -472,6 +479,7 @@ class PageObserver:
             has_form_inputs=has_visible_form_inputs,
             login_hint=bool(raw.get("login_hint")),
             captcha_hint=bool(raw.get("captcha_hint")),
+            password_hint=bool(raw.get("password_hint")),
         )
         # Login/captcha takeover pages may contain user-typed passwords/verification codes:
         # never capture raw value previews or hashes from them (S05-02 / BOSS-L02).

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Alert, App, Button, Checkbox, Input, Radio, Skeleton, Tag } from 'antd';
+import { Alert, App, Button, Checkbox, Input, Popconfirm, Radio, Skeleton, Tag } from 'antd';
 import { ApiOutlined, SaveOutlined } from '@ant-design/icons';
 import type {
+  AuthorizedSite,
   LLMConnectionTestResult,
   LLMMode,
   LLMSettings,
@@ -10,6 +11,7 @@ import type {
 } from '../../shared/protocol';
 import { PageHeader } from '../components/PageHeader';
 import { ApiClientError, describeApiError, getBridge } from '../api/bridge';
+import { formatDateTime } from '../utils/format';
 
 interface FormState {
   mode: LLMMode;
@@ -76,6 +78,45 @@ export function SettingsPage() {
   const [testing, setTesting] = useState<LLMTarget | null>(null);
   const [testResults, setTestResults] = useState<Partial<Record<LLMTarget, LLMConnectionTestResult>>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [sites, setSites] = useState<AuthorizedSite[]>([]);
+  const [sitesLoading, setSitesLoading] = useState(true);
+  const [sitesError, setSitesError] = useState<string | null>(null);
+  const [revokingOrigin, setRevokingOrigin] = useState<string | null>(null);
+
+  const loadSites = async () => {
+    setSitesLoading(true);
+    setSitesError(null);
+    try {
+      const res = await getBridge().getAuthorizedSites();
+      if (!res.ok) {
+        setSitesError(describeApiError(new ApiClientError(res.status, res.error)));
+        return;
+      }
+      setSites(res.data.items);
+    } catch (exc) {
+      setSitesError(describeApiError(exc));
+    } finally {
+      setSitesLoading(false);
+    }
+  };
+
+  const revokeSite = async (origin: string) => {
+    if (revokingOrigin) return;
+    setRevokingOrigin(origin);
+    try {
+      const res = await getBridge().revokeAuthorizedSite(origin);
+      if (!res.ok) {
+        message.error(describeApiError(new ApiClientError(res.status, res.error)));
+        return;
+      }
+      message.success('已撤销该网站授权');
+      await loadSites();
+    } catch (exc) {
+      message.error(describeApiError(exc));
+    } finally {
+      setRevokingOrigin(null);
+    }
+  };
 
   const load = async () => {
     setLoading(true);
@@ -97,6 +138,7 @@ export function SettingsPage() {
 
   useEffect(() => {
     void load();
+    void loadSites();
   }, []);
 
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => {
@@ -244,7 +286,7 @@ export function SettingsPage() {
                 ))}
               </Radio.Group>
               <div className="ag-hint" style={{ marginTop: 10 }}>
-                没有填写云端 API Key 时，混合模式会自动只用本地模型；如果本地模型不可用，任务会退回固定规则并提示你补充信息。
+                真实招聘网站建议使用「云端 API」（如千问）：可自动识别任意网站字段、匹配下拉选项、翻页，并为开放题草拟答案交由你确认。没有填写云端 API Key 时，混合模式会自动只用本地模型；如果本地模型不可用，任务会退回固定规则并提示你补充信息。
               </div>
             </div>
           </div>
@@ -368,6 +410,72 @@ export function SettingsPage() {
 
           <div className="ag-hint" style={{ marginTop: 14 }}>
             安全说明：API Key 使用本机加密存储，不写入任务记录、日志或页面；模型只能在允许范围内协助填表，不能直接提交申请或读取私密信息。
+          </div>
+
+          <div className="ag-panel" style={{ marginTop: 14 }}>
+            <div className="ag-panel-head">
+              <h2 className="ag-panel-title">已授权网站</h2>
+              <span className="ag-panel-meta">{sites.length} 个网站</span>
+            </div>
+            <div className="ag-panel-body">
+              <div className="ag-hint" style={{ marginBottom: 10 }}>
+                创建任务时粘贴任意 https 链接并勾选授权确认后，该网站会记录在这里。撤销后再次访问需要重新确认授权；已开始的任务请先在任务列表取消。
+              </div>
+              {sitesError ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  message="无法读取已授权网站"
+                  description={sitesError}
+                  action={<Button size="small" onClick={() => void loadSites()}>重试</Button>}
+                />
+              ) : sitesLoading ? (
+                <Skeleton active paragraph={{ rows: 2 }} />
+              ) : sites.length === 0 ? (
+                <div className="ag-muted">尚未授权任何网站。创建任务时粘贴 https 链接并确认授权即可。</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {sites.map((site) => (
+                    <div
+                      key={site.origin}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        border: '1px solid rgba(128, 128, 128, 0.22)',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, wordBreak: 'break-all' }}>{site.host}</div>
+                        <div className="ag-hint">
+                          {site.origin} · 授权于 {formatDateTime(site.authorized_at)} · 最近使用{' '}
+                          {formatDateTime(site.last_used_at)}
+                        </div>
+                      </div>
+                      <Popconfirm
+                        title="撤销该网站授权？"
+                        description="撤销后再次访问该网站需要重新确认授权。"
+                        okText="撤销"
+                        cancelText="取消"
+                        onConfirm={() => void revokeSite(site.origin)}
+                      >
+                        <Button
+                          danger
+                          size="small"
+                          loading={revokingOrigin === site.origin}
+                          disabled={revokingOrigin !== null}
+                        >
+                          撤销授权
+                        </Button>
+                      </Popconfirm>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </>
       )}

@@ -27,6 +27,8 @@ export const queryKeys = {
   memoriesOverview: ['memories', 'overview-100'] as const,
   tasksOverview: ['tasks', 'overview-100'] as const,
   humanInbox: ['human-inbox'] as const,
+  llmSettings: ['llm-settings'] as const,
+  authorizedSites: ['authorized-sites'] as const,
   tasksList: (state: string, cursor: string | null) =>
     ['tasks', 'list', state || 'all', cursor ?? 'first'] as const,
 };
@@ -44,6 +46,23 @@ export function useHealth() {
     queryKey: queryKeys.health,
     queryFn: () => call((b) => b.health()),
     refetchInterval: 8000,
+  });
+}
+
+export function useLlmSettings(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.llmSettings,
+    queryFn: () => call((b) => b.getLlmSettings()),
+    enabled,
+    staleTime: 5000,
+  });
+}
+
+export function useAuthorizedSites(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.authorizedSites,
+    queryFn: () => call((b) => b.getAuthorizedSites()),
+    enabled,
   });
 }
 

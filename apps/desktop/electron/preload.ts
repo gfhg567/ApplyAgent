@@ -21,6 +21,8 @@ const CH = {
   settingsGetLlm: 'ag:settings.getLlm',
   settingsUpdateLlm: 'ag:settings.updateLlm',
   settingsTestLlm: 'ag:settings.testLlm',
+  sitesListAuthorized: 'ag:sites.listAuthorized',
+  sitesRevokeAuthorized: 'ag:sites.revokeAuthorized',
   companiesList: 'ag:companies.list',
   companiesCreate: 'ag:companies.create',
   jobsList: 'ag:jobs.list',
@@ -97,6 +99,8 @@ const api: ApplyAgentBridge = {
   getLlmSettings: () => invoke(CH.settingsGetLlm),
   updateLlmSettings: (input) => invoke(CH.settingsUpdateLlm, input),
   testLlmConnection: (input) => invoke(CH.settingsTestLlm, input),
+  getAuthorizedSites: () => invoke(CH.sitesListAuthorized),
+  revokeAuthorizedSite: (origin) => invoke(CH.sitesRevokeAuthorized, origin),
 
   listCompanies: (params) => invoke(CH.companiesList, params ?? {}),
   createCompany: (input) => invoke(CH.companiesCreate, input),

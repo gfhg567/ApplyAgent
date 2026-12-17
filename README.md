@@ -156,6 +156,8 @@ npm --prefix apps\desktop run desktop:demo
 >
 > **模型设置（本地 / 云端 / 混合）**：侧边栏「设置 → 模型设置」可选择未启用、本地模型（Ollama / LM Studio，默认 `http://127.0.0.1:11434/v1`、模型 `qwen3.5:9b`）、云端 API（OpenAI 兼容，默认千问 `https://dashscope.aliyuncs.com/compatible-mode/v1`、模型 `qwen-plus`）或本地优先 + 云端兜底；支持一键测试连接。云端 API Key 通过设置页输入（不进入日志/任务记录/页面回显），使用本机 AES-256-GCM 私密库加密保存；非回环地址强制 HTTPS，出站仅发送脱敏后的页面观察与资料引用。未启用或模型不可用时，任务仍走既有固定规则与人工补充路径。
 >
+> **真实站点（任意 HTTPS 链接）**：`npm --prefix apps\desktop run desktop:real` 以真实站点模式启动。创建任务时可粘贴任意 `https://` 招聘网站链接，并勾选确认已获得该网站授权；授权过的网站记录在「模型设置 → 已授权网站」，可随时撤销，撤销后再次创建任务需重新确认。真实站点模式下页面可按普通浏览器加载该站点自身的公共 HTTPS 子资源（仍禁止内网/回环地址，程序化导航仍仅限任务已批准链接）；登录/验证码继续由本人在可见浏览器接管，提交继续逐任务人工审核授权且绝不自动提交。配置「云端 API」后，AI 会对固定规则未覆盖的字段做语义映射、匹配下拉选项、逐步翻页，并为主观开放题草拟参考答案；草稿进入人工收件箱，必须由用户核对/修改确认后才会填入表单并自动记入 AI 记忆，私密/机密值仅发送引用不发送原文。
+>
 > **安全边界（Gate D 加固）**：renderer 由 `app://applyagent` 协议加载并带严格 CSP（`script-src 'self'`、`connect-src 'none'`、`frame-src 'none'`、`frame-ancestors 'none'`），主进程拒绝新窗口、外部/文件导航、权限请求与非 `app://` 请求；devTools 默认关闭（仅未打包构建设置 `APPLYAGENT_DEVTOOLS=1` 时才开启）。演示故障注入仅用于本地 E2E：`APPLYAGENT_MOCK_ATS_DROP_RESPONSE_KEYS=<draft_id>` 会让 Mock ATS 在提交落库后丢弃响应，用于验证 `verifying` 只读核验且绝不自动重提。
 >
 > **演示脚本（`desktop:demo` 本地 Mock ATS，全程不访问真实招聘网站）**：
@@ -244,7 +246,7 @@ npm --prefix apps\desktop run test:e2e   # 产出 apps/desktop/artifacts/screens
 ## 6. 已知问题与演进约束
 
 1. **ADR-004 同步 Playwright 隔离（已于 Sprint 03 由 ADR-007 解决）**：Playwright Sync API 仍绑定创建线程，但现已全部收敛到线程隔离的 `SingleTaskWorker` 后台线程执行，FastAPI 异步路由不直接调用 Sync API；P1 多任务并发需另行扩展为多 Worker/进程池或迁移 Async API 并重新验证。
-2. **模型接入边界**：`OpenAICompatibleProvider` 已接入桌面「模型设置」（本地 Ollama/LM Studio、云端 OpenAI 兼容、本地优先 + 云端兜底、连接测试与加密 Key），配置后会在确定性规则未覆盖的未映射字段上调用模型，错误时回退固定规则/人工补充；协议、schema、出站防火墙、回退与零密钥泄漏通过 `httpx.MockTransport` 与本地测试验证。真实模型在真实招聘网站上的准确率与真实 BOSS 页面适配尚未验证（真实站点仍受 Gate C/D 约束），默认模式为「未启用」，需用户自行在本机设置页配置并测试连接。
+2. **模型接入边界**：`OpenAICompatibleProvider` 已接入桌面「模型设置」（本地 Ollama/LM Studio、云端 OpenAI 兼容、本地优先 + 云端兜底、连接测试与加密 Key），配置后会在确定性规则未覆盖的未映射字段、下拉选项匹配与开放题草稿上调用模型，错误时回退固定规则/人工补充；真实站点模式同样启用（建议使用云端 API），AI 草稿仍需用户在人工收件箱确认后才写入表单与 AI 记忆；协议、schema、出站防火墙、回退与零密钥泄漏通过 `httpx.MockTransport` 与本地测试验证。默认模式为「未启用」，需用户自行在本机设置页配置并测试连接；不同真实网站页面结构差异较大，实际准确率仍需逐站实测。
 3. **本地明文边界提示**：AES-256-GCM Private Vault 保护私密字段（如身份证、手机号）与加密附件，但浏览器运行时缓存、非私密公开档案与 SQLite 普通字段仍属本地磁盘文件，需遵循操作系统的本机账户权限保护。
 4. **模拟站与真实 ATS 差异**：Mock ATS 用于稳定回归验证底座与记忆闭环，真实企业招聘门户（北森、Moka、大易、飞书招聘、央国企自建站等）的适配、登录接管与验证码暂停将在后续迭代逐站实测。
 5. **SSE 客户端约束**：SSE 服务端支持 `Last-Event-ID` 断线补齐与心跳；每个事件 `data` 帧包含事件时刻任务 `revision`（`0004` 迁移为 `task_events` 增加 `revision` 列，与状态迁移同事务记录）；`follow=false` 会排空全部历史批次（不受单批 200 条限制），非数字 `Last-Event-ID` 返回 `400 INVALID_INPUT`；默认空闲超时（30s）会主动断开无事件连接，客户端应按 `Last-Event-ID` 自动重连去重。浏览器原生 `EventSource` 无法自定义 Authorization 头，桌面端接入时需使用 fetch 流式读取并附加会话令牌（或后续评审后调整鉴权通道）。

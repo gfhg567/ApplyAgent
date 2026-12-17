@@ -98,10 +98,15 @@ class PolicyGateway:
         resolver: FixtureValueResolver,
         config: AppConfig | None = None,
         allow_explicit_loopback: bool = False,
+        allow_public_network: bool = False,
     ) -> None:
         self._config = config or AppConfig()
         self._resolver = resolver
         self._allow_explicit_loopback = allow_explicit_loopback
+        # Real-site pilot (user-authorized task origin): let the page load its own public
+        # HTTPS CDN/API subresources like a normal browser, while never allowing private hosts
+        # and keeping programmatic navigation restricted to exact allowed origins.
+        self._allow_public_network = allow_public_network
         self._allowed_origins: set[str] = set()
         for origin in allowed_origins:
             norm = canonical_origin(origin)
@@ -129,6 +134,29 @@ class PolicyGateway:
                 f"Navigation to unauthorized origin is denied: {origin}"
             )
         return origin
+
+    def authorize_subresource_url(self, url: str) -> str:
+        """Authorize browser subresource/redirect requests.
+
+        Default policy stays exact-origin. In user-authorized real-site mode public HTTPS
+        origins are allowed for the page's own assets/APIs (and landing redirects); private
+        and loopback hosts are still denied unless explicitly allowed for local tests.
+        """
+        origin = canonical_origin(url)
+        host = (urlsplit(origin).hostname or "").lower()
+        if is_private_or_loopback_host(host):
+            if not self._allow_explicit_loopback or origin not in self._allowed_origins:
+                raise PolicyDeniedError(
+                    f"Access to private/loopback target is denied: {origin}"
+                )
+            return origin
+        if origin in self._allowed_origins:
+            return origin
+        if self._allow_public_network:
+            return origin
+        raise PolicyDeniedError(
+            f"Navigation to unauthorized origin is denied: {origin}"
+        )
 
     def authorize_url_ref(self, approved_url_ref: str) -> tuple[str, str]:
         """Resolve an approved_url_ref and authorize its exact URL/origin."""

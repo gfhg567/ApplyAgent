@@ -20,6 +20,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Callable, Literal
+from urllib.parse import urlsplit
 
 from backend.app.browser.observer import PageObserver
 from backend.app.browser.profiles import clear_browser_profile, validate_profile_name
@@ -44,7 +45,7 @@ from backend.app.persistence.repositories import (
     TaskStore,
 )
 from backend.app.policy.fixtures import FixtureValueResolver
-from backend.app.policy.gateway import PolicyGateway
+from backend.app.policy.gateway import PolicyGateway, is_private_or_loopback_host
 from backend.app.policy.redaction import RedactionGuard
 from backend.app.tasks.executor import DeterministicTaskExecutor, ExecutionOutcome
 from backend.app.tasks.recovery import RecoveryManager, RecoveryReport
@@ -109,6 +110,7 @@ class TaskPoolWorker:
         applications_url_ref: str = "url:applications",
         worker_id: str | None = None,
         on_action_hook: Callable[[str, dict[str, object]], None] | None = None,
+        origin_authorized: Callable[[str], bool] | None = None,
     ) -> None:
         self._store = store
         self._resolver = resolver
@@ -122,6 +124,7 @@ class TaskPoolWorker:
         self._applications_url_ref = applications_url_ref
         self._worker_id = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
         self._on_action_hook = on_action_hook
+        self._origin_authorized = origin_authorized
         self._max_concurrent_tasks = max(1, int(self._config.max_concurrent_tasks))
 
         self._lock = threading.RLock()
@@ -596,16 +599,27 @@ class TaskPoolWorker:
                     pass
 
             allowed_origins = {task.allowed_origin}
-            if (
-                self._config.real_site_pilot
-                and task.allowed_origin in self._config.real_site_allowed_origins
-            ):
-                allowed_origins = set(self._config.real_site_worker_origins)
+            allow_public_network = False
+            origin_host = (urlsplit(task.allowed_origin).hostname or "").lower()
+            if self._config.real_site_pilot and not is_private_or_loopback_host(origin_host):
+                if task.allowed_origin in self._config.real_site_allowed_origins:
+                    allowed_origins = set(self._config.real_site_worker_origins)
+                    allow_public_network = True
+                elif self._origin_authorized is not None and self._origin_authorized(
+                    task.allowed_origin
+                ):
+                    allow_public_network = True
+                else:
+                    raise PolicyDeniedError(
+                        f"该网站尚未获得授权访问或授权已撤销：{task.allowed_origin}",
+                        code="POLICY_DENIED",
+                    )
             policy = PolicyGateway(
                 allowed_origins=allowed_origins,
                 resolver=self._resolver,
                 config=self._config,
                 allow_explicit_loopback=self._allow_explicit_loopback,
+                allow_public_network=allow_public_network,
             )
             session = SharedBrowserSession(
                 policy=policy, config=self._config, host=self._browser_host

@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.app.api.runtime import AppRuntime
 from backend.app.api.schemas import (
+    AuthorizedSiteRevokeRequest,
     BrowserProfileClearRequest,
     CompanyCreateRequest,
     ExpectedRevisionRequest,
@@ -58,6 +59,7 @@ from backend.app.domain.state_machine import TaskState
 from backend.app.memory.memory_service import MemoryEntryRecord
 from backend.app.persistence.idempotency import compute_request_digest
 from backend.app.policy.gateway import is_private_or_loopback_host
+from backend.app.policy.site_authorization import canonical_https_origin
 from backend.app.persistence.repositories import TaskEventRecord, TaskRecord
 from backend.app.registry.service import CompanyRecord, JobRecord, normalize_apply_url
 from backend.app.vault.service import StoredVaultAttachment
@@ -269,21 +271,40 @@ def _validate_upload_bytes(
     return mime
 
 
-def _enforce_real_site_pilot_policy(runtime: AppRuntime, origin: str) -> None:
-    """Default-deny real sites; only exact allowlisted origins when pilot mode is explicitly on."""
+def _enforce_real_site_pilot_policy(
+    runtime: AppRuntime, origin: str, *, site_authorized: bool = False
+) -> None:
+    """Gate remote sites: require real-site mode, HTTPS, and explicit per-origin authorization.
+
+    Legacy static pilot origins remain pre-authorized; any other public HTTPS origin is allowed
+    once the user confirms authorization at task creation, and that confirmation is persisted
+    (reviewable/revocable in settings) for subsequent tasks.
+    """
     host = (urlsplit(origin).hostname or "").lower()
     if is_private_or_loopback_host(host):
         return
     if not runtime.config.real_site_pilot:
         raise PolicyDeniedError(
-            "真实站点试验模式未开启；当前仅允许本地模拟站点。",
+            "真实站点模式未开启；当前仅允许本地模拟站点。",
             code="POLICY_DENIED",
         )
-    if origin not in runtime.config.real_site_allowed_origins:
+    if urlsplit(origin).scheme.lower() != "https":
         raise PolicyDeniedError(
-            f"该真实站点不在首轮试点白名单内，暂不允许访问：{origin}",
+            "真实站点模式仅支持 https:// 开头的网站链接。",
             code="POLICY_DENIED",
         )
+    if origin in runtime.config.real_site_allowed_origins:
+        return
+    if runtime.site_auth.is_authorized(origin):
+        runtime.site_auth.touch(origin)
+        return
+    if site_authorized:
+        runtime.site_auth.authorize(origin, source="task_create")
+        return
+    raise PolicyDeniedError(
+        f"该网站尚未授权访问：{origin}。请在创建任务时确认你已获得该网站授权。",
+        code="POLICY_DENIED",
+    )
 
 
 def _derive_application_key(apply_url: str, fallback_job_id: str) -> str:
@@ -385,6 +406,18 @@ def create_app(
             model=req.model,
             api_key=req.api_key,
         )
+
+    # --- Authorized real sites (explicit per-origin consent, revocable) ---
+
+    @app.get("/api/v1/sites/authorized")
+    def list_authorized_sites():
+        return {"items": runtime.site_auth.list_origins()}
+
+    @app.post("/api/v1/sites/authorized/revoke")
+    def revoke_authorized_site(req: AuthorizedSiteRevokeRequest):
+        canonical = canonical_https_origin(req.origin)
+        revoked = runtime.site_auth.revoke(canonical)
+        return {"origin": canonical, "revoked": revoked}
 
     # --- Companies & Jobs (FR-04 / FR-05) ---
 
@@ -805,7 +838,9 @@ def create_app(
             origin, _ = normalize_apply_url(
                 req.apply_url, allow_loopback=runtime.allow_explicit_loopback
             )
-            _enforce_real_site_pilot_policy(runtime, origin)
+            _enforce_real_site_pilot_policy(
+                runtime, origin, site_authorized=req.site_authorized
+            )
             if req.resume_version_id:
                 # Validate the referenced resume version exists (404 RESOURCE_NOT_FOUND otherwise)
                 runtime.profile.get_resume_version(req.resume_version_id)
@@ -909,6 +944,12 @@ def create_app(
                         "status": r.status,
                         "remember_scope": r.remember_scope,
                         "created_at": r.created_at,
+                        "question": runtime.redaction.sanitize_text(
+                            str((r.question_schema or {}).get("question") or "")
+                        ),
+                        "suggested_answer": runtime.redaction.sanitize_text(
+                            str((r.question_schema or {}).get("suggested_answer") or "")
+                        ),
                     }
                     for r in pending_reqs
                 ]
@@ -986,6 +1027,12 @@ def create_app(
                     "remember_scope": r.remember_scope,
                     "created_at": r.created_at,
                     "resolved_at": r.resolved_at,
+                    "question": runtime.redaction.sanitize_text(
+                        str((r.question_schema or {}).get("question") or "")
+                    ),
+                    "suggested_answer": runtime.redaction.sanitize_text(
+                        str((r.question_schema or {}).get("suggested_answer") or "")
+                    ),
                 }
                 for r in reqs
             ]

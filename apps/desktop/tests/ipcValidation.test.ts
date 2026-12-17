@@ -90,7 +90,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(46);
+    expect(channels).toHaveLength(48);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -208,6 +208,25 @@ describe('IPC malicious / out-of-range / oversized input rejection', () => {
       { apply_url: 'https://example.com/apply', confirm_duplicate: 'true' },
       VALID_KEY,
     );
+    await expectInvalid(
+      h,
+      IPC.tasksCreate,
+      { apply_url: 'https://example.com/apply', site_authorized: 'yes' },
+      VALID_KEY,
+    );
+
+    // authorized site revocation rejects non-https / malformed origins
+    for (const bad of [
+      'http://example.com:80',
+      'https://example.com/path',
+      'https://user@example.com:443',
+      'not-an-origin',
+      '',
+      123,
+      ['https://example.com:443'],
+    ]) {
+      await expectInvalid(h, IPC.sitesRevokeAuthorized, bad);
+    }
 
     // answers
     await expectInvalid(h, IPC.tasksAnswer, 'task-1', { request_id: 'req-1', answer: '' }, VALID_KEY);
@@ -440,6 +459,15 @@ describe('IPC valid request mapping and envelope hygiene', () => {
     await h.invoke(IPC.health);
     expect(h.calls.at(-1)).toMatchObject({ method: 'GET', path: '/api/v1/health' });
 
+    await h.invoke(IPC.sitesListAuthorized);
+    expect(h.calls.at(-1)).toMatchObject({ method: 'GET', path: '/api/v1/sites/authorized' });
+    await h.invoke(IPC.sitesRevokeAuthorized, 'https://careers.example.com:443');
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/sites/authorized/revoke',
+      opts: { body: { origin: 'https://careers.example.com:443' } },
+    });
+
     await h.invoke(IPC.tasksGet, 'task-abc123');
     expect(h.calls.at(-1)).toMatchObject({ method: 'GET', path: '/api/v1/tasks/task-abc123' });
 
@@ -473,6 +501,16 @@ describe('IPC valid request mapping and envelope hygiene', () => {
       confirm_duplicate: false,
     });
     expect(JSON.stringify(createCall)).not.toContain('should-not-forward');
+
+    await h.invoke(
+      IPC.tasksCreate,
+      {
+        apply_url: 'https://careers.example.com/apply/9',
+        site_authorized: true,
+      },
+      VALID_KEY,
+    );
+    expect((h.calls.at(-1)?.opts.body as Record<string, unknown>).site_authorized).toBe(true);
 
     await h.invoke(IPC.tasksAnswer, 'task-abc123', {
       request_id: 'req-1',

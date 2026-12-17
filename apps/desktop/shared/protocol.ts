@@ -91,6 +91,25 @@ export interface LLMConnectionTestResult {
   latency_ms: number;
 }
 
+// --- Authorized real sites (explicit per-origin consent) ---
+
+export interface AuthorizedSite {
+  origin: string;
+  host: string;
+  source: string;
+  authorized_at: string;
+  last_used_at: string;
+}
+
+export interface AuthorizedSiteList {
+  items: AuthorizedSite[];
+}
+
+export interface AuthorizedSiteRevokeResult {
+  origin: string;
+  revoked: boolean;
+}
+
 export interface AppEnvironment {
   appVersion: string;
   mode: 'production' | 'local-mock';
@@ -394,6 +413,7 @@ export interface CreateTaskInput {
   external_id?: string | null;
   batch_name?: string | null;
   confirm_duplicate?: boolean;
+  site_authorized?: boolean;
 }
 
 export interface CreateTaskResult {
@@ -424,6 +444,8 @@ export interface HumanRequest {
   remember_scope: string | null;
   created_at: string;
   resolved_at: string | null;
+  question?: string;
+  suggested_answer?: string;
 }
 
 export interface HumanInboxItem extends TaskDetail {
@@ -546,6 +568,8 @@ export interface ApplyAgentBridge {
   getLlmSettings(): Promise<ApiResult<LLMSettings>>;
   updateLlmSettings(input: LLMSettingsUpdateInput): Promise<ApiResult<LLMSettings>>;
   testLlmConnection(input: LLMConnectionTestInput): Promise<ApiResult<LLMConnectionTestResult>>;
+  getAuthorizedSites(): Promise<ApiResult<AuthorizedSiteList>>;
+  revokeAuthorizedSite(origin: string): Promise<ApiResult<AuthorizedSiteRevokeResult>>;
 
   listCompanies(params?: CompanyListParams): Promise<ApiResult<Paginated<Company>>>;
   createCompany(input: CompanyCreateInput): Promise<ApiResult<Company>>;
@@ -628,6 +652,8 @@ export const IPC = {
   settingsGetLlm: 'ag:settings.getLlm',
   settingsUpdateLlm: 'ag:settings.updateLlm',
   settingsTestLlm: 'ag:settings.testLlm',
+  sitesListAuthorized: 'ag:sites.listAuthorized',
+  sitesRevokeAuthorized: 'ag:sites.revokeAuthorized',
   companiesList: 'ag:companies.list',
   companiesCreate: 'ag:companies.create',
   jobsList: 'ag:jobs.list',

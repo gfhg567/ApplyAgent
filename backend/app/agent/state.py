@@ -25,6 +25,8 @@ class AgentState(TypedDict):
     pending_field_key: str | None
     pending_field_label: str | None
     pending_request_kind: str | None
+    pending_question: str | None
+    pending_suggestion: str | None
     plan_action_json: str | None
     review_id: str | None
     review_revision: int | None
@@ -59,6 +61,8 @@ def initial_agent_state(
         pending_field_key=None,
         pending_field_label=None,
         pending_request_kind=None,
+        pending_question=None,
+        pending_suggestion=None,
         plan_action_json=None,
         review_id=None,
         review_revision=None,

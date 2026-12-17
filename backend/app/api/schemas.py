@@ -89,6 +89,13 @@ class TaskCreateRequest(StrictModel):
     external_id: str | None = Field(default=None, max_length=120)
     batch_name: str | None = Field(default=None, max_length=120)
     confirm_duplicate: bool = False
+    # Explicit user confirmation that this task may access the pasted HTTPS site
+    # using the user's own account (required for origins not yet authorized).
+    site_authorized: bool = False
+
+
+class AuthorizedSiteRevokeRequest(StrictModel):
+    origin: str = Field(min_length=8, max_length=300)
 
 
 class ExpectedRevisionRequest(StrictModel):

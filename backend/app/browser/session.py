@@ -73,7 +73,7 @@ class BrowserSession:
                 if location:
                     target_url = urljoin(response.url, location)
                     try:
-                        self._policy.authorize_url(target_url)
+                        self._policy.authorize_subresource_url(target_url)
                     except PolicyDeniedError:
                         stripped = strip_url_query(target_url)
                         if stripped not in self._blocked_urls:
@@ -90,11 +90,11 @@ class BrowserSession:
     def _route_guard(self, route: Route) -> None:
         url = route.request.url
         # Allow internal blank page initialization only
-        if url in ("about:blank",):
+        if url in ("about:blank",) or url.startswith(("data:", "blob:")):
             route.continue_()
             return
         try:
-            self._policy.authorize_url(url)
+            self._policy.authorize_subresource_url(url)
         except PolicyDeniedError:
             self._blocked_urls.append(strip_url_query(url))
             route.abort("blockedbyclient")
@@ -128,7 +128,7 @@ class BrowserSession:
                 if location:
                     target_url = urljoin(url, location)
                     try:
-                        self._policy.authorize_url(target_url)
+                        self._policy.authorize_subresource_url(target_url)
                     except PolicyDeniedError:
                         self._blocked_urls.append(strip_url_query(target_url))
                         route.abort("blockedbyclient")
@@ -151,7 +151,7 @@ class BrowserSession:
                                     break
                                 current_url = urljoin(current_url, next_loc)
                                 try:
-                                    self._policy.authorize_url(current_url)
+                                    self._policy.authorize_subresource_url(current_url)
                                 except PolicyDeniedError:
                                     self._blocked_urls.append(strip_url_query(current_url))
                                     route.abort("blockedbyclient")

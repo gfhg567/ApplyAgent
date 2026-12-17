@@ -111,6 +111,11 @@ class AskHumanAction(StrictModel):
     field_key: str = Field(min_length=1, max_length=120)
     reason_code: str = Field(min_length=1, max_length=80)
     question: str = Field(min_length=1, max_length=300)
+    # Optional human-friendly field title and an AI-drafted answer for open-ended questions.
+    # A draft is NEVER auto-filled or auto-submitted: it is stored on the human request for
+    # the user to review/edit/confirm in the human inbox before any value is written.
+    field_label: str = Field(default="", max_length=120)
+    suggested_answer: str = Field(default="", max_length=2000)
 
 
 class ReadyForReviewAction(StrictModel):

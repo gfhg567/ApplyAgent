@@ -470,3 +470,25 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 桌面端：`npm run typecheck` 通过、`npm run test` **36 passed**、`npm run build` 通过、`npm run test:e2e` 退出码 0 → **PASS**（`bridge methods=46`，完整既有流程回归通过；E2E 主进程日志环形缓冲 500→3000 以保留启动期脱敏令牌行供泄漏审计）。
   - 后端全量 `pytest -q`：**106 passed, 1 failed（既有问题）**——失败项 `tests/e2e/test_sprint03_eval.py` 的 `IDEM01`/`REV01` 用例因 Sprint 03 评测使用 `https://careers.example.invalid/...` 远端域名，而 `e1870ca` 已存在的真实站点默认拒绝策略（`real_site_pilot=False`）返回 403，与本次第二步改动无关，未修改该历史评测用例。
 - **说明与下一步**：正常浏览器扩展架构按要求后续再评估；真实北森站点多任务实测（两个不同域名或同域串行）可在桌面端开启 `--real-site-pilot` 后由用户手动发起验证，提交仍严格人工确认。
+
+### 对齐面灵：任意 HTTPS 站点显式授权 + 真实站点云端 AI 规划 + 开放题草稿人工收件箱（2026-12-17）
+
+- **依据**：负责人选择方案 A（创建任务时粘贴任意 https 链接 + 用户确认授权），AI 模型使用云端 API，保持人工登录/验证码/审核提交，其余功能对齐面灵。
+- **任意 HTTPS 站点授权与真实站点资源放行**（`0005_site_authorization.sql`、`policy/site_authorization.py`、`api/server.py`、`api/runtime.py`、`tasks/worker.py`、`api/schemas.py`、`policy/gateway.py`、`browser/session.py`、`browser/shared.py`、`browser/tools.py`、`browser/observer.py`）：
+  - 真实站点模式仍默认关闭且远程仅允许 `https://`；创建任务时除旧静态试点白名单外，任意公网 HTTPS 站点首次访问必须在请求中携带 `site_authorized=true` 明确确认授权，确认后将规范化 origin 持久化到 `authorized_origins`（后续任务免重复确认、更新最近使用时间）；新增 `GET /api/v1/sites/authorized` 与 `POST /api/v1/sites/authorized/revoke`，撤销后新任务及重新创建浏览器上下文的 worker 会再次拒绝。
+  - 真实站点模式新增 `PolicyGateway.authorize_subresource_url`：对已授权真实站点放行页面自身的公网 HTTPS 子资源/跳转（仍在任何模式下拒绝内网/回环地址；程序化导航 `authorize_url` 仍严格限定任务 origin），解决第三方 CDN/API 被拦截导致网站页面加载不全的问题；`/route` 守卫同时放行 `data:`/`blob:` 本地资源。
+  - 登录页观察优化：页面存在可见表单输入且仅有页头“登录”链接时不再误判为登录墙；密码输入、验证码提示、登录路由仍严格进入人工接管。
+- **云端 AI 接入真实站点规划**（`agent/graph.py`、`agent/state.py`、`providers/context_builder.py`、`providers/schemas.py`、`memory/resolver.py`）：
+  - 真实站点模式不再跳过 LLM Planner，仍保持确定性规则优先，仅对固定规则无法解决的未知必填字段/开放题/下拉选项不匹配调用已配置的云端（或本地/混合）模型；模型无法点击下一步/审核按钮跳过仍未解决的必填字段；模型请求失败/被策略拒绝时在真实站点模式回退人工补充而不失败任务；`verify_ready_for_review` 独立门禁、严格 ActionPlan schema（仍禁止 submit/任意 JS）、出站 canary 防火墙与敏感值引用制保持不变。
+  - 真实站点页面观察上下文预算由 8000 提升至 12000 字符；`[FACT_REFS]` 增加多段资料条目引用（`profile:edu_1:...` 等）与个人资料范围已确认记忆（`list_confirmed_memory_facts`，私密/机密仅 `[SENSITIVE_MASKED]` 预览）；`_lookup_value_ref` 支持 `live:<字段键>` 复用历史人工回答记忆；真实站点未知字段被用户回答后，后续任务即使未启用模型也可直接复用（自动记入 AI 记忆）。
+  - 真实站点多步表单通过可见非提交的「下一步/下一页/继续/预览/Review」按钮自动推进（无需模拟页 `data-page-kind` 属性）。
+  - `AskHumanAction` 新增可选 `field_label` 与 `suggested_answer`（最大值 120/2000）；主观开放题由 AI 在 `suggested_answer` 草拟答案存入 `human_requests.question_schema_json`，必须经人工收件箱核对/修改并提交后才填写到表单且自动写入 AI 记忆；模型给出的 `field_key` 会在真实站点模式下规范化到页面元素的确定性语义键以保证回答后能匹配回填。
+- **接口与桌面端**（`api/server.py`、`HumanReviewPage.tsx`、`CreateTaskModal.tsx`、`SettingsPage.tsx`、`protocol.ts`/`preload.ts`/`ipc.ts`/`hooks.ts`）：
+  - 任务请求与集中人工收件箱接口返回 `question`、`suggested_answer`；人工介入页展示 AI 草稿提示并预填可编辑答案。
+  - 新建任务弹窗在真实站点模式改为支持任意 HTTPS 链接：实时展示规范化目标 origin 与已授权/首次访问标签、展示云端 AI 就绪状态与说明、必须勾选授权确认后方可创建（链接变更自动清除勾选），移除“首轮仅开放两个站点”的硬编码提示。
+  - 设置页新增「已授权网站」面板展示授权/最近使用时间并支持撤销；模型设置页补充真实网站建议使用云端 API 的说明；新增 2 个白名单 IPC（`getAuthorizedSites`/`revokeAuthorizedSite`，通道 46→48）。
+- **验证**：
+  - 新增 `tests/integration/test_real_site_authorization.py` **5 passed**：未授权/非 https 拒绝、授权创建与持久化、后续任务免确认、撤销后再拒绝、非法撤销请求、真实站点模式关闭仍拒绝、公共子资源放行但内网/回环/程序化导航仍拒绝、真实站点 AI 匹配下拉选项 + 开放题草稿进入人工请求 + 用户确认后填写 + 第二任务无需模型直接复用记忆（含 `fill_context` 引用与零 canary 泄漏）、人工请求接口返回 AI 建议答案。
+  - 后端定向回归（`test_real_site_authorization + test_langgraph_hybrid_agent + test_profile_autofill + test_real_site_pilot + test_task_pool_concurrency`）→ **22 passed**；全量 `pytest -q`：**111 passed, 1 failed（既有问题）**——失败项仍为 `tests/e2e/test_sprint03_eval.py` 的 `IDEM01`/`REV01` 使用远端 `.invalid` 域名被默认真实站点策略 403，与本次改动无关。
+  - 桌面端：`npm run typecheck` 通过、`npm run test` **36 passed**、`npm run build` 通过、`npm run test:e2e` 退出码 `0` → **PASS**（`bridge methods=48`，完整既有流程回归通过）。
+- **说明与下一步**：真实站点 AI 需用户在「模型设置」启用云端 API 并测试连接；未启用时仍按固定规则 + 人工补充运行。开放题草稿、未知字段映射与多步翻页的实际准确率依赖所配置模型，建议在真实招聘网站逐站实测；登录验证码仍必须由本人在可见浏览器完成，最终提交仍需逐任务人工审核授权、绝不自动提交。

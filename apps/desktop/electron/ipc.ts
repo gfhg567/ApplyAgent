@@ -102,7 +102,20 @@ function parseTaskCreate(raw: unknown): Record<string, unknown> {
   if (externalId) out.external_id = externalId;
   const batch = V.optionalString(r.batch_name, 'batch_name', { max: 120 });
   if (batch) out.batch_name = batch;
+  if (r.site_authorized !== undefined && r.site_authorized !== null) {
+    out.site_authorized = V.assertBoolean(r.site_authorized, 'site_authorized');
+  }
   return out;
+}
+
+const SITE_ORIGIN_RE = /^https:\/\/[A-Za-z0-9.\-:\[\]]{1,253}$/;
+
+function parseSiteOrigin(raw: unknown): string {
+  const value = V.assertString(raw, 'origin', { min: 8, max: 300 });
+  if (!SITE_ORIGIN_RE.test(value)) {
+    throw new V.BridgeValidationError('origin must be a canonical https origin');
+  }
+  return value;
 }
 
 function parseHumanAnswer(raw: unknown): Record<string, unknown> {
@@ -389,6 +402,19 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
         timeoutMs: 20000,
       }),
     ),
+  );
+
+  handle(IPC.sitesListAuthorized, () =>
+    wrap(() => client.request('GET', '/api/v1/sites/authorized')),
+  );
+
+  handle(IPC.sitesRevokeAuthorized, (_e, rawOrigin) =>
+    wrap(() => {
+      const origin = parseSiteOrigin(rawOrigin);
+      return client.request('POST', '/api/v1/sites/authorized/revoke', {
+        body: { origin },
+      });
+    }),
   );
 
   // --- Companies & jobs ---
