@@ -612,3 +612,30 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 后端全量 `pytest -q`：**199 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 的 12/14 `.invalid` 域名用例，与本轮无关）。
   - 桌面端：`typecheck` 通过、`vitest` **52 passed**（7 文件）、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`pass=true`，`bridge methods=63`，32 步全流程、无渲染控制台错误）。
 - **说明与下一步**：Phase 2 可继续做截图视觉理解、安全点击/展开/翻页、iframe/复杂控件与站点经验库；另记录真实站点守卫待补：像 CMHK `/login?goto=` 重定向到首页搜索页时不应误判为申请表单进入审核。
+
+### Phase 2：站点经验库、落地页守卫、安全展开/新增条目、同源 iframe 与截图视觉理解（2026-12-18）
+
+- **站点经验库**（`0009_site_experiences.sql`、`tasks/site_experience.py`、`graph.py`、`api/runtime.py`、`api/server.py`、`chat/context.py`、`chat/agent.py`、`providers/context_builder.py`）：
+  - 新增 `site_experiences` 表与 `SiteExperienceService`（按 origin + experience_key 去重累计成功次数/置信度，全部内容经脱敏，禁止个人资料/凭据进入）。
+  - 执行 Agent 自动沉淀结构化经验：进入审核时记录 `form_shape`（表单类型/字段数/自定义控件/步骤），安全点击进入下一步/预览/展开更多/添加条目成功时记录 `navigation`/`control` 按钮经验，遇到登录/验证码时记录 `auth` 提示。
+  - 规划器上下文新增 `[SITE_EXPERIENCE]` 数据段（位于不可信页面数据之前，带预算裁剪与 canary 防火墙）；任务级 AI 对话上下文与 `get_task_overview` 工具同步返回脱敏站点经验；新增只读接口 `GET /api/v1/site-experiences?origin=&limit=`。
+- **落地页/搜索页守卫与 CMHK `goto` 恢复**（`browser/page_signals.py`、`browser/tools.py`、`agent/graph.py`、`tasks/review.py`、`api/runtime.py`、`api/server.py`、`browser/worker.py`）：
+  - 新增 `is_search_like_element` / `application_field_elements` / `is_landing_or_search_page`：站点搜索框不再被当作申请字段，也不进入审核清单；无任何申请字段且存在搜索框或落地页路径（index/home/search/jobs/custom/index）时判定为门户/搜索页。
+  - `BrowserTools.navigate` 在已登录访问 `/login?goto=...` 被重定向到门户时，自动解析同源且经 `PolicyGateway.authorize_url` 校验的 `goto/redirect/next/returnUrl` 目标并再次导航，避免把首页当表单进入审核。
+  - 若仍落在门户/搜索页，执行图不再生成审核快照，而是创建 `unsupported_control` + `interaction=manual` 的页面接管请求（「打开职位申请表单页面」），浏览器保持可见可交互；人工确认统一复用 takeover 链路：`is_manual_takeover_request` / `request_interaction` 覆盖 runtime、server API、worker 聚焦、网页浮层、右侧 `PendingRequestCard`、人工介入页 `TakeoverCard`（新增「需要你打开职位申请页面」文案），仍拒绝把登录/接管请求存为文本回答。
+- **安全展开/新增条目/翻页**（`domain/models.py`、`browser/page_signals.py`、`agent/graph.py`、`tasks/agent_activity.py`、桌面 `agentSteps.ts`）：
+  - `SafeClickIntent` 新增 `expand_section`，并启用既有 `add_entry`：确定性规划在所有可见字段处理完成后，遇到安全「展开/展开更多/查看更多/加载更多」按钮会点击一次展开隐藏分区；当已确认资料包含多段经历（如第二教育经历）且页面存在「添加教育经历」类安全按钮时点击新增条目（拒绝删除/提交/附件/上传等危险标签）；每个任务每个按钮标签只点击一次防止循环，仍受 PolicyGateway 非提交点击白名单约束。
+  - 多步「下一步/下一页/前往审核」翻页沿用既有 `next_step`/`review_form` 安全点击并沉淀站点经验。
+- **同源 iframe 表单支持**（`browser/observer.py`、`browser/shared.py`、`browser/page_reader.py`）：
+  - `PageObserver._extract_all` 聚合主文档与同源 iframe（含 about:blank；跨域/data/about:srcdoc 等一律不读取），按 frame 生成独立 uid 前缀并合并登录/验证码提示、表单字段、错误与步骤属性；结构化指纹纳入 frame URL；元素定位自动切换到所属 Frame；共享浏览器代理 `wrap` 支持 list/tuple 包装并提供 `unwrap_sync_proxy` 用于身份比较。
+  - `get_current_page` 页面摘要同步读取同源 iframe 文本与控件（`read_page_summary_in_browser`），跳过跨域 frame。
+- **截图视觉理解**（`browser/page_capture.py`、`tasks/worker.py`、`chat/agent.py`、`providers/openai_compatible.py`、桌面 `RightPanel.tsx`）：
+  - 新增任务对话工具 `get_page_screenshot`：`TaskPoolWorker.capture_live_page_screenshot` 在内存中截取当前视口 JPEG（不落盘、不入库），截图前通过临时注入 CSS 模糊遮挡所有输入框/文本域/下拉/可编辑区域并在 finally 移除；登录/密码页（存在可见 password 输入）与页面可见文本命中已注册敏感 canary 时直接跳过。
+  - 工具结果以 OpenAI 兼容多模态消息（text + `image_url` data URL）附在下一条模型消息中，工具文本不回传 base64；`OpenAICompatibleProvider.chat_completion` 支持多模态消息与文本化 canary 扫描，遇到不支持图片输入的 400/422 自动降级为不含图片的文本占位重试一次；纯文本模型仍可正常回答。
+- **测试夹具**（`eval/mock_ats`）：新增 `/portal` 搜索门户页、`/forms/expandable` 可展开表单、`/forms/iframe_outer` + `/forms/iframe_inner` 同源 iframe 表单模板与路由。
+- **验证**：
+  - 新增 `tests/integration/test_phase2_agent_capabilities.py` **9 passed**：站点经验库脱敏/计数/API/聊天上下文/工具概览/规划器 `[SITE_EXPERIENCE]`；落地页守卫与 `goto` 自动恢复表单；manual 页面接管确认与文本回答拒绝；可展开表单与动态新增第二教育经历完整跑到审核并沉淀经验；同源 iframe 观察/填写/完整审核及真实 `SharedBrowserSession` 代理路径；截图遮挡/密码页跳过/canary 文本跳过/失败处理；聊天 Agent 多模态截图消息；OpenAI 兼容多模态与 400 降级重试。
+  - 后端定向回归（核心图/观察/对话/人工闭环/浮层/验证码/真实站点/全链路）累计 **93 passed**；扩展 Phase 2 相关复测均通过。
+  - 后端全量 `pytest -q`：**208 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 的 12/14 `.invalid` 域名用例，与本轮无关）。
+  - 桌面端：`typecheck` 通过、`vitest` **52 passed**（7 文件）、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`pass=true`，`bridge methods=63`，32 步全流程、无渲染控制台错误）。
+- **边界与后续**：跨域 iframe 与图形/滑块验证码仍需本人处理；截图仅用于本次模型请求，不落盘且输入框已遮挡；所有站点经验与页面内容均作为不可信数据；Phase 3 可继续做简历/JD 匹配、简历优化与岗位推荐。

@@ -16,6 +16,7 @@ const CLICK_INTENT_LABELS: Record<string, string> = {
   prev_step: '上一步',
   open_dropdown: '下拉选项',
   add_entry: '添加经历条目',
+  expand_section: '展开更多',
   save_draft: '保存草稿',
   navigate_tab: '切换标签',
   toggle_checkbox: '勾选同意项',

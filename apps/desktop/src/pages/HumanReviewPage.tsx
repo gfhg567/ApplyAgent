@@ -263,6 +263,7 @@ function TakeoverCard({ task, request }: { task: TaskDetail; request: HumanReque
   const [errorText, setErrorText] = useState<string | null>(null);
   const inFlightRef = useRef(false);
   const isCaptcha = request.kind === 'captcha';
+  const isPageTakeover = !isCaptcha && request.kind !== 'login';
 
   useEffect(() => {
     playTakeoverTone();
@@ -287,7 +288,11 @@ function TakeoverCard({ task, request }: { task: TaskDetail; request: HumanReque
         }
         return;
       }
-      message.info('已请求重新检查页面；若尚未完成登录/验证，任务会继续保持等待');
+      message.info(
+        isPageTakeover
+          ? '已请求重新检查页面；若尚未打开正确的申请表单页面，任务会继续保持等待'
+          : '已请求重新检查页面；若尚未完成登录/验证，任务会继续保持等待',
+      );
       invalidateTaskQueries(qc, task.task_id);
       restartTaskStream(task.task_id);
     } catch (exc) {
@@ -343,7 +348,14 @@ function TakeoverCard({ task, request }: { task: TaskDetail; request: HumanReque
 
   const description = isCaptcha
     ? '页面需要你本人完成安全验证/验证码。请点击「打开/聚焦浏览器窗口」，在可见浏览器中亲手完成验证，然后回到这里点击「我已完成，请继续」。系统不会识别、读取、连接手机获取或保存验证码，也不会自动点击或提交。'
-    : '需要你在浏览器登录窗口中用手机 App 扫码登录（推荐），或手动输入短信验证码/密码。请点击「打开/聚焦浏览器窗口」，由你本人完成后回到这里点击「我已完成，请继续」。系统不会读取、保存密码或验证码，也不会自动登录或绕过验证。';
+    : isPageTakeover
+      ? '当前页面看起来是网站首页或职位搜索页，不是职位申请表单。请点击「打开/聚焦浏览器窗口」，在可见浏览器中打开该职位的申请表单页面，然后回到这里点击「我已完成，请继续」。'
+      : '需要你在浏览器登录窗口中用手机 App 扫码登录（推荐），或手动输入短信验证码/密码。请点击「打开/聚焦浏览器窗口」，由你本人完成后回到这里点击「我已完成，请继续」。系统不会读取、保存密码或验证码，也不会自动登录或绕过验证。';
+  const alertTitle = isCaptcha
+    ? '需要你本人完成安全验证'
+    : isPageTakeover
+      ? '需要你打开职位申请页面'
+      : '需要你本人完成网站登录';
 
   return (
     <div
@@ -354,7 +366,7 @@ function TakeoverCard({ task, request }: { task: TaskDetail; request: HumanReque
       <Alert
         type="warning"
         showIcon
-        message={isCaptcha ? '需要你本人完成安全验证' : '需要你本人完成网站登录'}
+        message={alertTitle}
         description={description}
         style={{ marginBottom: 12 }}
       />
@@ -800,14 +812,18 @@ function VerifyOnlyCard({ task }: { task: TaskDetail }) {
   );
 }
 
+function isManualTakeover(req: HumanRequest): boolean {
+  return req.kind === 'login' || req.kind === 'captcha' || req.interaction === 'manual';
+}
+
 function inboxRowHint(item: {
   state: string;
   pending_requests: HumanRequest[];
 }): string | null {
   const pending = item.pending_requests;
   if (pending.length > 0) {
-    if (pending.some((req) => req.kind === 'login' || req.kind === 'captcha')) {
-      return '需要你登录/安全验证';
+    if (pending.some(isManualTakeover)) {
+      return '需要你登录/安全验证/页面接管';
     }
     return `待补充 ${pending.length} 项信息`;
   }
@@ -1034,9 +1050,7 @@ export function HumanReviewPage() {
                   <div className="ag-panel">
                     <div className="ag-panel-head">
                       <h2 className="ag-panel-title">
-                        {pendingRequests.some(
-                          (req) => req.kind === 'login' || req.kind === 'captcha',
-                        )
+                        {pendingRequests.some(isManualTakeover)
                           ? '人工接管与登录验证'
                           : '补充缺失信息'}
                       </h2>
@@ -1056,7 +1070,7 @@ export function HumanReviewPage() {
                         />
                       ) : (
                         pendingRequests.map((req) =>
-                          req.kind === 'login' || req.kind === 'captcha' ? (
+                          isManualTakeover(req) ? (
                             <TakeoverCard key={req.request_id} task={task} request={req} />
                           ) : (
                             <RequestAnswerCard key={req.request_id} task={task} request={req} />
@@ -1084,7 +1098,7 @@ export function HumanReviewPage() {
                                 </div>
                               </div>
                               <Tag bordered={false} color="success" style={{ marginInlineEnd: 0 }}>
-                                {req.kind === 'login' || req.kind === 'captcha' ? '已确认' : '已回答'}
+                                {isManualTakeover(req) ? '已确认' : '已回答'}
                               </Tag>
                             </div>
                           ))}

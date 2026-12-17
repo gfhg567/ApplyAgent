@@ -84,7 +84,18 @@ class _BrowserLoopBridge:
     def wrap(self, value: Any) -> Any:
         if _is_playwright_object(value):
             return PlaywrightSyncProxy(value, self)
+        if isinstance(value, list):
+            return [self.wrap(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(self.wrap(item) for item in value)
         return value
+
+
+def unwrap_sync_proxy(value: Any) -> Any:
+    """Return the underlying async Playwright object for identity comparisons."""
+    if isinstance(value, PlaywrightSyncProxy):
+        return object.__getattribute__(value, "_target")
+    return value
 
 
 class PlaywrightSyncProxy:

@@ -97,6 +97,7 @@ def build_chat_context_summary(
     redaction: RedactionGuard,
     vault: Any | None = None,
     task_id: str | None = None,
+    site_experience: Any | None = None,
 ) -> str:
     """Return a concise, sanitized summary of confirmed profile/memories/tasks for chat."""
     sections: list[str] = []
@@ -124,6 +125,16 @@ def build_chat_context_summary(
             review = summarize_task_review(store, task_id)
             if review is not None:
                 lines.extend(_review_context_lines(review))
+            if site_experience is not None:
+                notes = ""
+                try:
+                    notes = site_experience.format_for_context(task.allowed_origin, limit=6)
+                except Exception:
+                    notes = ""
+                if notes:
+                    lines.append("- 站点经验（本地沉淀，仅作参考）:")
+                    for note in str(notes).splitlines():
+                        lines.append(f"  {note}")
             activity = build_task_activity(
                 task_id, store=store, redaction=redaction, limit=ACTIVITY_LIMIT
             )

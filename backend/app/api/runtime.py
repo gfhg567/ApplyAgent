@@ -42,6 +42,7 @@ from backend.app.providers.settings import LLMSettingsService, LLMTarget
 from backend.app.registry.service import CompanyRegistryService
 from backend.app.tasks.agent_activity import STATE_LABELS_ZH, build_task_activity
 from backend.app.tasks.application_lists import ApplicationListService
+from backend.app.tasks.site_experience import SiteExperienceService
 from backend.app.tasks.worker import RunnerFn, TaskPoolWorker
 from backend.app.vault.keyring_store import KeyringStore, VaultKeyManager
 from backend.app.vault.service import PrivateVaultService
@@ -74,6 +75,24 @@ def sms_controls_meta(question_schema: dict[str, Any] | None) -> dict[str, objec
         "send_label": str(raw_label) if raw_label else None,
         "has_phone_input": bool(raw.get("has_phone_input")),
     }
+
+
+def request_interaction(req: Any) -> str:
+    """Return the request interaction mode ('manual' | 'sms_code' | 'text')."""
+    schema = getattr(req, "question_schema", None)
+    explicit = ""
+    if isinstance(schema, dict):
+        explicit = str(schema.get("interaction") or "").strip()
+    if explicit:
+        return explicit
+    return "manual" if getattr(req, "kind", "") in ("login", "captcha") else "text"
+
+
+def is_manual_takeover_request(req: Any) -> bool:
+    """True for login/captcha and any other request that requires visible-browser takeover."""
+    if getattr(req, "kind", "") in ("login", "captcha"):
+        return True
+    return request_interaction(req) == "manual"
 
 
 class AppRuntime:
@@ -133,6 +152,9 @@ class AppRuntime:
         self._planner_provider: BasePlannerProvider | None = None
         self.refresh_planner_provider()
 
+        self.site_experience = SiteExperienceService(
+            db=self.db, redaction=self.redaction
+        )
         # Gate D: the local API server executes tasks through the LangGraph Hybrid Agent
         # (deterministic-first + optional sanitized planner provider) on the isolated worker thread.
         self.worker_runner: RunnerFn = custom_runner or make_langgraph_worker_runner(
@@ -144,6 +166,7 @@ class AppRuntime:
             provider_resolver=self.get_planner_provider,
             field_map_provider=self._build_field_map_for_task,
             fill_context_provider=self._build_profile_fill_context,
+            site_experience=self.site_experience,
         )
         self.worker = TaskPoolWorker(
             store=self.store,
@@ -358,6 +381,7 @@ class AppRuntime:
             redaction=self.redaction,
             vault=self.vault,
             task_id=task_id,
+            site_experience=self.site_experience,
         )
         task_hint = (
             "\n你正在与用户一起跟进当前投递任务：结合下方「当前投递任务」、最近 Agent 动作"
@@ -382,6 +406,7 @@ class AppRuntime:
                 worker=self.worker,
                 task_id=task_id,
                 user_content=safe_content,
+                site_experience=self.site_experience,
             )
             agent_result = run_tool_chat_agent(
                 chat_method=chat_method,
@@ -446,10 +471,7 @@ class AppRuntime:
                     "field_key": req.field_key,
                     "field_label": req.field_label,
                     "required": req.required,
-                    "interaction": str(
-                        (req.question_schema or {}).get("interaction")
-                        or ("manual" if req.kind in ("login", "captcha") else "text")
-                    ),
+                    "interaction": request_interaction(req),
                     "question": str((req.question_schema or {}).get("question") or ""),
                     "suggested_answer": str(
                         (req.question_schema or {}).get("suggested_answer") or ""
@@ -529,9 +551,9 @@ class AppRuntime:
         request_id: str | None = None,
         prefer_sms: bool = False,
     ) -> tuple[list[Any], Any | None]:
-        """Return pending login/captcha requests and the one targeted by a panel action."""
+        """Return pending manual-takeover requests and the one targeted by a panel action."""
         pending = self.store.list_human_requests(task_id, status="pending")
-        takeover_reqs = [req for req in pending if req.kind in ("login", "captcha")]
+        takeover_reqs = [req for req in pending if is_manual_takeover_request(req)]
         if request_id is not None:
             target = next((req for req in takeover_reqs if req.id == request_id), None)
         elif prefer_sms:
@@ -548,7 +570,7 @@ class AppRuntime:
         return takeover_reqs, target
 
     def continue_takeover_from_panel(self, task_id: str) -> dict[str, object]:
-        """Confirm manual login/captcha completion from the right chat dock or page overlay."""
+        """Confirm manual takeover completion from the right chat dock or page overlay."""
         task = self.store.get_task(task_id)
         if task.state.value != "waiting_human":
             raise InvalidStateTransitionError(
@@ -556,7 +578,7 @@ class AppRuntime:
             )
         _, takeover_req = self._pending_takeover_target(task_id)
         if takeover_req is None:
-            raise InvalidStateTransitionError("当前没有待确认的登录或验证码请求")
+            raise InvalidStateTransitionError("当前没有待确认的人工处理请求")
         resolved, queued = self.store.resolve_human_request(
             task_id=task_id,
             request_id=takeover_req.id,
@@ -599,9 +621,9 @@ class AppRuntime:
                 code="RESOURCE_NOT_FOUND",
                 safe_message=f"Human request '{request_id}' not found",
             )
-        if target.kind in ("login", "captcha"):
+        if is_manual_takeover_request(target):
             raise InvalidStateTransitionError(
-                "登录/验证码请求请在右侧对话框使用验证码或「我已完成」处理"
+                "登录/验证码/页面接管请求请在右侧对话框使用验证码或「我已完成」处理"
             )
         if target.status == "resolved":
             return {

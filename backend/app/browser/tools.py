@@ -6,11 +6,13 @@ import re
 import time
 import uuid
 from typing import Any
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from pydantic import ValidationError
 
 from backend.app.browser.observer import PageObserver
+from backend.app.browser.page_signals import is_landing_or_search_page
 from backend.app.browser.session import BrowserSession
 from backend.app.domain.exceptions import (
     ApplyAgentError,
@@ -391,6 +393,33 @@ class BrowserTools:
             obs = self._observer.observe()
         return obs
 
+    def _authorized_redirect_candidate(self, source_url: str, current_url: str) -> str | None:
+        """Resolve a same-origin goto/redirect target when a login URL lands on a portal page."""
+        parsed = urlsplit(source_url)
+        params = parse_qs(parsed.query)
+        keys = ("goto", "redirect", "redirect_uri", "returnurl", "return_url", "next", "backurl")
+        for key, values in params.items():
+            if key.lower() not in keys:
+                continue
+            for value in values:
+                raw = (value or "").strip()
+                if not raw or raw.startswith("javascript:"):
+                    continue
+                candidate = urljoin(source_url, raw)
+                cp = urlsplit(candidate)
+                if cp.scheme not in ("http", "https") or cp.username or cp.password:
+                    continue
+                if cp.path in ("", "/"):
+                    continue
+                if candidate.split("#", 1)[0] == current_url.split("#", 1)[0]:
+                    continue
+                try:
+                    self._policy.authorize_url(candidate)
+                except PolicyDeniedError:
+                    continue
+                return candidate
+        return None
+
     def navigate(self, args: NavigateArgs | dict[str, Any]) -> ToolResult:
         try:
             validated = (
@@ -437,6 +466,22 @@ class BrowserTools:
             # Re-verify final landing URL after any redirect
             self._policy.authorize_subresource_url(page.url)
             obs = self.observe_settled(timeout_ms=12000)
+            if is_landing_or_search_page(obs):
+                # Some sites redirect an already-authenticated /login?goto=... link to their
+                # homepage/search portal; follow the authorized same-origin goto target instead.
+                candidate = self._authorized_redirect_candidate(url, page.url)
+                if candidate is not None:
+                    try:
+                        page.goto(candidate, wait_until="domcontentloaded")
+                        try:
+                            page.wait_for_load_state("networkidle", timeout=8000)
+                        except PlaywrightError:
+                            pass
+                        self._policy.authorize_subresource_url(page.url)
+                        obs = self.observe_settled(timeout_ms=12000)
+                    except (PlaywrightError, ApplyAgentError):
+                        self._observer.invalidate()
+                        obs = self.observe_settled(timeout_ms=4000)
             return ToolResult(
                 status="ok",
                 code="NAVIGATED",

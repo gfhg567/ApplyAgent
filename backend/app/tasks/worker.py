@@ -780,6 +780,24 @@ class TaskPoolWorker:
             )
             return {"available": False, "message": "无法读取当前浏览器页面"}
 
+    def capture_live_page_screenshot(self, task_id: str) -> dict[str, object]:
+        """Capture a privacy-masked viewport screenshot in memory (never persisted)."""
+        with self._session_lock:
+            ctx = self._sessions.get(task_id)
+        if ctx is None or not ctx.session.is_open:
+            return {"ok": False, "message": "当前任务没有打开的浏览器页面"}
+        try:
+            from backend.app.browser.page_capture import capture_page_screenshot_in_browser
+
+            return capture_page_screenshot_in_browser(
+                ctx.session, redaction=self._redaction
+            )
+        except Exception as exc:
+            self.last_worker_error = self._redaction.sanitize_text(
+                f"{type(exc).__name__}: {exc}"
+            )
+            return {"ok": False, "message": "无法截取当前网页"}
+
     def scroll_live_page(self, task_id: str, *, direction: str = "down") -> dict[str, object]:
         """Scroll the task's visible tab one viewport step (never clicks or fills)."""
         with self._session_lock:
@@ -860,8 +878,12 @@ class TaskPoolWorker:
 
             if outcome.task.state == TaskState.WAITING_HUMAN:
                 pending = self._store.list_human_requests(task.id, status="pending")
-                if any(req.kind in ("login", "captcha") for req in pending):
-                    # Parked on human login/captcha: let the user interact with the visible tab
+                if any(
+                    req.kind in ("login", "captcha")
+                    or str((req.question_schema or {}).get("interaction") or "") == "manual"
+                    for req in pending
+                ):
+                    # Parked on human takeover: let the user interact with the visible tab
                     # (native submit allowed only in this state) and focus the browser window.
                     ctx.session.set_human_input_armed(True)
                     ctx.session.bring_to_front()
@@ -941,7 +963,11 @@ class TaskPoolWorker:
                 if nav.status == "ok":
                     ctx.navigated = True
             pending = self._store.list_human_requests(task.id, status="pending")
-            if any(req.kind in ("login", "captcha") for req in pending):
+            if any(
+                req.kind in ("login", "captcha")
+                or str((req.question_schema or {}).get("interaction") or "") == "manual"
+                for req in pending
+            ):
                 ctx.session.set_human_input_armed(True)
             ctx.session.bring_to_front()
             self.last_open_result = {"task_id": task_id, "opened": True}

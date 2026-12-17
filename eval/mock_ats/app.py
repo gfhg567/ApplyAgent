@@ -416,4 +416,21 @@ def create_mock_ats_app(store: MockATSStore | None = None) -> FastAPI:
             {"submissions": subs},
         )
 
+    # --- 6. Phase 2 fixtures: portal/search landing, expandable form, same-origin iframe form ---
+    @app.get("/portal", response_class=HTMLResponse)
+    async def portal_search(request: Request) -> HTMLResponse:
+        return templates.TemplateResponse(request, "portal_search.html", {})
+
+    @app.get("/forms/expandable", response_class=HTMLResponse)
+    async def expandable_form(request: Request) -> HTMLResponse:
+        return templates.TemplateResponse(request, "expandable_form.html", {})
+
+    @app.get("/forms/iframe_outer", response_class=HTMLResponse)
+    async def iframe_outer(request: Request) -> HTMLResponse:
+        return templates.TemplateResponse(request, "iframe_outer.html", {})
+
+    @app.get("/forms/iframe_inner", response_class=HTMLResponse)
+    async def iframe_inner(request: Request) -> HTMLResponse:
+        return templates.TemplateResponse(request, "iframe_inner.html", {})
+
     return app

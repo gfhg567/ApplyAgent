@@ -45,7 +45,8 @@ export function PendingRequestCard({
   const interaction =
     request.interaction ||
     (request.kind === 'login' || request.kind === 'captcha' ? 'manual' : 'text');
-  const isTakeover = request.kind === 'login' || request.kind === 'captcha';
+  const isTakeover =
+    request.kind === 'login' || request.kind === 'captcha' || interaction === 'manual';
   const [text, setText] = useState(request.suggested_answer ?? '');
   const [onlyThisTask, setOnlyThisTask] = useState(false);
   const [code, setCode] = useState('');
@@ -188,7 +189,9 @@ export function PendingRequestCard({
       ? interaction === 'sms_code'
         ? '需要短信验证码'
         : '需要完成安全验证'
-      : '需要你补充信息';
+      : isTakeover
+        ? '需要你打开职位申请页面'
+        : '需要你补充信息';
   const question = request.question || request.field_label || fieldLabel(request.field_key);
 
   return (
@@ -247,7 +250,9 @@ export function PendingRequestCard({
               </Button>
             </div>
             <div className="ag-agent-req-hint">
-              请在可见网页中完成登录或安全验证后点击
+              {request.kind === 'login' || request.kind === 'captcha'
+                ? '请在可见网页中完成登录或安全验证后点击'
+                : '请在可见网页中按提示完成后点击'}
             </div>
           </>
         )

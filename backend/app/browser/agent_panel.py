@@ -574,15 +574,17 @@ AGENT_PANEL_INIT_SCRIPT = r"""
         const title = document.createElement('div');
         title.className = 'req-title';
         const interaction = req.interaction || ((req.kind === 'login' || req.kind === 'captcha') ? 'manual' : 'text');
+        const isTakeover = req.kind === 'login' || req.kind === 'captcha' || interaction === 'manual';
         if (req.kind === 'login') title.textContent = '需要你完成登录';
         else if (req.kind === 'captcha') title.textContent = interaction === 'sms_code' ? '需要短信验证码' : '需要完成安全验证';
+        else if (isTakeover) title.textContent = '需要你打开职位申请页面';
         else title.textContent = '需要你补充信息';
         const text = document.createElement('div');
         text.className = 'req-text';
         text.textContent = req.question || req.field_label || req.field_key || '';
         card.append(title, text);
 
-        if (req.kind === 'login' || req.kind === 'captcha') {
+        if (isTakeover) {
           if (interaction === 'sms_code') {
             const input = document.createElement('input');
             input.className = 'req-input';
@@ -650,7 +652,9 @@ AGENT_PANEL_INIT_SCRIPT = r"""
             row.append(btnDone);
             const hint = document.createElement('div');
             hint.className = 'req-hint';
-            hint.textContent = '请在可见网页中完成登录或安全验证后点击';
+            hint.textContent = (req.kind === 'login' || req.kind === 'captcha')
+              ? '请在可见网页中完成登录或安全验证后点击'
+              : '请在可见网页中按提示完成后点击';
             card.append(row, hint);
           }
         } else {

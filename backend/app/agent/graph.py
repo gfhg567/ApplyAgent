@@ -18,6 +18,13 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
 
 from backend.app.agent.state import AgentState, assert_state_sanitized, initial_agent_state
+from backend.app.browser.page_signals import (
+    application_field_elements,
+    find_add_entry_control,
+    find_expand_control,
+    is_landing_or_search_page,
+    is_search_like_element,
+)
 from backend.app.browser.tools import BrowserTools, pick_choice_label
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import ApplyAgentError, PolicyDeniedError
@@ -63,6 +70,7 @@ from backend.app.providers.schemas import (
 )
 from backend.app.tasks.executor import SEMANTIC_FIELD_MAP, ExecutionOutcome
 from backend.app.tasks.review import ReviewManager
+from backend.app.tasks.site_experience import SiteExperienceService
 
 _CAPTCHA_FIELD_RE = re.compile(
     r"(验证码|图形码|校验码|短信码|手机验证码|captcha|verification\s*code|verifycode|vcode|smscode|sms\s*code)",
@@ -225,6 +233,7 @@ class HybridLangGraphAgent:
             "Continue",
         ),
         on_event_hook: Callable[[str, dict[str, object]], None] | None = None,
+        site_experience: SiteExperienceService | None = None,
     ) -> None:
         self._store = store
         self._tools = tools
@@ -243,14 +252,143 @@ class HybridLangGraphAgent:
         self._review_button_labels = review_button_labels
         self._next_button_labels = next_button_labels
         self._on_event_hook = on_event_hook
+        self._site_experience = site_experience
 
         # Runtime-only in-memory cache of live PageObservation (NEVER serialized into checkpoints.sqlite!)
         self._live_obs: dict[str, PageObservation] = {}
+        # Loop guard for safe expand/add-entry buttons (task_id -> normalized labels already clicked)
+        self._clicked_safe_controls: dict[str, set[str]] = {}
         self._graph = self._compile_graph()
 
     def _emit_hook(self, name: str, payload: dict[str, object]) -> None:
         if self._on_event_hook is not None:
             self._on_event_hook(name, payload)
+
+    # --- Local site experience helpers (sanitized structural hints only) ---
+
+    @staticmethod
+    def _safe_control_key(el: ObservedElement) -> str:
+        return " ".join((el.label or "").split())[:60]
+
+    def _remember_site(
+        self,
+        origin: str,
+        key: str,
+        kind: str,
+        summary: str,
+        payload: dict[str, object] | None = None,
+    ) -> None:
+        if self._site_experience is None or not origin:
+            return
+        try:
+            self._site_experience.remember(
+                origin=origin,
+                experience_key=key,
+                kind=kind,
+                summary=summary,
+                payload=payload,
+            )
+        except Exception:
+            pass
+
+    def _site_experience_notes(self, origin: str) -> str:
+        if self._site_experience is None or not origin:
+            return ""
+        try:
+            return self._site_experience.format_for_context(origin, limit=8)
+        except Exception:
+            return ""
+
+    def _profile_has_extra_entry(self, kind: str) -> bool:
+        """Whether confirmed profile data contains more than one entry for a section kind."""
+        fields_by_kind = {
+            "education": {
+                "university",
+                "major",
+                "degree",
+                "academic_degree",
+                "study_form",
+                "graduation_date",
+            },
+            "family": {"family_relation", "family_name", "family_employer", "family_phone"},
+            "work": {"work_experience"},
+            "project": {"project_experience"},
+            "award": {"award"},
+        }.get(kind, set())
+        if self._fill_context is not None:
+            entities: set[str] = set()
+            for field_key, bindings in self._fill_context.entries.items():
+                if field_key in fields_by_kind:
+                    for binding in bindings:
+                        entities.add(binding.entity_key)
+            if len(entities) >= 2:
+                return True
+        second_keys = {
+            "education": {"edu_school_2", "edu_major_2"},
+            "family": {"family_name_2", "family_phone_2"},
+            "work": {"work_experience_2"},
+            "project": {"project_experience_2"},
+            "award": {"award_2"},
+        }.get(kind, set())
+        for key, (_field, ref) in self._field_map.items():
+            if key in second_keys and ref and self._resolver.has_field(ref):
+                return True
+        return False
+
+    def _safe_auxiliary_control_plan(
+        self, task_id: str, obs: PageObservation
+    ) -> ClickToolCall | None:
+        """Click safe expand/add-entry controls at most once per label to reveal hidden fields."""
+        clicked = self._clicked_safe_controls.setdefault(task_id, set())
+        expand = find_expand_control(obs)
+        if expand is not None and self._safe_control_key(expand) not in clicked:
+            clicked.add(self._safe_control_key(expand))
+            return ClickToolCall(
+                tool="click",
+                arguments=ClickArgs(
+                    observation_id=obs.observation_id,
+                    element_id=expand.element_id,
+                    intent=SafeClickIntent.EXPAND_SECTION,
+                ),
+                rationale=f"展开更多内容「{(expand.label or '')[:24]}」",
+            )
+        add_el = find_add_entry_control(obs)
+        if add_el is None or self._safe_control_key(add_el) in clicked:
+            return None
+        kind = section_kind(add_el.label)
+        if kind is None or not self._profile_has_extra_entry(kind):
+            return None
+        clicked.add(self._safe_control_key(add_el))
+        return ClickToolCall(
+            tool="click",
+            arguments=ClickArgs(
+                observation_id=obs.observation_id,
+                element_id=add_el.element_id,
+                intent=SafeClickIntent.ADD_ENTRY,
+            ),
+            rationale=f"添加更多「{(add_el.label or '')[:24]}」经历条目",
+        )
+
+    def _remember_review_experience(self, task: TaskRecord, obs: PageObservation) -> None:
+        fields = application_field_elements(obs)
+        custom_count = sum(
+            1 for el in fields if (el.input_type or "") in ("custom_select", "custom_radio")
+        )
+        form_label = task.form_type or obs.page_kind.value
+        self._remember_site(
+            task.allowed_origin,
+            f"form_shape:{form_label}",
+            "form",
+            f"该站点可自动填写并生成审核清单（表单类型 {form_label}，当前页可填写字段 {len(fields)} 个）",
+            {
+                "form_type": task.form_type,
+                "page_kind": obs.page_kind.value,
+                "field_count": len(fields),
+                "custom_controls": custom_count,
+                "step_index": obs.step_index,
+                "total_steps": obs.total_steps,
+            },
+        )
 
     def _resolve_semantic(self, el: ObservedElement) -> tuple[str, str | None]:
         if el.name_attr and el.name_attr in self._field_map:
@@ -558,7 +696,7 @@ class HybridLangGraphAgent:
             if el.role in ("button", "link"):
                 continue
             # Site-level search box is not an application field.
-            if el.role == "textbox" and "搜索" in label:
+            if is_search_like_element(el):
                 continue
 
             # Agreement checkbox
@@ -807,7 +945,25 @@ class HybridLangGraphAgent:
             "pending_sms_controls": None,
         }
 
-        if obs.page_kind in (PageKind.LOGIN, PageKind.CAPTCHA):
+        if is_landing_or_search_page(obs):
+            # Never treat a homepage/search portal as an application form: ask the user to open
+            # the real job application page in the visible browser and confirm.
+            updates.update(
+                {
+                    "pending_request_kind": "unsupported_control",
+                    "pending_field_key": "portal_open_form",
+                    "pending_field_label": "打开职位申请表单页面",
+                    "pending_question": (
+                        "当前页面看起来是网站首页或职位搜索页，不是职位申请表单。"
+                        "请在可见浏览器中打开该职位的申请表单页面，然后点击「我已完成」。"
+                    ),
+                    "pending_suggestion": None,
+                    "pending_interaction": "manual",
+                    "pending_sms_controls": None,
+                    "next_route": "human",
+                }
+            )
+        elif obs.page_kind in (PageKind.LOGIN, PageKind.CAPTCHA):
             req_k = "captcha" if obs.page_kind == PageKind.CAPTCHA else "login"
             interaction, label, question = detect_takeover_interaction(obs, req_k)
             sms_controls: dict[str, object] | None = None
@@ -834,6 +990,17 @@ class HybridLangGraphAgent:
                     "pending_sms_controls": sms_controls,
                     "next_route": "human",
                 }
+            )
+            self._remember_site(
+                task.allowed_origin,
+                f"auth:{req_k}",
+                "auth",
+                (
+                    "该站点申请前需要本人登录（助手不会代填账号密码）"
+                    if req_k == "login"
+                    else "该站点可能触发验证码或安全校验，需要本人完成"
+                ),
+                {"kind": req_k},
             )
         elif obs.page_kind == PageKind.REVIEW_PAGE:
             updates["next_route"] = "review"
@@ -932,6 +1099,15 @@ class HybridLangGraphAgent:
                 "next_route": "execute",
             }
 
+        # 1b. Safe expand/add-entry controls reveal hidden sections/fields before concluding.
+        if missing_req is None:
+            aux_plan = self._safe_auxiliary_control_plan(task.id, obs)
+            if aux_plan is not None:
+                return {
+                    "plan_action_json": aux_plan.model_dump_json(),
+                    "next_route": "execute",
+                }
+
         # 2. Pluggable sanitized LLM Planner for unmapped/unknown controls and open questions.
         # Deterministic known-field mapping always runs first; the model is only consulted for
         # fields that cannot be resolved from confirmed facts, or when real-site AI mode needs
@@ -944,6 +1120,7 @@ class HybridLangGraphAgent:
                 observation=obs,
                 fact_refs=self._build_safe_fact_refs(task.id),
                 recent_results=list(state["recent_results"]),
+                site_experience_summary=self._site_experience_notes(task.allowed_origin),
             )
             plan: ActionPlan | None = None
             try:
@@ -1177,6 +1354,47 @@ class HybridLangGraphAgent:
             observation_id=res.observation_id,
         )
         self._emit_hook("after_tool_confirmed", {"task_id": task_id, "op": op, "status": j_status})
+        if isinstance(plan, ClickToolCall) and res.status == "ok":
+            clicked_el = next(
+                (e for e in obs.elements if e.element_id == plan.arguments.element_id),
+                None,
+            )
+            if clicked_el is not None:
+                label = " ".join((clicked_el.label or "").split())[:40]
+                intent = plan.arguments.intent
+                if label and intent in (
+                    SafeClickIntent.NEXT_STEP,
+                    SafeClickIntent.PREV_STEP,
+                    SafeClickIntent.REVIEW_FORM,
+                ):
+                    desc = {
+                        SafeClickIntent.NEXT_STEP: "翻到下一步/下一页",
+                        SafeClickIntent.PREV_STEP: "返回上一步",
+                        SafeClickIntent.REVIEW_FORM: "进入审核/预览页",
+                    }[intent]
+                    self._remember_site(
+                        obs.origin,
+                        f"nav:{intent.value}:{label}",
+                        "navigation",
+                        f"「{label}」按钮可用于{desc}",
+                        {"intent": intent.value, "label": label},
+                    )
+                elif label and intent in (
+                    SafeClickIntent.EXPAND_SECTION,
+                    SafeClickIntent.ADD_ENTRY,
+                ):
+                    desc = (
+                        "展开更多内容"
+                        if intent == SafeClickIntent.EXPAND_SECTION
+                        else "添加经历条目"
+                    )
+                    self._remember_site(
+                        obs.origin,
+                        f"control:{intent.value}:{label}",
+                        "control",
+                        f"「{label}」按钮可用于{desc}",
+                        {"intent": intent.value, "label": label},
+                    )
 
         progress = dict(state["field_progress"])
         progress[field_key] = j_status
@@ -1257,11 +1475,16 @@ class HybridLangGraphAgent:
         field_key = state["pending_field_key"] or "unknown_field"
         field_label = state["pending_field_label"] or field_key
 
+        interaction = str(state.get("pending_interaction") or "").strip()
+        if not interaction:
+            interaction = "manual" if req_kind in ("login", "captcha") else "text"
         # Stable business key prevents duplicate human_requests when LangGraph replays this node! (08_Agent §4)
-        # Login/captcha takeover pages are scoped to the observation: after a "我已完成" check the
-        # page is re-observed, and if it is still a login/captcha page a fresh pending request must
+        # Manual takeover requests are scoped to the observation: after a "我已完成" check the
+        # page is re-observed, and if the same blocker persists a fresh pending request must
         # be opened (S05-02). Ordinary missing-field requests stay stable per task/field.
-        if req_kind in ("login", "captcha") and state["observation_id"]:
+        if (
+            req_kind in ("login", "captcha") or interaction == "manual"
+        ) and state["observation_id"]:
             request_key = f"{req_kind}:{field_key}:{state['observation_id']}"
         else:
             request_key = f"{req_kind}:{field_key}"
@@ -1272,9 +1495,6 @@ class HybridLangGraphAgent:
             question_schema["question"] = question
         if suggestion:
             question_schema["suggested_answer"] = suggestion
-        interaction = str(state.get("pending_interaction") or "").strip()
-        if not interaction:
-            interaction = "manual" if req_kind in ("login", "captcha") else "text"
         question_schema["interaction"] = interaction
         raw_sms_controls = state.get("pending_sms_controls")
         if interaction == "sms_code" and isinstance(raw_sms_controls, dict):
@@ -1346,6 +1566,7 @@ class HybridLangGraphAgent:
         snap = self._review_manager.create_snapshot(
             task, obs, attachment_refs=list(state["used_attachment_refs"])
         )
+        self._remember_review_experience(task, obs)
         if task.state == TaskState.RUNNING:
             self._store.transition_state(
                 task.id,
@@ -1525,6 +1746,7 @@ def make_langgraph_worker_runner(
     provider_resolver: Callable[[], BasePlannerProvider | None] | None = None,
     field_map_provider: Callable[[TaskRecord], dict[str, tuple[str, str]] | None] | None = None,
     fill_context_provider: Callable[[TaskRecord], ProfileFillContext | None] | None = None,
+    site_experience: SiteExperienceService | None = None,
     lease_owner: str = "worker-langgraph",
 ):
     """Build a TaskPoolWorker-compatible RunnerFn backed by HybridLangGraphAgent."""
@@ -1560,6 +1782,7 @@ def make_langgraph_worker_runner(
                 provider=_resolve_provider(),
                 field_map=fmap,
                 fill_context=fill_context,
+                site_experience=site_experience,
             )
             agents_by_task[task.id] = (ctx, agent)
         return agent.run_until_review_or_wait(

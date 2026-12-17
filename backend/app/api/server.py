@@ -21,7 +21,12 @@ from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from backend.app.api.runtime import AppRuntime, sms_controls_meta
+from backend.app.api.runtime import (
+    AppRuntime,
+    is_manual_takeover_request,
+    request_interaction,
+    sms_controls_meta,
+)
 from backend.app.api.schemas import (
     ApplicationListCreateRequest,
     ApplicationListReorderRequest,
@@ -388,6 +393,19 @@ def create_app(
         canonical = canonical_https_origin(req.origin)
         revoked = runtime.site_auth.revoke(canonical)
         return {"origin": canonical, "revoked": revoked}
+
+    # --- Local site experience library (sanitized structural hints only) ---
+
+    @app.get("/api/v1/site-experiences")
+    def list_site_experiences(
+        origin: str | None = None,
+        limit: int = Query(default=20, ge=1, le=100),
+    ):
+        if origin:
+            items = runtime.site_experience.list_for_origin(origin, limit=limit)
+        else:
+            items = runtime.site_experience.list_recent(limit=limit)
+        return {"items": items}
 
     # --- AI Assistant Chat (sanitized local context + configured cloud/local model) ---
 
@@ -979,10 +997,7 @@ def create_app(
                         "status": r.status,
                         "remember_scope": r.remember_scope,
                         "created_at": r.created_at,
-                        "interaction": str(
-                            (r.question_schema or {}).get("interaction")
-                            or ("manual" if r.kind in ("login", "captcha") else "text")
-                        ),
+                        "interaction": request_interaction(r),
                         "question": runtime.redaction.sanitize_text(
                             str((r.question_schema or {}).get("question") or "")
                         ),
@@ -1067,10 +1082,7 @@ def create_app(
                     "remember_scope": r.remember_scope,
                     "created_at": r.created_at,
                     "resolved_at": r.resolved_at,
-                    "interaction": str(
-                        (r.question_schema or {}).get("interaction")
-                        or ("manual" if r.kind in ("login", "captcha") else "text")
-                    ),
+                    "interaction": request_interaction(r),
                     "question": runtime.redaction.sanitize_text(
                         str((r.question_schema or {}).get("question") or "")
                     ),
@@ -1112,11 +1124,11 @@ def create_app(
                         code="RESOURCE_NOT_FOUND",
                         safe_message=f"Human request '{req.request_id}' not found",
                     )
-                if target_req.kind in ("login", "captcha"):
+                if is_manual_takeover_request(target_req):
                     # Never store passwords/verification codes as answers/memories: takeover
-                    # requests may only be confirmed after the user logs in in the browser.
+                    # requests may only be confirmed after the user handles them in the browser.
                     raise InvalidStateTransitionError(
-                        "Login/captcha takeover requests must be confirmed in the visible browser via takeover/continue; answers are never stored"
+                        "Login/captcha/page takeover requests must be confirmed in the visible browser via takeover/continue; answers are never stored"
                     )
 
                 answer_ref = f"live:{target_req.field_key}"
@@ -1226,7 +1238,7 @@ def create_app(
             )
         pending = runtime.store.list_human_requests(task_id, status="pending")
         takeover_req = next(
-            (r for r in pending if r.kind in ("login", "captcha")), None
+            (r for r in pending if is_manual_takeover_request(r)), None
         )
         if takeover_req is None:
             raise InvalidStateTransitionError(

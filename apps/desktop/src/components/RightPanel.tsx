@@ -42,6 +42,7 @@ const TOOL_LABELS: Record<string, string> = {
   list_review_fields: '审核清单',
   get_task_activity: '最近动作',
   get_current_page: '当前网页',
+  get_page_screenshot: '页面截图',
   scroll_page: '滚动网页',
   search_profile_memory: '资料与记忆',
   control_task: '任务控制',

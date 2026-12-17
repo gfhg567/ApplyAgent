@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -49,6 +50,73 @@ def validate_provider_base_url(base_url: str) -> str:
 def _extract_json_text(content: str) -> str:
     match = _JSON_FENCE_RE.match(content)
     return match.group(1) if match else content.strip()
+
+
+def _content_to_text(content: Any) -> str:
+    """Flatten string or multimodal content parts into text for canary scanning."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, dict):
+                if part.get("type") == "text":
+                    parts.append(str(part.get("text") or ""))
+                elif part.get("type") == "image_url":
+                    parts.append("[image]")
+            elif isinstance(part, str):
+                parts.append(part)
+        return "\n".join(parts)
+    return str(content or "")
+
+
+def _has_image_parts(messages: list[dict[str, Any]]) -> bool:
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        if any(
+            isinstance(part, dict) and part.get("type") == "image_url"
+            for part in content
+        ):
+            return True
+    return False
+
+
+def _strip_image_parts(
+    messages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], bool]:
+    """Replace image parts with a text placeholder for text-only models."""
+    changed = False
+    stripped: list[dict[str, Any]] = []
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, list):
+            stripped.append(message)
+            continue
+        parts: list[Any] = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                parts.append(
+                    {"type": "text", "text": "[截图因当前模型不支持图片输入已省略]"}
+                )
+                changed = True
+            else:
+                parts.append(part)
+        if parts and all(
+            isinstance(part, dict) and part.get("type") == "text" for part in parts
+        ):
+            stripped.append(
+                {
+                    **message,
+                    "content": "\n".join(
+                        str(part.get("text") or "") for part in parts
+                    ),
+                }
+            )
+        else:
+            stripped.append({**message, "content": parts})
+    return stripped, changed
 
 
 class OpenAICompatibleProvider:
@@ -178,12 +246,12 @@ class OpenAICompatibleProvider:
         self,
         *,
         system_prompt: str,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         max_tokens: int = 2000,
     ) -> str:
-        """Free-form AI assistant chat (JSON tool protocol + strict canary firewall)."""
+        """Free-form AI assistant chat (JSON tool protocol, optional images, canary firewall)."""
         outbound_text = system_prompt + "\n" + "\n".join(
-            str(m.get("content", "")) for m in messages
+            _content_to_text(m.get("content", "")) for m in messages
         )
         if self._redaction.find_leaks(outbound_text):
             raise PolicyDeniedError(
@@ -192,36 +260,55 @@ class OpenAICompatibleProvider:
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
-        payload: dict[str, object] = {
-            "model": self._model,
-            "temperature": 0.2,
-            "max_tokens": max_tokens,
-            "messages": [{"role": "system", "content": system_prompt}, *messages],
-        }
+        request_messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+            *messages,
+        ]
+        has_images = _has_image_parts(request_messages)
+        image_fallback_attempted = False
         client = self._http_client or httpx.Client(timeout=self._timeout_s)
         close_client = self._http_client is None
         try:
-            try:
-                resp = client.post(
-                    f"{self._base_url}/chat/completions",
-                    headers=headers,
-                    json=payload,
-                )
-                resp.raise_for_status()
-                data = resp.json()
-            except httpx.HTTPStatusError as exc:
-                raise ApplyAgentError(
-                    code="MODEL_REQUEST_FAILED",
-                    safe_message=f"Provider HTTP error: {exc.response.status_code}",
-                    retryable=exc.response.status_code >= 500
-                    or exc.response.status_code == 429,
-                ) from exc
-            except (httpx.HTTPError, ValueError) as exc:
-                raise ApplyAgentError(
-                    code="MODEL_REQUEST_FAILED",
-                    safe_message=f"Provider request failed: {type(exc).__name__}",
-                    retryable=True,
-                ) from exc
+            while True:
+                payload: dict[str, object] = {
+                    "model": self._model,
+                    "temperature": 0.2,
+                    "max_tokens": max_tokens,
+                    "messages": request_messages,
+                }
+                try:
+                    resp = client.post(
+                        f"{self._base_url}/chat/completions",
+                        headers=headers,
+                        json=payload,
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    break
+                except httpx.HTTPStatusError as exc:
+                    status_code = exc.response.status_code
+                    if (
+                        status_code in (400, 422)
+                        and has_images
+                        and not image_fallback_attempted
+                    ):
+                        stripped, changed = _strip_image_parts(request_messages)
+                        if changed:
+                            request_messages = stripped
+                            has_images = False
+                            image_fallback_attempted = True
+                            continue
+                    raise ApplyAgentError(
+                        code="MODEL_REQUEST_FAILED",
+                        safe_message=f"Provider HTTP error: {status_code}",
+                        retryable=status_code >= 500 or status_code == 429,
+                    ) from exc
+                except (httpx.HTTPError, ValueError) as exc:
+                    raise ApplyAgentError(
+                        code="MODEL_REQUEST_FAILED",
+                        safe_message=f"Provider request failed: {type(exc).__name__}",
+                        retryable=True,
+                    ) from exc
             choices = data.get("choices") if isinstance(data, dict) else None
             if not isinstance(choices, list) or not choices:
                 raise ApplyAgentError(

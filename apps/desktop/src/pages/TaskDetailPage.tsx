@@ -366,8 +366,13 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
                   type="info"
                   showIcon
                   message={
-                    requests.some((req) => req.kind === 'login' || req.kind === 'captcha')
-                      ? '任务正在等待你在可见浏览器窗口完成登录/安全验证；完成后在人工介入页点击「我已完成，请继续」。'
+                    requests.some(
+                      (req) =>
+                        req.kind === 'login' ||
+                        req.kind === 'captcha' ||
+                        req.interaction === 'manual',
+                    )
+                      ? '任务正在等待你在可见浏览器窗口完成登录/安全验证或页面接管；完成后在人工介入页点击「我已完成，请继续」。'
                       : '任务正在人工介入点等待信息补充；提交回答后会自动继续执行。'
                   }
                   action={

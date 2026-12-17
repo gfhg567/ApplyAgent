@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 from urllib.parse import urlsplit
@@ -9,6 +10,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Locator, Page
 
 from backend.app.browser.session import BrowserSession
+from backend.app.browser.shared import unwrap_sync_proxy
 from backend.app.domain.exceptions import (
     ElementAmbiguousError,
     ElementNotFoundError,
@@ -29,7 +31,15 @@ _PRIVATE_FIELD_NAMES = {"phone", "mobile", "telephone", "tel"}
 
 # Fixed read-only extraction script (NOT an arbitrary model-callable JS tool)
 _EXTRACT_JS = r"""
-(assignUid) => {
+(options) => {
+  let assignUid = false;
+  let uidPrefix = 'aa_';
+  if (typeof options === 'boolean') {
+    assignUid = options;
+  } else if (options && typeof options === 'object') {
+    assignUid = Boolean(options.assign);
+    if (typeof options.prefix === 'string' && options.prefix) uidPrefix = options.prefix;
+  }
   if (assignUid && typeof window.__aaUidCounter !== 'number') {
     window.__aaUidCounter = 0;
   }
@@ -129,7 +139,7 @@ _EXTRACT_JS = r"""
     let uid = el.getAttribute('data-aa-uid');
     if (!uid && assignUid) {
       window.__aaUidCounter += 1;
-      uid = 'aa_' + window.__aaUidCounter;
+      uid = uidPrefix + window.__aaUidCounter;
       el.setAttribute('data-aa-uid', uid);
     }
 
@@ -406,6 +416,7 @@ def _compute_structural_fingerprint(raw: dict[str, Any]) -> str:
             "req": e["required"],
             "dis": e["disabled"],
             "vis": e["visible"],
+            "frame": e.get("frame_url") or "",
             "opts": [
                 {"l": o["label"], "vh": sha256_text(o["value"])}
                 for o in e["options"]
@@ -439,6 +450,8 @@ class PageObserver:
         # Internal maps scoped to current observation_id (never leaked to external callers)
         self._option_raw_values: dict[tuple[str, str], str] = {}
         self._element_sensitivity: dict[str, SensitivityLevel] = {}
+        # dom_uid -> same-origin child Frame object (empty for main-frame elements)
+        self._element_frames: dict[str, Any] = {}
 
     @property
     def current_observation(self) -> PageObservation | None:
@@ -449,11 +462,97 @@ class PageObserver:
         self._current_obs = None
         self._option_raw_values.clear()
         self._element_sensitivity.clear()
+        self._element_frames.clear()
+
+    def _extract_all(self, assign_uid: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Extract main-document controls plus same-origin iframe controls (read-only).
+
+        Cross-origin frames are never inspected. Element uids are prefixed per frame so main
+        document and iframe DOM nodes never collide.
+        """
+        page: Page = self._session.page
+        raw_any: Any = page.evaluate(
+            _EXTRACT_JS, {"assign": assign_uid, "prefix": "aa_"}
+        )
+        raw: dict[str, Any] = raw_any if isinstance(raw_any, dict) else {}
+        merged_elements = list(raw.get("elements") or [])
+        merged_errors = list(raw.get("form_errors") or [])
+        frame_map: dict[str, Any] = {}
+
+        try:
+            frames = list(page.frames)
+        except Exception:
+            frames = []
+        main_target = None
+        try:
+            main_target = unwrap_sync_proxy(page.main_frame)
+        except Exception:
+            main_target = None
+        top_url = str(raw.get("url") or "")
+        top_origin = ""
+        try:
+            top_parsed = urlsplit(top_url)
+            if top_parsed.scheme in ("http", "https"):
+                top_origin = canonical_origin(top_url)
+            else:
+                top_origin = f"{top_parsed.scheme}://"
+        except Exception:
+            top_origin = ""
+
+        for frame in frames:
+            if main_target is not None and unwrap_sync_proxy(frame) is main_target:
+                continue
+            try:
+                frame_url = str(frame.url or "")
+            except Exception:
+                continue
+            if frame_url and not frame_url.startswith("about:blank"):
+                try:
+                    parsed_frame = urlsplit(frame_url)
+                    if parsed_frame.scheme not in ("http", "https"):
+                        continue
+                    if canonical_origin(frame_url) != top_origin:
+                        # Cross-origin iframe contents are intentionally left unread.
+                        continue
+                except Exception:
+                    continue
+            digest = hashlib.sha1(frame_url.encode("utf-8")).hexdigest()[:6]
+            try:
+                frame_raw = frame.evaluate(
+                    _EXTRACT_JS,
+                    {"assign": assign_uid, "prefix": f"f{digest}_aa_"},
+                )
+            except Exception:
+                continue
+            if not isinstance(frame_raw, dict):
+                continue
+            for hint_key in ("login_hint", "password_hint", "captcha_hint"):
+                raw[hint_key] = bool(raw.get(hint_key)) or bool(frame_raw.get(hint_key))
+            for item in frame_raw.get("elements") or []:
+                if not isinstance(item, dict):
+                    continue
+                copied = dict(item)
+                copied["frame_url"] = str(frame_raw.get("url") or frame_url)
+                uid = str(copied.get("dom_uid") or "")
+                if uid:
+                    frame_map[uid] = frame
+                merged_elements.append(copied)
+            merged_errors.extend(frame_raw.get("form_errors") or [])
+            if not raw.get("page_kind_attr") and frame_raw.get("page_kind_attr"):
+                raw["page_kind_attr"] = frame_raw.get("page_kind_attr")
+            if raw.get("step_index") is None and frame_raw.get("step_index") is not None:
+                raw["step_index"] = frame_raw.get("step_index")
+            if raw.get("total_steps") is None and frame_raw.get("total_steps") is not None:
+                raw["total_steps"] = frame_raw.get("total_steps")
+
+        raw["elements"] = merged_elements
+        raw["form_errors"] = merged_errors
+        return raw, frame_map
 
     def observe(self) -> PageObservation:
         """Capture a fresh, sanitized observation of the live page."""
-        page: Page = self._session.page
-        raw: dict[str, Any] = page.evaluate(_EXTRACT_JS, True)
+        raw, frame_map = self._extract_all(True)
+        self._element_frames = frame_map
 
         self._counter += 1
         obs_id = f"obs_{self._counter}"
@@ -613,14 +712,15 @@ class PageObserver:
 
         # Re-check live page structural fingerprint without mutating DOM
         page = self._session.page
-        live_raw: dict[str, Any] = page.evaluate(_EXTRACT_JS, False)
+        live_raw, _ = self._extract_all(False)
         live_fp = _compute_structural_fingerprint(live_raw)
         if live_fp != obs.page_fingerprint:
             raise StaleObservationError(
                 "Page DOM structure changed after observation; re-observe required"
             )
 
-        locator = page.locator(f'[data-aa-uid="{element.dom_uid}"]')
+        target = self._element_frames.get(element.dom_uid, page)
+        locator = target.locator(f'[data-aa-uid="{element.dom_uid}"]')
         count = locator.count()
         if count == 0:
             raise StaleObservationError(
@@ -643,9 +743,8 @@ class PageObserver:
 
     def read_live_validation_error(self, dom_uid: str) -> str | None:
         """Read current live validation error message for an element (sanitized)."""
-        page = self._session.page
-        live_raw: dict[str, Any] = page.evaluate(_EXTRACT_JS, False)
-        for item in live_raw["elements"]:
+        live_raw, _ = self._extract_all(False)
+        for item in live_raw.get("elements", []):
             if item["dom_uid"] == dom_uid:
                 err = item["validation_error"]
                 return self._redaction.sanitize_text(err) if err else None

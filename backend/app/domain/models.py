@@ -39,6 +39,7 @@ class SafeClickIntent(StrEnum):
     PREV_STEP = "prev_step"
     OPEN_DROPDOWN = "open_dropdown"
     ADD_ENTRY = "add_entry"
+    EXPAND_SECTION = "expand_section"
     SAVE_DRAFT = "save_draft"
     NAVIGATE_TAB = "navigate_tab"
     TOGGLE_CHECKBOX = "toggle_checkbox"
