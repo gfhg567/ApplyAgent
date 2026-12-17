@@ -132,7 +132,10 @@ def test_manual_login_smoke_is_opt_in_and_never_automates_or_reads_page() -> Non
     assert "header-login" in smoke.DEFAULT_SMOKE_URL
     assert args.window_size == "1100,760"
     assert args.no_proxy is False
+    assert args.app_data_dir is None
     assert smoke.build_parser().parse_args(["--no-proxy"]).no_proxy is True
+    assert smoke._default_app_data_dir().name == "ApplyAgent"
+    assert smoke._default_app_data_dir().is_absolute()
     assert smoke._parse_window_size("1100,760") == (1100, 760)
     with pytest.raises(ValueError):
         smoke._parse_window_size("wide")

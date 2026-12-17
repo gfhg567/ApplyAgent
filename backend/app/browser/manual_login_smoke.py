@@ -16,6 +16,7 @@ detection flags or verification bypasses are used.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -40,8 +41,15 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
     parser.add_argument("--url", default=DEFAULT_SMOKE_URL, help="Login page URL (user-supplied)")
-    parser.add_argument("--profile", default="boss", help="Isolated profile name under app-data/browser-profiles")
-    parser.add_argument("--app-data-dir", default="app-data", help="Local app-data directory")
+    parser.add_argument("--profile", default="boss", help="Isolated profile name under browser-profiles")
+    parser.add_argument(
+        "--app-data-dir",
+        default=None,
+        help=(
+            "Local app-data directory (default: %%LOCALAPPDATA%%\\ApplyAgent; "
+            "kept on an ASCII path, outside the repository)"
+        ),
+    )
     parser.add_argument(
         "--window-size",
         default=DEFAULT_WINDOW_SIZE,
@@ -77,11 +85,19 @@ def _resolve_chromium_executable() -> Path:
     return executable
 
 
+def _default_app_data_dir() -> Path:
+    """ASCII-safe local profile root outside the repository (Chromium breaks on non-ASCII user-data-dir)."""
+    local = os.environ.get("LOCALAPPDATA")
+    base = Path(local) if local else Path.home() / "AppData" / "Local"
+    return base / "ApplyAgent"
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     width, height = _parse_window_size(args.window_size)
+    app_data_dir = Path(args.app_data_dir) if args.app_data_dir else _default_app_data_dir()
     cfg = AppConfig(
-        app_data_dir=Path(args.app_data_dir),
+        app_data_dir=app_data_dir,
         headless=False,
         persistent_browser_profile=args.profile,
     )
