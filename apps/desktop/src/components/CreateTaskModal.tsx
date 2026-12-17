@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Alert, App, Button, Form, Input, Modal, Select, Space } from 'antd';
+import { Alert, App, Button, Checkbox, Form, Input, Modal, Select, Space } from 'antd';
 import { useQueryClient } from '@tanstack/react-query';
 import type { CreateTaskInput, FormType } from '../../shared/protocol';
 import { ApiClientError, describeApiError, getBridge } from '../api/bridge';
@@ -26,6 +26,13 @@ const DEMO_FORMS: Array<{ label: string; path: string; formType: FormType; title
   { label: '多步草稿表单', path: '/forms/multistep', formType: 'multistep', title: '算法工程师（校招）' },
 ];
 
+const REAL_PILOT_TARGET = {
+  apply_url: 'https://aihuanxin.cn/honghu/#/practiceApply?id=2130930977235935233',
+  company_name: '中国移动',
+  title: '“焕新·鸿鹄”2027 研学冬令营（寒假线上实习）',
+  form_type: 'standard' as FormType,
+};
+
 export function CreateTaskModal({
   open,
   onClose,
@@ -43,6 +50,7 @@ export function CreateTaskModal({
   const [submitting, setSubmitting] = useState(false);
   const [duplicate, setDuplicate] = useState<DuplicateState | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [riskConfirmed, setRiskConfirmed] = useState(false);
   const inFlightRef = useRef(false);
   const attemptRef = useRef<IdempotencyAttempt | null>(null);
   const lastValuesRef = useRef<CreateTaskFormValues | null>(null);
@@ -58,6 +66,12 @@ export function CreateTaskModal({
       title: item.title,
       form_type: item.formType,
     });
+    setDuplicate(null);
+    setErrorText(null);
+  };
+
+  const applyRealPilotTarget = () => {
+    form.setFieldsValue(REAL_PILOT_TARGET);
     setDuplicate(null);
     setErrorText(null);
   };
@@ -86,6 +100,7 @@ export function CreateTaskModal({
         attemptRef.current = null;
         lastValuesRef.current = null;
         setDuplicate(null);
+        setRiskConfirmed(false);
         form.resetFields();
         void queryClient.invalidateQueries({ queryKey: ['tasks'] });
         void queryClient.invalidateQueries({ queryKey: queryKeys.jobs });
@@ -114,6 +129,7 @@ export function CreateTaskModal({
     if (inFlightRef.current) return;
     setDuplicate(null);
     setErrorText(null);
+    setRiskConfirmed(false);
     form.resetFields();
     attemptRef.current = null;
     lastValuesRef.current = null;
@@ -160,12 +176,31 @@ export function CreateTaskModal({
           htmlType="submit"
           form="ag-create-task-form"
           loading={submitting}
-          disabled={Boolean(duplicate)}
+          disabled={Boolean(duplicate) || (env?.realSitePilot === true && !riskConfirmed)}
         >
           创建任务
         </Button>,
       ]}
     >
+      {env?.realSitePilot && !demoBase ? (
+        <Alert
+          style={{ marginBottom: 16 }}
+          type="warning"
+          showIcon
+          message="真实站点试验模式"
+          description={
+            <div>
+              <div>
+                首轮仅开放中国移动“焕新·鸿鹄”冬令营与招商局集团招聘官网（aihuanxin.cn / cmhk.zhiye.com）。请仅使用本人账号；登录与验证码由你本人在可见浏览器中完成；到达提交、报名或发送消息前会暂停，由你确认。
+              </div>
+              <Button size="small" style={{ marginTop: 8 }} onClick={applyRealPilotTarget}>
+                填入中国移动冬令营
+              </Button>
+            </div>
+          }
+        />
+      ) : null}
+
       {demoBase ? (
         <div className="ag-demo-box">
           <div className="ag-demo-box-title">本地演示环境 · Mock ATS</div>
@@ -194,6 +229,17 @@ export function CreateTaskModal({
           if (duplicate) setDuplicate(null);
         }}
       >
+        {env?.realSitePilot && !demoBase ? (
+          <Form.Item>
+            <Checkbox
+              checked={riskConfirmed}
+              onChange={(e) => setRiskConfirmed(e.target.checked)}
+            >
+              我已知悉：不绕过验证码或风控，登录由本人完成，提交前由我确认
+            </Checkbox>
+          </Form.Item>
+        ) : null}
+
         <Form.Item
           name="apply_url"
           label="岗位申请链接"

@@ -52,6 +52,8 @@ def test_api_security_idempotency_validation_and_crud(tmp_path: Path) -> None:
         app_data_dir=tmp_path / "app-data",
         max_upload_bytes=128 * 1024,
         sse_heartbeat_seconds=0.1,
+        real_site_pilot=True,
+        real_site_allowed_origins=("https://careers.xinghai.example",),
     )
     runtime = AppRuntime(
         config=cfg,
@@ -537,7 +539,11 @@ def test_idempotency_key_concurrent_same_key_creates_exactly_one_task(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Concurrent same-key POSTs execute the side effect once and replay the same result."""
-    cfg = AppConfig(app_data_dir=tmp_path / "app-data")
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "app-data",
+        real_site_pilot=True,
+        real_site_allowed_origins=("https://careers.example.invalid",),
+    )
     runtime = AppRuntime(
         config=cfg, keyring_store=InMemoryKeyringStore(), allow_explicit_loopback=False
     )

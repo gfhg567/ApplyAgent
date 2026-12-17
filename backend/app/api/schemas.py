@@ -49,6 +49,14 @@ class ProfileFieldPatchRequest(StrictModel):
     expires_at: str | None = None
 
 
+class ProfileFieldUpsertRequest(StrictModel):
+    field_key: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$", max_length=64)
+    entity_key: str = Field(default="self", pattern=r"^[a-z][a-z0-9_]{0,31}$", max_length=32)
+    value: str = Field(min_length=1, max_length=4000)
+    sensitivity: SensitivityLevel = SensitivityLevel.PUBLIC
+    expires_at: str | None = None
+
+
 class ProfileRevisionConfirmRequest(StrictModel):
     revision_id: str = Field(min_length=1, max_length=120)
 

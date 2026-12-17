@@ -113,6 +113,21 @@ class HybridLangGraphAgent:
         fallback_key = el.name_attr or el.label or el.element_id
         return fallback_key, None
 
+    def _semantic_field_key(
+        self, obs: PageObservation, el: ObservedElement
+    ) -> tuple[str, str | None]:
+        field_key, default_ref = self._resolve_semantic(el)
+        label = (el.label or "").strip()
+        if self._config.real_site_pilot and label:
+            count = sum(
+                1
+                for item in obs.elements
+                if item.visible and not item.disabled and (item.label or "").strip() == label
+            )
+            if count > 1:
+                return f"{field_key}#{el.element_id}", None
+        return field_key, default_ref
+
     def _lookup_value_ref(
         self, task_id: str, field_key: str, default_ref: str | None
     ) -> str | None:
@@ -212,9 +227,16 @@ class HybridLangGraphAgent:
         missing_known_required: tuple[str, str] | None = None
 
         for el in obs.elements:
-            if not el.visible or el.disabled or el.is_submit_like:
+            if el.disabled or el.is_submit_like:
+                continue
+            label = (el.label or "").strip()
+            # Hidden Phoenix/Beisen file inputs live inside visible form items.
+            if not el.visible and not (el.role == "file_input" and label):
                 continue
             if el.role in ("button", "link"):
+                continue
+            # Site-level search box is not an application field.
+            if el.role == "textbox" and "搜索" in label:
                 continue
 
             # Agreement checkbox
@@ -235,7 +257,9 @@ class HybridLangGraphAgent:
                     )
                 continue
 
-            field_key, default_ref = self._resolve_semantic(el)
+            # Duplicate labels in complex ATS forms (姓名/学历/开始时间/...) must not be
+            # auto-filled from a single profile fact; ask the human for each occurrence.
+            field_key, default_ref = self._semantic_field_key(obs, el)
 
             if el.role == "file_input" and el.filled:
                 continue
@@ -283,47 +307,36 @@ class HybridLangGraphAgent:
                         False,
                         None,
                     )
+                if self._config.real_site_pilot:
+                    # Upload controls without an approved attachment are left for the human.
+                    continue
                 has_unmapped_unfilled = True
                 if el.required and missing_known_required is None:
                     missing_known_required = (field_key, el.label)
                 continue
 
-            # Known semantic key in field_map
+            # Known semantic key in field_map vs. previously supplied task-scoped human answer.
+            val_ref: str | None = None
             if default_ref is not None:
                 val_ref = self._lookup_value_ref(task_id, field_key, default_ref)
                 if val_ref is None:
                     if el.required and missing_known_required is None:
-                        missing_known_required = (field_key, el.label)
+                        missing_known_required = (field_key, label or el.element_id)
                     continue
-
-                if el.role == "combobox":
-                    target_val = self._resolver.resolve_field(val_ref).value
-                    matched = next(
-                        (
-                            opt
-                            for opt in el.options
-                            if opt.label == target_val or opt.label in target_val or target_val in opt.label
-                        ),
-                        None,
-                    )
-                    if matched is None:
+            else:
+                val_ref = self._lookup_value_ref(task_id, field_key, None)
+                if val_ref is None:
+                    if self._config.real_site_pilot:
+                        # Optional unknown fields stay blank; do not flood the model with pages.
+                        if el.required and missing_known_required is None:
+                            missing_known_required = (field_key, label or el.element_id)
+                    else:
+                        has_unmapped_unfilled = True
                         if el.required and missing_known_required is None:
                             missing_known_required = (field_key, el.label)
-                        continue
-                    return (
-                        SelectToolCall(
-                            tool="select",
-                            arguments=SelectArgs(
-                                observation_id=obs.observation_id,
-                                element_id=el.element_id,
-                                option_id=matched.option_id,
-                            ),
-                            rationale=f"选择已知下拉字段 {field_key}",
-                        ),
-                        False,
-                        None,
-                    )
+                    continue
 
+            if el.input_type in ("custom_select", "custom_radio"):
                 return (
                     FillToolCall(
                         tool="fill",
@@ -332,16 +345,53 @@ class HybridLangGraphAgent:
                             element_id=el.element_id,
                             value_ref=val_ref,
                         ),
-                        rationale=f"填写已知确认字段 {field_key}",
+                        rationale=f"选择自定义控件 {field_key}",
                     ),
                     False,
                     None,
                 )
 
-            # Element NOT recognized by deterministic field_map -> candidate for LLM planner
-            has_unmapped_unfilled = True
-            if el.required and missing_known_required is None:
-                missing_known_required = (field_key, el.label)
+            if el.role == "combobox":
+                target_val = self._resolver.resolve_field(val_ref).value
+                matched = next(
+                    (
+                        opt
+                        for opt in el.options
+                        if opt.label == target_val or opt.label in target_val or target_val in opt.label
+                    ),
+                    None,
+                )
+                if matched is None:
+                    if el.required and missing_known_required is None:
+                        missing_known_required = (field_key, label or el.element_id)
+                    continue
+                return (
+                    SelectToolCall(
+                        tool="select",
+                        arguments=SelectArgs(
+                            observation_id=obs.observation_id,
+                            element_id=el.element_id,
+                            option_id=matched.option_id,
+                        ),
+                        rationale=f"选择已知下拉字段 {field_key}",
+                    ),
+                    False,
+                    None,
+                )
+
+            return (
+                FillToolCall(
+                    tool="fill",
+                    arguments=FillArgs(
+                        observation_id=obs.observation_id,
+                        element_id=el.element_id,
+                        value_ref=val_ref,
+                    ),
+                    rationale=f"填写已知确认字段 {field_key}",
+                ),
+                False,
+                None,
+            )
 
         return None, has_unmapped_unfilled, missing_known_required
 
@@ -401,7 +451,8 @@ class HybridLangGraphAgent:
         if state["no_progress_count"] >= self._config.max_no_progress_steps:
             return {"last_error_code": "NO_PROGRESS", "next_route": "stop_failed"}
 
-        obs = self._tools.observe()
+        # Wait briefly if a SPA is re-rendering after navigation or human takeover.
+        obs = self._tools.observe_settled(timeout_ms=4000 if not state["navigated"] else 3000)
         self._live_obs[task.id] = obs
 
         # Record already-uploaded file attachment ref if present on page
@@ -458,8 +509,10 @@ class HybridLangGraphAgent:
                 "next_route": "execute",
             }
 
-        # 2. Pluggable sanitized LLM Planner for unmapped/complex elements (08_Agent §7 / A01 / A02)
-        if has_unmapped and self._provider is not None:
+        # 2. Pluggable sanitized LLM Planner for unmapped/complex elements (08_Agent §7 / A01 / A02).
+        # Real-site pilot uses deterministic known-field fills + human interrupts only; whole-page
+        # planning was unreliable on large Beisen forms and must not block basic filling.
+        if has_unmapped and self._provider is not None and not self._config.real_site_pilot:
             ctx = self._context_builder.build(
                 task_id=task.id,
                 job_title=task.job_ref,
@@ -545,6 +598,15 @@ class HybridLangGraphAgent:
                 "next_route": "human",
             }
 
+        # Never treat an unrecognized/empty page as ready for review.
+        if obs.page_kind == PageKind.UNKNOWN and not any(el.visible for el in obs.elements):
+            return {
+                "last_error_code": "PAGE_NOT_RECOGNIZED",
+                "last_tool_status": "error",
+                "last_tool_code": "PAGE_NOT_RECOGNIZED",
+                "next_route": "stop_failed",
+            }
+
         # 4. All required fields satisfied -> advance multi-step or enter review
         ready_ok, _ = verify_ready_for_review(obs)
         if ready_ok:
@@ -584,21 +646,27 @@ class HybridLangGraphAgent:
         if isinstance(plan, ObserveToolCall):
             return {"action_budget": state["action_budget"] - 1, "next_route": "observe"}
 
-        # Determine journal metadata
+        # Determine journal metadata (field_progress key MUST match planner's semantic key).
         field_key = "action"
         field_ref: str | None = None
         if isinstance(plan, FillToolCall):
             el = next((e for e in obs.elements if e.element_id == plan.arguments.element_id), None)
-            field_key = (el.name_attr or el.element_id) if el else plan.arguments.element_id
+            field_key = (
+                self._semantic_field_key(obs, el)[0] if el is not None else plan.arguments.element_id
+            )
             field_ref = plan.arguments.value_ref
             op = "fill"
         elif isinstance(plan, SelectToolCall):
             el = next((e for e in obs.elements if e.element_id == plan.arguments.element_id), None)
-            field_key = (el.name_attr or el.element_id) if el else plan.arguments.element_id
+            field_key = (
+                self._semantic_field_key(obs, el)[0] if el is not None else plan.arguments.element_id
+            )
             op = "select"
         elif isinstance(plan, UploadToolCall):
             el = next((e for e in obs.elements if e.element_id == plan.arguments.element_id), None)
-            field_key = (el.name_attr or el.element_id) if el else plan.arguments.element_id
+            field_key = (
+                self._semantic_field_key(obs, el)[0] if el is not None else plan.arguments.element_id
+            )
             field_ref = plan.arguments.attachment_ref
             op = "upload"
         elif isinstance(plan, ClickToolCall):
@@ -610,10 +678,9 @@ class HybridLangGraphAgent:
             op = "navigate"
         elif isinstance(plan, VerifyFieldToolCall):
             el = next((e for e in obs.elements if e.element_id == plan.arguments.element_id), None)
-            if el is not None:
-                field_key, _ = self._resolve_semantic(el)
-            else:
-                field_key = plan.arguments.element_id
+            field_key = (
+                self._semantic_field_key(obs, el)[0] if el is not None else plan.arguments.element_id
+            )
             field_ref = plan.arguments.value_ref
             op = "verify_field"
         else:
@@ -899,9 +966,14 @@ class HybridLangGraphAgent:
         elif task.state != TaskState.RUNNING:
             return ExecutionOutcome(task=task)
 
+        action_budget = (
+            max(self._config.max_actions_per_page, 200)
+            if self._config.real_site_pilot
+            else self._config.max_actions_per_page
+        )
         lg_config = {
             "configurable": {"thread_id": task.thread_id},
-            "recursion_limit": max(50, self._config.max_actions_per_page * 6),
+            "recursion_limit": max(50, action_budget * 6),
         }
         snapshot = self._graph.get_state(lg_config)
         # Only a real persisted interrupt() may be resumed via Command(resume=...).
@@ -926,7 +998,7 @@ class HybridLangGraphAgent:
             init_state = initial_agent_state(
                 task_id=task.id,
                 thread_id=task.thread_id,
-                action_budget=self._config.max_actions_per_page,
+                action_budget=action_budget,
                 navigated=not navigate_on_start,
             )
             result = self._graph.invoke(init_state, config=lg_config)

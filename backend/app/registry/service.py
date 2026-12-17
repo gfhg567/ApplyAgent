@@ -48,7 +48,14 @@ def normalize_apply_url(url: str, *, allow_loopback: bool = False) -> tuple[str,
     )
     query_str = urlencode(kept_params)
     path = parsed.path or "/"
-    normalized = f"{origin}{path}" + (f"?{query_str}" if query_str else "")
+    fragment = parsed.fragment
+    if fragment and any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in fragment):
+        raise PolicyDeniedError(
+            "URL fragment contains unsafe whitespace/control characters",
+            code="INVALID_URL",
+        )
+    hash_part = f"#{fragment}" if fragment else ""
+    normalized = f"{origin}{path}" + (f"?{query_str}" if query_str else "") + hash_part
     return origin, normalized
 
 

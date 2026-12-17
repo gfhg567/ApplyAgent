@@ -140,12 +140,22 @@ class AppRuntime:
         if ref and not ref.startswith("fixture:") and ref != "live:default":
             try:
                 rv = self.profile.get_resume_version(ref)
-                return build_live_field_map(str(rv["vault_ref"]))
+                field_map = build_live_field_map(str(rv["vault_ref"]))
             except Exception:
-                return build_live_field_map("")
-        if ref == "live:default":
-            return build_live_field_map("")
-        return None
+                field_map = build_live_field_map("")
+        elif ref == "live:default":
+            field_map = build_live_field_map("")
+        else:
+            return None
+        try:
+            photo = self.profile.get_confirmed_value("photo", entity_key="self")
+        except Exception:
+            photo = None
+        if photo is not None and str(photo[0]).startswith("vault:attachment:"):
+            photo_ref = str(photo[0])
+            field_map["证件照"] = ("photo", photo_ref)
+            field_map["证件照附件"] = ("photo", photo_ref)
+        return field_map
 
     def register_task_urls(self, task_id: str, apply_url: str) -> str:
         """Register the task's approved apply_url and origin /applications check URL in resolver."""

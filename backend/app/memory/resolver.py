@@ -15,7 +15,14 @@ from backend.app.policy.fixtures import (
 from backend.app.policy.redaction import RedactionGuard
 from backend.app.vault.service import PrivateVaultService
 
-_EDUCATION_KEYS = {"university", "major", "degree", "graduation_date"}
+_EDUCATION_KEYS = {
+    "university",
+    "major",
+    "degree",
+    "academic_degree",
+    "study_form",
+    "graduation_date",
+}
 
 
 def build_live_field_map(resume_attachment_ref: str) -> dict[str, tuple[str, str]]:
@@ -25,14 +32,31 @@ def build_live_field_map(resume_attachment_ref: str) -> dict[str, tuple[str, str
         ("phone", "手机号"),
         ("email", "邮箱"),
         ("id_number", "身份证号"),
+        ("gender", "性别"),
+        ("birth_date", "出生日期"),
+        ("id_type", "证件类型"),
+        ("ethnicity", "民族"),
+        ("political_status", "政治面貌"),
+        ("marital_status", "婚姻状况"),
+        ("native_place", "籍贯"),
+        ("birth_place", "出生地"),
+        ("nationality", "国籍"),
+        ("address", "通讯地址"),
+        ("wechat", "微信号"),
+        ("emergency_contact_name", "紧急联系人"),
+        ("emergency_contact_phone", "紧急联系电话"),
         ("university", "毕业院校"),
         ("major", "专业"),
         ("degree", "最高学历"),
+        ("academic_degree", "最高学位"),
+        ("study_form", "学习形式"),
         ("graduation_date", "毕业时间"),
         ("preferred_city", "意向城市"),
         ("track", "申请方向"),
         ("subtrack", "细分岗位"),
         ("summary", "自我评价"),
+        ("hobbies", "兴趣爱好"),
+        ("offer_status", "手头Offer情况"),
         ("available_date", "可到岗时间"),
         ("expected_salary", "期望薪资"),
     ]
@@ -41,6 +65,22 @@ def build_live_field_map(resume_attachment_ref: str) -> dict[str, tuple[str, str
         ref = f"live:{key}"
         mapping[key] = (key, ref)
         mapping[zh_label] = (key, ref)
+    # Common Beisen/Phoenix portal label aliases mapped onto confirmed profile keys.
+    aliases = {
+        "证件号码": "id_number",
+        "最高学历": "degree",
+        "学历": "degree",
+        "最高学位": "academic_degree",
+        "学位": "academic_degree",
+        "婚否": "marital_status",
+        "学校名称": "university",
+        "专业名称": "major",
+        "意向工作地点": "preferred_city",
+        "预计可到岗日期": "available_date",
+        "期望税前年薪（万元）": "expected_salary",
+    }
+    for zh_alias, key in aliases.items():
+        mapping[zh_alias] = (key, f"live:{key}")
     mapping["resume_file"] = ("resume_file", resume_attachment_ref)
     mapping["简历附件"] = ("resume_file", resume_attachment_ref)
     return mapping

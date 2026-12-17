@@ -340,10 +340,12 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 39 &&
+    security.bridgeKeys.length === 41 &&
       security.bridgeKeys.includes('getLlmSettings') &&
       security.bridgeKeys.includes('updateLlmSettings') &&
       security.bridgeKeys.includes('testLlmConnection') &&
+      security.bridgeKeys.includes('upsertProfileField') &&
+      security.bridgeKeys.includes('uploadProfilePhoto') &&
       security.bridgeKeys.includes('startTaskEvents') &&
       security.bridgeKeys.includes('continueTakeover') &&
       security.bridgeKeys.includes('openTakeoverWindow') &&

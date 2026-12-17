@@ -78,10 +78,18 @@ function registerAppProtocol(rendererDir: string, realRoot: string): void {
 }
 
 const localMock = process.argv.includes('--local-mock') || process.env.APPLYAGENT_MOCK_ATS === '1';
+const realSitePilot =
+  process.argv.includes('--real-site-pilot') || process.env.APPLYAGENT_REAL_SITE_PILOT === '1';
 const visibleBrowser =
-  process.argv.includes('--visible-browser') || process.env.APPLYAGENT_HEADED === '1';
+  realSitePilot || process.argv.includes('--visible-browser') || process.env.APPLYAGENT_HEADED === '1';
 if (visibleBrowser) {
   process.env.APPLYAGENT_HEADED = '1';
+}
+if (realSitePilot) {
+  process.env.APPLYAGENT_REAL_SITE_PILOT = '1';
+  if (!process.env.APPLYAGENT_BROWSER_PROFILE) {
+    process.env.APPLYAGENT_BROWSER_PROFILE = 'real-pilot';
+  }
 }
 
 // The workbench is DOM/CSS only; software rendering is stable on headless/RDP Windows sessions.
@@ -181,6 +189,7 @@ if (!app.requestSingleInstanceLock()) {
         mode: localMock ? 'local-mock' : 'production',
         mockAtsBaseUrl: null,
         visibleBrowser,
+        realSitePilot,
       };
 
       runtimeManager = new LocalRuntimeManager({ repoRoot, dataDir });

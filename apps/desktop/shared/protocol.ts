@@ -92,6 +92,7 @@ export interface AppEnvironment {
   mode: 'production' | 'local-mock';
   mockAtsBaseUrl: string | null;
   visibleBrowser?: boolean;
+  realSitePilot?: boolean;
 }
 
 // --- Companies & Jobs ---
@@ -275,6 +276,20 @@ export interface PatchFieldResult {
   version: number;
   status: string;
   sensitivity: string;
+}
+
+export interface UpsertFieldInput {
+  field_key: string;
+  entity_key?: string;
+  value: string;
+  sensitivity?: SensitivityLevel;
+  expires_at?: string | null;
+}
+
+export interface UploadProfilePhotoResult extends PatchFieldResult {
+  display_name: string;
+  mime: string;
+  size_bytes: number;
 }
 
 // --- Memories ---
@@ -511,6 +526,8 @@ export interface ApplyAgentBridge {
   confirmProfileRevision(revisionId: string): Promise<ApiResult<ConfirmRevisionResult>>;
   listProfileFields(scope?: string): Promise<ApiResult<{ items: ProfileField[] }>>;
   patchProfileField(fieldId: string, input: PatchFieldInput): Promise<ApiResult<PatchFieldResult>>;
+  upsertProfileField(input: UpsertFieldInput): Promise<ApiResult<PatchFieldResult>>;
+  uploadProfilePhoto(input: UploadResumeInput): Promise<ApiResult<UploadProfilePhotoResult>>;
 
   listMemories(params?: MemoryListParams): Promise<ApiResult<Paginated<MemoryEntry>>>;
   createMemory(input: MemoryCreateInput): Promise<ApiResult<{ outcome: string; memory: MemoryEntry }>>;
@@ -580,6 +597,8 @@ export const IPC = {
   profileConfirmRevision: 'ag:profile.confirmRevision',
   profileListFields: 'ag:profile.listFields',
   profilePatchField: 'ag:profile.patchField',
+  profileUpsertField: 'ag:profile.upsertField',
+  profileUploadPhoto: 'ag:profile.uploadPhoto',
   memoriesList: 'ag:memories.list',
   memoriesCreate: 'ag:memories.create',
   memoriesGet: 'ag:memories.get',

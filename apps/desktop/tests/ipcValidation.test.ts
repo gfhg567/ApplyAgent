@@ -90,7 +90,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(39);
+    expect(channels).toHaveLength(41);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -279,6 +279,33 @@ describe('IPC malicious / out-of-range / oversized input rejection', () => {
       value: 'ok',
       expected_revision: 0,
       sensitivity: 'evil',
+    });
+    await expectInvalid(h, IPC.profileUpsertField, { field_key: '../bad', value: 'x' });
+    await expectInvalid(h, IPC.profileUpsertField, { field_key: 'BadKey', value: 'x' });
+    await expectInvalid(h, IPC.profileUpsertField, { field_key: 'ethnicity', value: '' });
+    await expectInvalid(h, IPC.profileUpsertField, {
+      field_key: 'ethnicity',
+      value: 'x'.repeat(4001),
+    });
+    await expectInvalid(h, IPC.profileUpsertField, {
+      field_key: 'ethnicity',
+      value: '汉族',
+      sensitivity: 'evil',
+    });
+    await expectInvalid(h, IPC.profileUpsertField, {
+      field_key: 'ethnicity',
+      entity_key: '../x',
+      value: '汉族',
+    });
+    await expectInvalid(h, IPC.profileUploadPhoto, {
+      fileName: 'photo.pdf',
+      mimeType: 'application/pdf',
+      bytes: BYTES,
+    });
+    await expectInvalid(h, IPC.profileUploadPhoto, {
+      fileName: 'photo.png',
+      mimeType: 'image/png',
+      bytes: new Uint8Array(0),
     });
 
     // registry

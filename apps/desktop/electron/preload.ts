@@ -31,6 +31,8 @@ const CH = {
   profileConfirmRevision: 'ag:profile.confirmRevision',
   profileListFields: 'ag:profile.listFields',
   profilePatchField: 'ag:profile.patchField',
+  profileUpsertField: 'ag:profile.upsertField',
+  profileUploadPhoto: 'ag:profile.uploadPhoto',
   memoriesList: 'ag:memories.list',
   memoriesCreate: 'ag:memories.create',
   memoriesGet: 'ag:memories.get',
@@ -102,6 +104,8 @@ const api: ApplyAgentBridge = {
   confirmProfileRevision: (revisionId) => invoke(CH.profileConfirmRevision, revisionId),
   listProfileFields: (scope) => invoke(CH.profileListFields, scope),
   patchProfileField: (fieldId, input) => invoke(CH.profilePatchField, fieldId, input),
+  upsertProfileField: (input) => invoke(CH.profileUpsertField, input),
+  uploadProfilePhoto: (input) => invoke(CH.profileUploadPhoto, input),
 
   listMemories: (params) => invoke(CH.memoriesList, params ?? {}),
   createMemory: (input) => invoke(CH.memoriesCreate, input),

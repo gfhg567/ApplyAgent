@@ -34,6 +34,7 @@ from backend.app.api.schemas import (
     MemoryCreateRequest,
     MemoryPatchRequest,
     ProfileFieldPatchRequest,
+    ProfileFieldUpsertRequest,
     ProfileRevisionConfirmRequest,
     ReviewApproveRequest,
     TaskCreateRequest,
@@ -51,9 +52,11 @@ from backend.app.domain.exceptions import (
     RevisionConflictError,
     VaultUnavailableError,
 )
+from backend.app.domain.models import SensitivityLevel
 from backend.app.domain.state_machine import TaskState
 from backend.app.memory.memory_service import MemoryEntryRecord
 from backend.app.persistence.idempotency import compute_request_digest
+from backend.app.policy.gateway import is_private_or_loopback_host
 from backend.app.persistence.repositories import TaskEventRecord, TaskRecord
 from backend.app.registry.service import CompanyRecord, JobRecord, normalize_apply_url
 
@@ -247,6 +250,23 @@ def _validate_upload_bytes(
         raise PolicyDeniedError("JPEG magic bytes mismatch", code="UNSUPPORTED_FILE")
     _ = filename
     return mime
+
+
+def _enforce_real_site_pilot_policy(runtime: AppRuntime, origin: str) -> None:
+    """Default-deny real sites; only exact allowlisted origins when pilot mode is explicitly on."""
+    host = (urlsplit(origin).hostname or "").lower()
+    if is_private_or_loopback_host(host):
+        return
+    if not runtime.config.real_site_pilot:
+        raise PolicyDeniedError(
+            "真实站点试验模式未开启；当前仅允许本地模拟站点。",
+            code="POLICY_DENIED",
+        )
+    if origin not in runtime.config.real_site_allowed_origins:
+        raise PolicyDeniedError(
+            f"该真实站点不在首轮试点白名单内，暂不允许访问：{origin}",
+            code="POLICY_DENIED",
+        )
 
 
 def _derive_application_key(apply_url: str, fallback_job_id: str) -> str:
@@ -513,6 +533,69 @@ def create_app(
         items = runtime.profile.list_fields(entity_key=scope)
         return {"items": items}
 
+    @app.post("/api/v1/profile/fields", status_code=201)
+    def upsert_profile_field(req: ProfileFieldUpsertRequest):
+        rev = runtime.profile.upsert_confirmed_field(
+            field_key=req.field_key,
+            entity_key=req.entity_key,
+            value=req.value,
+            sensitivity=req.sensitivity,
+            source_type="user_confirmed",
+            source_ref="api:user_edit",
+            expires_at=req.expires_at,
+        )
+        return {
+            "field_id": rev.field_id,
+            "revision_id": rev.id,
+            "field_key": rev.field_key,
+            "entity_key": rev.entity_key,
+            "version": rev.version,
+            "status": rev.status,
+            "sensitivity": rev.sensitivity.value,
+        }
+
+    @app.post("/api/v1/profile/photo", status_code=201)
+    async def upload_profile_photo(file: UploadFile = File(...)):
+        data = await file.read()
+        mime = _validate_upload_bytes(
+            data,
+            content_type=file.content_type or "",
+            filename=file.filename or "photo",
+            config=runtime.config,
+            require_pdf=False,
+        )
+        if mime not in ("image/png", "image/jpeg"):
+            raise PolicyDeniedError(
+                "Profile photo must be PNG or JPEG image",
+                code="UNSUPPORTED_FILE",
+            )
+        att = runtime.vault.store_attachment(
+            data=data,
+            display_name=Path(file.filename or "photo").name,
+            mime=mime,
+            purpose="profile_photo",
+        )
+        rev = runtime.profile.upsert_confirmed_field(
+            field_key="photo",
+            entity_key="self",
+            value=att.vault_ref,
+            sensitivity=SensitivityLevel.SECRET,
+            source_type="user_confirmed",
+            source_ref="api:photo_upload",
+        )
+        return {
+            "field_id": rev.field_id,
+            "revision_id": rev.id,
+            "field_key": rev.field_key,
+            "entity_key": rev.entity_key,
+            "version": rev.version,
+            "status": rev.status,
+            "sensitivity": rev.sensitivity.value,
+            "display_name": att.display_name,
+            "mime": att.mime,
+            "size_bytes": att.size_bytes,
+        }
+
     @app.patch("/api/v1/profile/fields/{field_id}")
     def patch_profile_field(field_id: str, req: ProfileFieldPatchRequest):
         rev = runtime.profile.update_field_by_id(
@@ -652,6 +735,7 @@ def create_app(
             origin, _ = normalize_apply_url(
                 req.apply_url, allow_loopback=runtime.allow_explicit_loopback
             )
+            _enforce_real_site_pilot_policy(runtime, origin)
             if req.resume_version_id:
                 # Validate the referenced resume version exists (404 RESOURCE_NOT_FOUND otherwise)
                 runtime.profile.get_resume_version(req.resume_version_id)
@@ -764,6 +848,12 @@ def create_app(
 
     @app.post("/api/v1/tasks/{task_id}/retry", status_code=202)
     def retry_task(task_id: str, req: ExpectedRevisionRequest):
+        task = runtime.store.get_task(task_id)
+        try:
+            job = runtime.registry.get_job(task.job_ref)
+            runtime.register_task_urls(task.id, job.apply_url)
+        except ApplyAgentError:
+            pass
         updated = runtime.worker.request_retry(
             task_id, expected_revision=req.expected_revision
         )
@@ -1161,6 +1251,7 @@ def main() -> None:
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--browser-profile", default=None)
     parser.add_argument("--allow-loopback-jobs", action="store_true")
+    parser.add_argument("--real-site-pilot", action="store_true")
     args = parser.parse_args()
 
     if args.host not in ("127.0.0.1", "localhost"):
@@ -1172,6 +1263,7 @@ def main() -> None:
         api_port=args.port,
         headless=not args.headed,
         persistent_browser_profile=args.browser_profile,
+        real_site_pilot=args.real_site_pilot,
     )
     runtime = AppRuntime(
         config=cfg,

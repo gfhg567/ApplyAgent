@@ -232,6 +232,7 @@ export class LocalRuntimeManager {
       this.dataDir,
     ];
     if (localMock) args.push('--allow-loopback-jobs');
+    if (process.env.APPLYAGENT_REAL_SITE_PILOT === '1') args.push('--real-site-pilot');
     if (process.env.APPLYAGENT_HEADED === '1') args.push('--headed');
     const browserProfile = process.env.APPLYAGENT_BROWSER_PROFILE;
     if (browserProfile && /^[a-z0-9][a-z0-9-]{0,31}$/.test(browserProfile)) {

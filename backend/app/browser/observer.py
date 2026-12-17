@@ -33,7 +33,7 @@ _EXTRACT_JS = r"""
   if (assignUid && typeof window.__aaUidCounter !== 'number') {
     window.__aaUidCounter = 0;
   }
-  const selector = 'input:not([type="hidden"]), textarea, select, button, a[href]';
+  const selector = 'input:not([type="hidden"]), textarea, select, button, a[href], .phoenix-radio-group';
   const nodes = Array.from(document.querySelectorAll(selector));
 
   function isVisible(el) {
@@ -46,6 +46,15 @@ _EXTRACT_JS = r"""
   function findLabel(el) {
     const aria = el.getAttribute('aria-label');
     if (aria && aria.trim()) return aria.trim();
+    if (el.closest) {
+      const formItem = el.closest('.form-item');
+      if (formItem) {
+        const formLabel = formItem.querySelector('.form-item__title .form-item__text, .form-item__text');
+        if (formLabel && formLabel.innerText && formLabel.innerText.trim()) {
+          return formLabel.innerText.trim();
+        }
+      }
+    }
     if (el.id) {
       const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
       if (lbl && lbl.innerText.trim()) return lbl.innerText.trim();
@@ -81,11 +90,16 @@ _EXTRACT_JS = r"""
     }
 
     const tag = el.tagName.toLowerCase();
-    const inputType = tag === 'input' || tag === 'button' ? (el.getAttribute('type') || (tag === 'input' ? 'text' : '')).toLowerCase() : null;
+    const phoenixRadioGroup = el.classList && el.classList.contains('phoenix-radio-group');
+    const phoenixSelectInput = tag === 'input' && Boolean(el.closest && el.closest('.phoenix-select'));
+    let inputType = tag === 'input' || tag === 'button' ? (el.getAttribute('type') || (tag === 'input' ? 'text' : '')).toLowerCase() : null;
+    if (phoenixSelectInput) inputType = 'custom_select';
+    if (phoenixRadioGroup) inputType = 'custom_radio';
     const explicitRole = el.getAttribute('role');
     let role = explicitRole;
     if (!role) {
-      if (tag === 'select') role = 'combobox';
+      if (phoenixRadioGroup || phoenixSelectInput) role = 'combobox';
+      else if (tag === 'select') role = 'combobox';
       else if (tag === 'textarea') role = 'textbox';
       else if (tag === 'button') role = 'button';
       else if (tag === 'a') role = 'link';
@@ -109,6 +123,16 @@ _EXTRACT_JS = r"""
           selected: Boolean(opt.selected),
         });
       }
+    } else if (phoenixRadioGroup) {
+      for (const radio of Array.from(el.querySelectorAll('.phoenix-radio'))) {
+        const radioText = (radio.innerText || radio.textContent || '').trim();
+        if (!radioText) continue;
+        options.push({
+          label: radioText,
+          value: radioText,
+          selected: radio.classList.contains('phoenix-radio--checked'),
+        });
+      }
     }
 
     let rawValue = '';
@@ -125,6 +149,13 @@ _EXTRACT_JS = r"""
     } else if (tag === 'select') {
       rawValue = el.value || '';
       filled = rawValue !== '';
+    } else if (phoenixRadioGroup) {
+      const selectedOption = options.find(opt => opt.selected);
+      rawValue = selectedOption ? selectedOption.value : '';
+      filled = Boolean(selectedOption);
+    } else if (phoenixSelectInput) {
+      rawValue = el.value || '';
+      filled = rawValue.trim() !== '';
     } else if (tag === 'input' || tag === 'textarea') {
       rawValue = el.value || '';
       filled = rawValue.trim() !== '';
@@ -147,6 +178,12 @@ _EXTRACT_JS = r"""
       onclickAttr.includes('.submit(')
     );
 
+    const formItemForReq = el.closest && el.closest('.form-item');
+    const formRequired = Boolean(
+      formItemForReq &&
+      formItemForReq.querySelector('.form-item__required, .form-item__title .form-item__required')
+    );
+
     elements.push({
       dom_uid: uid || '',
       tag,
@@ -154,7 +191,7 @@ _EXTRACT_JS = r"""
       name_attr: el.getAttribute('name'),
       label: findLabel(el),
       role,
-      required: Boolean(el.required || el.getAttribute('aria-required') === 'true'),
+      required: Boolean(el.required || el.getAttribute('aria-required') === 'true' || formRequired),
       filled,
       disabled: Boolean(el.disabled),
       visible: isVisible(el),
@@ -171,6 +208,65 @@ _EXTRACT_JS = r"""
     .map(n => (n.innerText || '').trim())
     .filter(Boolean);
 
+  function isVisibleBox(el) {
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  const loginTextRe = /^(登录|登录\s*\/\s*注册|立即登录|登录后报名|登录后申请|请先登录|账号登录|扫码登录)$/;
+  let loginCta = false;
+  for (const el of Array.from(document.querySelectorAll('button, a, [role="button"], div, span'))) {
+    if (el.children.length > 3) continue;
+    const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!loginTextRe.test(txt)) continue;
+    const cls = typeof el.className === 'string' ? el.className : '';
+    const id = el.id || '';
+    const tag = el.tagName.toLowerCase();
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    if (
+      (tag === 'button' || tag === 'a' || role === 'button' || /login|signin|register/i.test(`${cls} ${id}`)) &&
+      isVisibleBox(el)
+    ) {
+      loginCta = true;
+      break;
+    }
+  }
+  const passwordInput = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisibleBox);
+
+  let captchaHint = false;
+  const captchaFieldRe = /(验证码|图形码|校验码|captcha|verification\s*code|verifycode|vcode|smscode)/i;
+  for (const el of Array.from(document.querySelectorAll('input, textarea'))) {
+    if (!isVisibleBox(el)) continue;
+    const meta = [el.getAttribute('placeholder') || '', el.getAttribute('name') || '', el.id || '', findLabel(el) || ''].join(' ');
+    if (captchaFieldRe.test(meta)) {
+      captchaHint = true;
+      break;
+    }
+  }
+  if (!captchaHint) {
+    const captchaNodes = document.querySelectorAll(
+      '[class*="captcha" i], [id*="captcha" i], [class*="slider-verify" i], [class*="verify-slider" i]'
+    );
+    for (const el of Array.from(captchaNodes)) {
+      if (isVisibleBox(el)) {
+        captchaHint = true;
+        break;
+      }
+    }
+  }
+  if (!captchaHint) {
+    for (const el of Array.from(document.querySelectorAll('div, span, p'))) {
+      if (el.children.length > 0) continue;
+      const txt = (el.innerText || el.textContent || '').trim();
+      if (/(拖动滑块|请完成安全验证|滑动验证|人机验证)/.test(txt) && isVisibleBox(el)) {
+        captchaHint = true;
+        break;
+      }
+    }
+  }
+
   const body = document.body;
   const pageKindAttr = body ? (body.getAttribute('data-page-kind') || '') : '';
   const stepAttr = body ? body.getAttribute('data-step') : null;
@@ -184,6 +280,8 @@ _EXTRACT_JS = r"""
     total_steps: totalStepsAttr ? parseInt(totalStepsAttr, 10) : null,
     elements,
     form_errors: formErrors,
+    login_hint: Boolean(loginCta || passwordInput),
+    captcha_hint: captchaHint,
   };
 }
 """
@@ -207,6 +305,8 @@ def _infer_page_kind(
     url_path: str,
     *,
     has_form_inputs: bool = False,
+    login_hint: bool = False,
+    captcha_hint: bool = False,
 ) -> PageKind:
     mapping = {
         "application_form": PageKind.APPLICATION_FORM,
@@ -219,6 +319,14 @@ def _infer_page_kind(
     }
     if page_kind_attr in mapping:
         return mapping[page_kind_attr]
+    if captcha_hint:
+        return PageKind.CAPTCHA
+    route_text = url_path.lower()
+    if login_hint or any(
+        marker in route_text
+        for marker in ("/login", "/signin", "/register", "/passport", "login.html")
+    ):
+        return PageKind.LOGIN
     if "/receipt/" in url_path:
         return PageKind.RECEIPT_PAGE
     if "/applications" in url_path:
@@ -305,9 +413,24 @@ class PageObserver:
             else f"{parsed.scheme}://"
         )
         fingerprint = _compute_structural_fingerprint(raw)
+        # SPA hash routes (e.g. #/practiceApply?id=...) participate in login/route detection.
+        route_text = f"{parsed.path}#{parsed.fragment}"
+        has_visible_form_inputs = any(
+            item["visible"]
+            and not item["disabled"]
+            and item["role"] in ("textbox", "searchbox", "combobox", "file_input")
+            for item in raw["elements"]
+        )
+        page_kind = _infer_page_kind(
+            raw["page_kind_attr"],
+            route_text,
+            has_form_inputs=has_visible_form_inputs,
+            login_hint=bool(raw.get("login_hint")),
+            captcha_hint=bool(raw.get("captcha_hint")),
+        )
         # Login/captcha takeover pages may contain user-typed passwords/verification codes:
         # never capture raw value previews or hashes from them (S05-02 / BOSS-L02).
-        takeover_page = raw["page_kind_attr"] in ("login", "captcha")
+        takeover_page = page_kind in (PageKind.LOGIN, PageKind.CAPTCHA)
 
         elements: list[ObservedElement] = []
         option_raw_values: dict[tuple[str, str], str] = {}
@@ -398,14 +521,9 @@ class PageObserver:
             self._redaction.sanitize_text(err) for err in raw["form_errors"]
         ]
 
-        has_form_inputs = any(
-            el.role in ("textbox", "combobox", "file_input") for el in elements
-        )
         obs = PageObservation(
             observation_id=obs_id,
-            page_kind=_infer_page_kind(
-                raw["page_kind_attr"], parsed.path, has_form_inputs=has_form_inputs
-            ),
+            page_kind=page_kind,
             origin=origin,
             url_path=parsed.path,
             title=self._redaction.sanitize_text(raw["title"]),

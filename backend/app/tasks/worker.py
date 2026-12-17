@@ -435,8 +435,14 @@ class SingleTaskWorker:
         if existing is not None:
             return existing
 
+        allowed_origins = {task.allowed_origin}
+        if (
+            self._config.real_site_pilot
+            and task.allowed_origin in self._config.real_site_allowed_origins
+        ):
+            allowed_origins = set(self._config.real_site_worker_origins)
         policy = PolicyGateway(
-            allowed_origins={task.allowed_origin},
+            allowed_origins=allowed_origins,
             resolver=self._resolver,
             config=self._config,
             allow_explicit_loopback=self._allow_explicit_loopback,

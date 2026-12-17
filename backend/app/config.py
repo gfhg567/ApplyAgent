@@ -4,10 +4,28 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 PROFILE_NAME_PATTERN = r"^[a-z0-9][a-z0-9-]{0,31}$"
 _PROFILE_NAME_RE = re.compile(PROFILE_NAME_PATTERN)
+
+
+def _canonical_https_origin(value: str) -> str:
+    parsed = urlsplit(value.strip())
+    if (
+        parsed.scheme.lower() != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in ("", "/")
+    ):
+        raise ValueError(f"Real-site pilot origin must be a bare https origin: {value!r}")
+    port = parsed.port or 443
+    return f"https://{parsed.hostname.lower()}:{port}"
 
 
 class AppConfig(BaseModel):
@@ -39,6 +57,29 @@ class AppConfig(BaseModel):
     persistent_browser_profile: str | None = Field(default=None)
     browser_profiles_dirname: str = Field(default="browser-profiles", min_length=1, max_length=64)
 
+    # Sprint 05 real-site pilot: default OFF; exact https origin allowlist for chosen targets.
+    real_site_pilot: bool = Field(default=False)
+    real_site_allowed_origins: tuple[str, ...] = Field(
+        default=(
+            "https://aihuanxin.cn:443",
+            "https://cmhk.zhiye.com:443",
+        ),
+        max_length=20,
+    )
+    # Static/API support origins needed by allowlisted target pages (never valid as job URLs).
+    real_site_resource_origins: tuple[str, ...] = Field(
+        default=(
+            "https://acdn.bstatics.com:443",
+            "https://portal-oss.zhiye.com:443",
+            "https://stcms.beisen.com:443",
+            "https://tara-frontend.italent.cn:443",
+            "https://const.italent.cn:443",
+            "https://tcdn.bstatics.com:443",
+            "https://clouddfiles2.italent.cn:443",
+        ),
+        max_length=30,
+    )
+
     @field_validator("persistent_browser_profile")
     @classmethod
     def _validate_profile_name(cls, value: str | None) -> str | None:
@@ -49,6 +90,21 @@ class AppConfig(BaseModel):
                 f"Invalid browser profile name '{value}': use lowercase letters, digits or '-' (max 32 chars)"
             )
         return value
+
+    @field_validator("real_site_allowed_origins")
+    @classmethod
+    def _validate_real_site_origins(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(_canonical_https_origin(v) for v in values))
+
+    @field_validator("real_site_resource_origins")
+    @classmethod
+    def _validate_real_site_resource_origins(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(_canonical_https_origin(v) for v in values))
+
+    @property
+    def real_site_worker_origins(self) -> frozenset[str]:
+        """Exact browser-session whitelist used only while the real-site pilot is enabled."""
+        return frozenset(self.real_site_allowed_origins) | frozenset(self.real_site_resource_origins)
 
     # Action budgets (06_TDD §4 / 08_Agent §10)
     max_actions_per_page: int = Field(default=30, ge=1, le=200)

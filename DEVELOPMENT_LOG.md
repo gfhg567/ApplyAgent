@@ -375,3 +375,21 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 后端全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **91 passed**（273.02s）。
   - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（退出码均 `0`，报告已刷新，敏感泄漏 0）。
 - **遗留问题与边界**：本轮仅本地 Mock ATS 验证模型配置/调用/回退链路，真实模型在真实招聘网站上的效果尚未验证；本机未安装 Ollama，用户需自行安装并拉取本地模型，或在本机「模型设置」页填写云端 API Key 并测试连接（不在对话中提供密钥）；`desktop:demo` 现在默认可见浏览器，但真实 BOSS 仍使用独立 Edge 手动登录 smoke，Playwright 控制浏览器被 BOSS 置空的问题留待 Gate C/扩展架构评估；S05-03（BOSS 最小适配器）与 S05-04（安全隐私审计）仍为 Planned；工作区两个 fixture 历史 EOL 脏标记仍未提交。
+
+### Sprint 05 真实站点试点（中国移动冬令营 / 招商金科北森表单）与个人资料中心（2026-12-17，In Progress）
+
+- **依据**：负责人要求尽快在真实国企实习网申页测试，先后确认「中国长城资产/中国移动冬令营/招商金科 AI 算法实习生（J32187）」；提出「这些信息希望在平台里也可以填写」并批准先做个人资料中心。
+- **真实站点安全底座**（`config.py`、`server.py`、`worker.py`、`browser/tools.py`、`browser/observer.py`、`agent/graph.py`、`policy/gateway.py`、`registry/service.py`）：
+  - `--real-site-pilot` 默认关闭；精确 HTTPS 目标白名单 `aihuanxin.cn`、`cmhk.zhiye.com`，静态/API 资源白名单只放行北森必要域名；任务 URL 保留 SPA `#/practiceApply?id=...` 路由；`desktop:real` 启动可见浏览器 + 独立持久化 profile `real-pilot` + 新建任务风险确认与快捷填入。
+  - Observer 识别真实登录入口/密码框/验证码/滑块、北森 `.form-item__text` 标签与必填标记、Phoenix 自定义下拉/单选组（`custom_select`/`custom_radio`）；空页/未识别页绝不再误入待审核；导航增加 SPA/重定向等待。
+  - 确定性填表优先：已知字段自动填写/核对；自定义下拉与单选组支持点击选项；重复标签（姓名/学历/开始时间等）不误填同一档案值并用唯一键提问；真实站点试点不再把整页交给 LLM，缺失必填逐项人工补充，未匹配可选字段保持空白；`取消报名/取消申请/撤回申请` 纳入禁止普通点击保护。
+  - 修复：动作日志/字段进度统一语义键（避免重复填写死循环）；真实试点动作预算提高；失败任务重试时重新注册任务 URL；`BrowserTools.observe_settled` 支持人工接管后 SPA 重渲染等待。
+- **个人资料中心**（`profile_service.py` 复用版本化字段、`resolver.py`、`runtime.py`、`api/server.py`、`api/schemas.py`、`ProfilePage.tsx`、`protocol.ts`、IPC/preload/validation）：
+  - 新增 `POST /api/v1/profile/fields`（用户补充/更新任意合规资料键）与 `POST /api/v1/profile/photo`（PNG/JPG 证件照加密存 Vault 并把 `vault:attachment:` 引用写入加密 `photo` 资料）；新增 IPC `ag:profile.upsertField`、`ag:profile.uploadPhoto`（通道数 39→41，严格 key/entity/长度/枚举/MIME/大小校验）。
+  - 个人档案页升级为「个人资料中心」：按基本信息/联系方式/教育背景/求职偏好展示可填写目录（性别、出生日期、证件类型/号码、民族、政治面貌、婚姻状况、籍贯、出生地、国籍、通讯地址、微信号、紧急联系人及电话、证件照、最高学历/学位、学习形式、毕业时间、意向城市、可到岗日期、期望薪资、自我评价、兴趣爱好、手头 Offer 等）；支持分类筛选、搜索、未填写补录、敏感项加密保存不回显；保留既有表格行/乐观锁修改流程。
+  - `build_live_field_map` 扩展新资料键与北森标签别名；运行时把已保存证件照附件 ref 映射到「证件照」文件上传；隐藏文件输入在真实试点下允许上传已授权附件。
+- **测试与验证**：
+  - 后端：`.venv\Scripts\python.exe -m pytest -q tests\integration\test_profile_center.py tests\integration\test_real_site_pilot.py tests\integration\test_vault_profile_memory_e2e.py` → **6 passed**；另 `test_real_site_pilot.py + test_langgraph_hybrid_agent.py + login_takeover + policy` 多次回归全绿；`test_api_rest_and_sse.py` 4 passed。
+  - 桌面：`npm --prefix apps/desktop run typecheck` 通过；`npm --prefix apps/desktop run test` **36 passed**；`npm --prefix apps/desktop run build && npm --prefix apps/desktop run test:e2e` 退出码 0 → **PASS**（`bridge methods=41`，个人档案页乐观锁冲突/修改/敏感隐藏与全流程回归通过）。
+  - 真实站点实测：中国移动冬令营登录接管成功并发现账号已有审核中报名记录（未修改/未取消）；招商金科北森页面登录成功，自动核对手机号、更新邮箱、通过自定义下拉选择最高学历/最高学位、按用户确认填写意向工作地点；当前停在「证件号码」人工项，未提交。
+- **遗留问题与下一步**：家庭成员/多段教育实习经历/面试可用时段等结构化资料与附件上传后续补齐；多任务并发调度器与正常浏览器+自研扩展架构待做；北森表单剩余必填项（学习形式、毕业时间、民族、政治面貌、出生地、紧急联系人、家庭成员、证件照等）在资料中心填好后可继续自动复用；真实站点提交仍严格人工确认。

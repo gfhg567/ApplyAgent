@@ -17,7 +17,8 @@ from backend.app.policy.fixtures import (
 
 # Patterns that indicate a final submission action (must NEVER be triggered via ordinary click)
 SUBMIT_TEXT_PATTERN = re.compile(
-    r"(提交|投递|确认申请|完成申请|立即申请|确认提交|submit|apply\s+now|confirm\s+application|final\s+submit)",
+    r"(提交|投递|确认申请|完成申请|立即申请|确认提交|取消报名|取消申请|撤回申请|撤回投递|"
+    r"submit|apply\s+now|confirm\s+application|final\s+submit|cancel\s+application|withdraw\s+application)",
     re.IGNORECASE,
 )
 

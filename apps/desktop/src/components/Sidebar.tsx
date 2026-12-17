@@ -110,7 +110,9 @@ export function Sidebar() {
           <span className={`ag-dot ${healthDot}`} />
           <span>{healthText}</span>
         </div>
-        {env.data?.mode === 'local-mock' ? (
+        {env.data?.realSitePilot ? (
+          <span className="ag-demo-badge">真实站点试验 · 浏览器窗口可见</span>
+        ) : env.data?.mode === 'local-mock' ? (
           <span className="ag-demo-badge">
             {env.data.visibleBrowser ? '本地演示 · 浏览器窗口可见' : '本地演示环境 · Mock ATS'}
           </span>

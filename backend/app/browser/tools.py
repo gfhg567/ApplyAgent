@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Any
 
@@ -19,6 +20,7 @@ from backend.app.domain.models import (
     ClickArgs,
     FillArgs,
     NavigateArgs,
+    PageKind,
     PageObservation,
     SelectArgs,
     ToolResult,
@@ -28,6 +30,10 @@ from backend.app.domain.models import (
 from backend.app.policy.fixtures import FixtureValueResolver
 from backend.app.policy.gateway import PolicyGateway
 from backend.app.policy.redaction import RedactionGuard, sha256_text
+
+
+def _norm_choice(value: str) -> str:
+    return "".join((value or "").split()).lower()
 
 
 class BrowserTools:
@@ -89,6 +95,127 @@ class BrowserTools:
         """Read-only sanitized page observation."""
         return self._observer.observe()
 
+    def _pick_choice(self, target: str, labels: list[str]) -> str | None:
+        norm_target = _norm_choice(target)
+        if not norm_target:
+            return None
+        for label in labels:
+            if _norm_choice(label) == norm_target:
+                return label
+        if len(norm_target) >= 2:
+            for label in labels:
+                norm_label = _norm_choice(label)
+                if norm_target in norm_label or norm_label in norm_target:
+                    return label
+        return None
+
+    def _choose_custom_select(self, locator: Any, target_value: str) -> str:
+        """Open a Phoenix/Beisen custom dropdown and click the best matching option."""
+        page = self._session.page
+        select_root = locator.locator(
+            "xpath=ancestor::div[contains(concat(' ', normalize-space(@class), ' '), ' phoenix-select ')][1]"
+        )
+        target_root = select_root if select_root.count() > 0 else locator
+        try:
+            target_root.click()
+            page.wait_for_timeout(450)
+        except PlaywrightError as exc:
+            raise ApplyAgentError(
+                "CUSTOM_SELECT_FAILED",
+                f"Failed to open custom dropdown: {type(exc).__name__}",
+                retryable=True,
+            ) from exc
+        option_nodes = page.locator("[class*='phoenix-selectList__listItem'], [role='option']")
+        entries: list[tuple[str, Any]] = []
+        for idx in range(min(option_nodes.count(), 120)):
+            opt = option_nodes.nth(idx)
+            try:
+                if not opt.is_visible():
+                    continue
+                text = (opt.inner_text() or "").strip()
+                if text:
+                    entries.append((text, opt))
+            except PlaywrightError:
+                continue
+        match = self._pick_choice(target_value, [text for text, _ in entries])
+        if match is None:
+            try:
+                page.keyboard.press("Escape")
+            except PlaywrightError:
+                pass
+            raise VerificationFailedError(
+                f"Custom dropdown has no matching option for '{target_value}'"
+            )
+        chosen = next(opt for text, opt in entries if text == match)
+        try:
+            chosen.click()
+            page.wait_for_timeout(350)
+        except PlaywrightError as exc:
+            raise ApplyAgentError(
+                "CUSTOM_SELECT_FAILED",
+                f"Failed to choose custom option: {type(exc).__name__}",
+                retryable=True,
+            ) from exc
+        return match
+
+    def _choose_custom_radio(self, locator: Any, target_value: str) -> str:
+        """Click a matching option inside a Phoenix/Beisen custom radio group."""
+        page = self._session.page
+        radios = locator.locator(".phoenix-radio")
+        entries: list[tuple[str, Any]] = []
+        for idx in range(min(radios.count(), 30)):
+            radio = radios.nth(idx)
+            try:
+                if not radio.is_visible():
+                    continue
+                text = (radio.inner_text() or "").strip()
+                if text:
+                    entries.append((text, radio))
+            except PlaywrightError:
+                continue
+        match = self._pick_choice(target_value, [text for text, _ in entries])
+        if match is None:
+            raise VerificationFailedError(
+                f"Custom radio group has no matching option for '{target_value}'"
+            )
+        target = next(radio for text, radio in entries if text == match)
+        try:
+            target.click()
+            page.wait_for_timeout(250)
+        except PlaywrightError as exc:
+            raise ApplyAgentError(
+                "CUSTOM_RADIO_FAILED",
+                f"Failed to choose custom radio option: {type(exc).__name__}",
+                retryable=True,
+            ) from exc
+        checked_text = ""
+        try:
+            checked = locator.locator(".phoenix-radio--checked")
+            if checked.count() > 0:
+                checked_text = (checked.first.inner_text() or "").strip()
+        except PlaywrightError:
+            pass
+        if _norm_choice(checked_text) != _norm_choice(match):
+            raise VerificationFailedError(
+                f"Custom radio selection did not stick for '{match}'"
+            )
+        return match
+
+    def observe_settled(self, timeout_ms: int = 6000) -> PageObservation:
+        """Wait briefly when a client-rendered page is still empty before deciding its kind."""
+        page = self._session.page
+        deadline = time.monotonic() + timeout_ms / 1000
+        obs = self._observer.observe()
+        while obs.page_kind == PageKind.UNKNOWN and not any(el.visible for el in obs.elements):
+            if time.monotonic() >= deadline or page.is_closed():
+                break
+            try:
+                page.wait_for_timeout(250)
+            except PlaywrightError:
+                break
+            obs = self._observer.observe()
+        return obs
+
     def navigate(self, args: NavigateArgs | dict[str, Any]) -> ToolResult:
         try:
             validated = (
@@ -126,9 +253,15 @@ class BrowserTools:
                         retryable=True,
                     ) from exc
 
+            # Wait for any client-side auth redirect/API hydration before observing.
+            try:
+                page.wait_for_load_state("networkidle", timeout=8000)
+            except PlaywrightError:
+                pass
+
             # Re-verify final landing URL after any redirect
             self._policy.authorize_url(page.url)
-            obs = self._observer.observe()
+            obs = self.observe_settled(timeout_ms=12000)
             return ToolResult(
                 status="ok",
                 code="NAVIGATED",
@@ -157,6 +290,42 @@ class BrowserTools:
             if element.tag == "input" and ("\n" in field.value or "\r" in field.value):
                 raise PolicyDeniedError(
                     f"Newline characters are forbidden when filling single-line input '{element.element_id}'"
+                )
+
+            if element.input_type in ("custom_select", "custom_radio"):
+                try:
+                    if element.input_type == "custom_select":
+                        self._choose_custom_select(locator, field.value)
+                    else:
+                        self._choose_custom_radio(locator, field.value)
+                except PlaywrightError as exc:
+                    raise ApplyAgentError(
+                        code="FILL_FAILED",
+                        safe_message=(
+                            f"Failed to fill custom control '{element.label}': {type(exc).__name__}"
+                        ),
+                        retryable=True,
+                    ) from exc
+                obs = self._observer.observe()
+                updated_el = next(
+                    (e for e in obs.elements if e.dom_uid == element.dom_uid), None
+                )
+                if updated_el is None or not updated_el.filled:
+                    raise VerificationFailedError(
+                        f"Custom control '{element.label}' read-back did not confirm a selection"
+                    )
+                if updated_el.validation_error:
+                    raise VerificationFailedError(
+                        f"Field '{element.label}' failed page validation: {updated_el.validation_error}"
+                    )
+                return ToolResult(
+                    status="ok",
+                    code="FIELD_VERIFIED",
+                    observation_id=obs.observation_id,
+                    evidence_ref=self._new_evidence_ref(),
+                    safe_message=self._redaction.sanitize_text(
+                        f"Custom control '{element.label}' selected and locally verified"
+                    ),
                 )
 
             try:

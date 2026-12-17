@@ -184,6 +184,30 @@ function parseProfilePatch(raw: unknown): Record<string, unknown> {
   return out;
 }
 
+const PROFILE_KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
+const PROFILE_ENTITY_RE = /^[a-z][a-z0-9_]{0,31}$/;
+
+function parseProfileUpsert(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'profile field');
+  const fieldKey = V.assertString(r.field_key, 'field_key', { min: 1, max: 64 });
+  if (!PROFILE_KEY_RE.test(fieldKey)) {
+    throw new V.BridgeValidationError('field_key has an invalid format');
+  }
+  const entityKey = V.optionalString(r.entity_key, 'entity_key', { max: 32 }) ?? 'self';
+  if (!PROFILE_ENTITY_RE.test(entityKey)) {
+    throw new V.BridgeValidationError('entity_key has an invalid format');
+  }
+  const out: Record<string, unknown> = {
+    field_key: fieldKey,
+    entity_key: entityKey,
+    value: V.assertString(r.value, 'value', { min: 1, max: 4000 }),
+    sensitivity: V.optionalEnum(r.sensitivity, 'sensitivity', V.SENSITIVITY_LEVELS) ?? 'public',
+  };
+  const expiresAt = V.optionalString(r.expires_at, 'expires_at', { max: 40 });
+  if (expiresAt) out.expires_at = expiresAt;
+  return out;
+}
+
 function parseMemoryCreate(raw: unknown): Record<string, unknown> {
   const r = V.assertRecord(raw, 'memory input');
   const out: Record<string, unknown> = {
@@ -224,12 +248,18 @@ function parseMemoryPatch(raw: unknown): Record<string, unknown> {
   return out;
 }
 
-function parseUploadResume(raw: unknown, maxUploadBytes: number): FormData {
-  const r = V.assertRecord(raw, 'resume upload');
+function parseUploadFile(
+  raw: unknown,
+  maxUploadBytes: number,
+  allowedMimes: readonly string[],
+  recordLabel: string,
+  errorMessage: string,
+): FormData {
+  const r = V.assertRecord(raw, recordLabel);
   const fileName = V.assertFileName(r.fileName);
   const mimeType = V.assertString(r.mimeType, 'mimeType', { max: 100 });
-  if (mimeType !== 'application/pdf') {
-    throw new V.BridgeValidationError('只支持 PDF 简历上传');
+  if (!allowedMimes.includes(mimeType)) {
+    throw new V.BridgeValidationError(errorMessage);
   }
   const bytes = V.assertBytes(r.bytes, maxUploadBytes);
   const form = new FormData();
@@ -237,6 +267,26 @@ function parseUploadResume(raw: unknown, maxUploadBytes: number): FormData {
   copy.set(bytes);
   form.append('file', new Blob([copy.buffer], { type: mimeType }), fileName);
   return form;
+}
+
+function parseUploadResume(raw: unknown, maxUploadBytes: number): FormData {
+  return parseUploadFile(
+    raw,
+    maxUploadBytes,
+    ['application/pdf'],
+    'resume upload',
+    '只支持 PDF 简历上传',
+  );
+}
+
+function parseUploadProfilePhoto(raw: unknown, maxUploadBytes: number): FormData {
+  return parseUploadFile(
+    raw,
+    maxUploadBytes,
+    ['image/png', 'image/jpeg'],
+    'profile photo upload',
+    '只支持 PNG 或 JPG 证件照',
+  );
 }
 
 export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
@@ -434,6 +484,21 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
       return client.request('PATCH', `/api/v1/profile/fields/${pathId(id)}`, {
         body: parseProfilePatch(rawInput),
       });
+    }),
+  );
+
+  handle(IPC.profileUpsertField, (_e, rawInput) =>
+    wrap(() =>
+      client.request('POST', '/api/v1/profile/fields', {
+        body: parseProfileUpsert(rawInput),
+      }),
+    ),
+  );
+
+  handle(IPC.profileUploadPhoto, (_e, rawInput) =>
+    wrap(() => {
+      const formData = parseUploadProfilePhoto(rawInput, deps.maxUploadBytes);
+      return client.request('POST', '/api/v1/profile/photo', { formData, timeoutMs: 30000 });
     }),
   );
 
