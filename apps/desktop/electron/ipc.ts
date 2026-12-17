@@ -222,6 +222,21 @@ function parseChatSend(raw: unknown): Record<string, unknown> {
   return out;
 }
 
+function parseCareerAnalysis(raw: unknown): Record<string, unknown> {
+  const r = raw === undefined || raw === null ? {} : V.assertRecord(raw, 'career analysis');
+  const out: Record<string, unknown> = {};
+  if (r.job_id !== undefined && r.job_id !== null) {
+    out.job_id = V.assertId(r.job_id, 'job_id');
+  }
+  if (r.task_id !== undefined && r.task_id !== null) {
+    out.task_id = V.assertId(r.task_id, 'task_id');
+  }
+  if (r.jd_text !== undefined && r.jd_text !== null) {
+    out.jd_text = V.assertString(r.jd_text, 'jd_text', { min: 1, max: 6000 });
+  }
+  return out;
+}
+
 const SITE_ORIGIN_RE = /^https:\/\/[A-Za-z0-9.\-:\[\]]{1,253}$/;
 
 function parseSiteOrigin(raw: unknown): string {
@@ -565,6 +580,38 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
     wrap(() => {
       const id = V.assertId(rawId, 'conversationId');
       return client.request('DELETE', `/api/v1/chat/conversations/${pathId(id)}`);
+    }),
+  );
+
+  // --- Career analysis (resume/JD match, resume optimization, job recommendations) ---
+
+  handle(IPC.careerMatch, (_e, rawInput) =>
+    wrap(() =>
+      client.request('POST', '/api/v1/career/match', {
+        body: parseCareerAnalysis(rawInput),
+        timeoutMs: 30000,
+      }),
+    ),
+  );
+
+  handle(IPC.careerOptimizeResume, (_e, rawInput) =>
+    wrap(() =>
+      client.request('POST', '/api/v1/career/resume-optimization', {
+        body: parseCareerAnalysis(rawInput),
+        timeoutMs: 30000,
+      }),
+    ),
+  );
+
+  handle(IPC.careerJobRecommendations, (_e, raw) =>
+    wrap(() => {
+      const query: Record<string, unknown> = {};
+      if (raw !== undefined && raw !== null) {
+        const r = V.assertRecord(raw, 'params');
+        const limit = parseLimit(r.limit, 20);
+        if (limit !== undefined) query.limit = limit;
+      }
+      return client.request('GET', '/api/v1/career/job-recommendations', { query });
     }),
   );
 

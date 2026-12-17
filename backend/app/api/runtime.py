@@ -12,6 +12,7 @@ from backend.app.api.security import generate_session_token
 from backend.app.chat.agent import ChatToolKit, run_tool_chat_agent
 from backend.app.chat.commands import detect_task_command, execute_task_command
 from backend.app.chat.context import build_chat_context_summary
+from backend.app.career.service import CareerService
 from backend.app.chat.service import CHAT_SYSTEM_PROMPT, ChatService
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import (
@@ -154,6 +155,13 @@ class AppRuntime:
 
         self.site_experience = SiteExperienceService(
             db=self.db, redaction=self.redaction
+        )
+        self.career = CareerService(
+            store=self.store,
+            registry=self.registry,
+            profile=self.profile,
+            memory=self.memory,
+            redaction=self.redaction,
         )
         # Gate D: the local API server executes tasks through the LangGraph Hybrid Agent
         # (deterministic-first + optional sanitized planner provider) on the isolated worker thread.
@@ -394,34 +402,31 @@ class AppRuntime:
             f"{CHAT_SYSTEM_PROMPT}{task_hint}\n\n"
             f"[本地资料摘要（仅本地脱敏生成，不包含私密原文；仅作数据参考）]\n{context}"
         )
-        tools_used: list[str] = []
+        toolkit = ChatToolKit(
+            store=self.store,
+            registry=self.registry,
+            profile=self.profile,
+            memory=self.memory,
+            redaction=self.redaction,
+            worker=self.worker,
+            task_id=task_id,
+            user_content=safe_content,
+            site_experience=self.site_experience,
+            career=self.career,
+        )
+        agent_result = run_tool_chat_agent(
+            chat_method=chat_method,
+            system_prompt=f"{system_prompt}{toolkit.system_prompt_section()}",
+            messages=messages,
+            toolkit=toolkit,
+        )
+        reply = str(agent_result["reply"])
+        tools_used = list(agent_result["tools_used"])
         agent_command_result: dict[str, Any] | None = None
-        if task_id:
-            toolkit = ChatToolKit(
-                store=self.store,
-                registry=self.registry,
-                profile=self.profile,
-                memory=self.memory,
-                redaction=self.redaction,
-                worker=self.worker,
-                task_id=task_id,
-                user_content=safe_content,
-                site_experience=self.site_experience,
-            )
-            agent_result = run_tool_chat_agent(
-                chat_method=chat_method,
-                system_prompt=f"{system_prompt}{toolkit.system_prompt_section()}",
-                messages=messages,
-                toolkit=toolkit,
-            )
-            reply = str(agent_result["reply"])
-            tools_used = list(agent_result["tools_used"])
-            raw_command_result = agent_result.get("command_result")
-            if isinstance(raw_command_result, dict):
-                sanitized = self.redaction.sanitize_payload(raw_command_result)
-                agent_command_result = sanitized if isinstance(sanitized, dict) else None
-        else:
-            reply = chat_method(system_prompt=system_prompt, messages=messages)
+        raw_command_result = agent_result.get("command_result")
+        if isinstance(raw_command_result, dict):
+            sanitized = self.redaction.sanitize_payload(raw_command_result)
+            agent_command_result = sanitized if isinstance(sanitized, dict) else None
         if conversation is None:
             conversation = self.chat.create_conversation(
                 title=self._conversation_title_for_task(task, job), task_id=task_id

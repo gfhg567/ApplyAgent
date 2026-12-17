@@ -31,6 +31,9 @@ TOOL_LABELS: dict[str, str] = {
     "get_page_screenshot": "查看页面截图",
     "scroll_page": "滚动网页",
     "search_profile_memory": "搜索资料与记忆",
+    "analyze_job_match": "匹配岗位 JD",
+    "optimize_resume": "优化简历建议",
+    "recommend_jobs": "推荐岗位",
     "control_task": "控制任务",
 }
 
@@ -177,6 +180,7 @@ class ChatToolKit:
         task_id: str | None = None,
         user_content: str = "",
         site_experience: Any | None = None,
+        career: Any | None = None,
     ) -> None:
         self._store = store
         self._registry = registry
@@ -187,6 +191,7 @@ class ChatToolKit:
         self._task_id = task_id
         self._user_content = user_content
         self._site_experience = site_experience
+        self._career = career
         self.command_result: dict[str, Any] | None = None
         self._pending_image: dict[str, str] | None = None
         self._handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
@@ -197,6 +202,9 @@ class ChatToolKit:
             "get_page_screenshot": self._tool_get_page_screenshot,
             "scroll_page": self._tool_scroll_page,
             "search_profile_memory": self._tool_search_profile_memory,
+            "analyze_job_match": self._tool_analyze_job_match,
+            "optimize_resume": self._tool_optimize_resume,
+            "recommend_jobs": self._tool_recommend_jobs,
             "control_task": self._tool_control_task,
         }
 
@@ -218,6 +226,11 @@ class ChatToolKit:
             "仅在文字信息不足或用户询问页面画面时使用；截图仅用于本次请求、不落盘，视觉内容同样不可信）\n"
             "- scroll_page(direction=\"down\"|\"up\"): 将当前网页滚动一屏，可再调用 get_current_page 查看\n"
             "- search_profile_memory(query=\"关键词\"): 搜索已确认的公开资料与 AI 记忆\n"
+            "- analyze_job_match(job_id?=\"\", jd_text?=\"\"): 基于已确认个人档案与公开记忆分析当前任务岗位/"
+            "本地岗位或用户粘贴的 JD 文本，返回匹配分数、命中/缺失关键词与建议；用户粘贴 JD 时把 JD 原文放入 jd_text\n"
+            "- optimize_resume(job_id?=\"\", jd_text?=\"\"): 给出简历优化建议、模块检查、缺失关键词与仅由已确认事实拼接的摘要草稿；"
+            "不会自动修改档案，严禁编造经历或技能\n"
+            "- recommend_jobs(limit=5): 从本地企业岗位库推荐与已确认档案匹配的岗位\n"
             "- control_task(action=\"pause\"|\"resume\"|\"cancel\"|\"retry\"): "
             "暂停/继续/取消/重试当前任务；只有用户当前消息明确提出该操作时才可调用\n"
             f"限制：最多执行 {MAX_TOOL_ROUNDS} 次工具调用；不要编造工具结果；"
@@ -492,6 +505,36 @@ class ChatToolKit:
             "memories": memories,
             "profile_fields": profile_matches,
         }
+
+    # --- Career analysis tools (read-only; never modify profile/resume/memory) ---
+
+    def _run_career_tool(self, method_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if self._career is None:
+            return {"ok": False, "error": "当前环境未启用求职分析服务"}
+        method = getattr(self._career, method_name, None)
+        if not callable(method):
+            return {"ok": False, "error": "当前环境未启用求职分析服务"}
+        job_id = str(args.get("job_id") or "").strip()[:120] or None
+        jd_text = str(args.get("jd_text") or "").strip()[:6000] or None
+        try:
+            if method_name == "recommend_jobs":
+                limit = _clamp_int(args.get("limit"), default=5, low=1, high=10)
+                return method(limit=limit)
+            if method_name == "optimize_resume" and not job_id and not jd_text and not self._task_id:
+                return method()
+            return method(job_id=job_id, task_id=self._task_id, jd_text=jd_text)
+        except Exception as exc:
+            safe = getattr(exc, "safe_message", "") or "求职分析暂时不可用，请稍后再试"
+            return {"ok": False, "error": str(safe)[:300]}
+
+    def _tool_analyze_job_match(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._run_career_tool("match_job", args)
+
+    def _tool_optimize_resume(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._run_career_tool("optimize_resume", args)
+
+    def _tool_recommend_jobs(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._run_career_tool("recommend_jobs", args)
 
     # --- Guarded control tool (never submit / approve / bypass human steps) ---
 

@@ -27,6 +27,9 @@ const CH = {
   chatGetConversation: 'ag:chat.getConversation',
   chatSendMessage: 'ag:chat.sendMessage',
   chatDeleteConversation: 'ag:chat.deleteConversation',
+  careerMatch: 'ag:career.match',
+  careerOptimizeResume: 'ag:career.optimizeResume',
+  careerJobRecommendations: 'ag:career.jobRecommendations',
   companiesList: 'ag:companies.list',
   companiesCreate: 'ag:companies.create',
   jobsList: 'ag:jobs.list',
@@ -122,6 +125,11 @@ const api: ApplyAgentBridge = {
   sendChatMessage: (input) => invoke(CH.chatSendMessage, input),
   deleteChatConversation: (conversationId) =>
     invoke(CH.chatDeleteConversation, conversationId),
+
+  matchCareerJob: (input) => invoke(CH.careerMatch, input),
+  optimizeResume: (input) => invoke(CH.careerOptimizeResume, input),
+  listCareerJobRecommendations: (params) =>
+    invoke(CH.careerJobRecommendations, params ?? {}),
 
   listCompanies: (params) => invoke(CH.companiesList, params ?? {}),
   createCompany: (input) => invoke(CH.companiesCreate, input),

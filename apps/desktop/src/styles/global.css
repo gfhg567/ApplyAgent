@@ -1735,3 +1735,250 @@ select {
   color: #a1a1aa;
   line-height: 1.4;
 }
+
+/* --- Phase 3: career planning page --- */
+
+.ag-career-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ag-career-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ag-career-score-row {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 14px;
+}
+
+.ag-career-score-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 110px;
+}
+
+.ag-career-score-value {
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.ag-career-score-unit {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ag-text-3);
+  margin-left: 4px;
+}
+
+.ag-career-score-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ag-career-dimensions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.ag-career-dimension {
+  border: 1px solid var(--ag-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fafafa;
+}
+
+.ag-career-dimension-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.ag-career-dimension-score {
+  color: var(--ag-text-2);
+  font-weight: 500;
+}
+
+.ag-career-section {
+  margin-top: 12px;
+}
+
+.ag-career-section-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--ag-text);
+  margin-bottom: 6px;
+}
+
+.ag-career-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.ag-career-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ag-text-2);
+}
+
+.ag-career-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.ag-career-check {
+  border: 1px solid var(--ag-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fafafa;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ag-career-check-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ag-career-check-label {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ag-career-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ag-career-suggestion {
+  border: 1px solid var(--ag-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fafafa;
+}
+
+.ag-career-suggestion-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.ag-career-suggestion-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ag-career-suggestion-detail {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ag-text-2);
+}
+
+.ag-career-draft {
+  margin-bottom: 4px !important;
+  padding: 10px 12px;
+  border: 1px dashed var(--ag-border);
+  border-radius: 8px;
+  background: #fafafa;
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.ag-career-bullets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ag-career-bullet {
+  border: 1px solid var(--ag-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fafafa;
+}
+
+.ag-career-bullet-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.ag-career-bullet-preview {
+  font-size: 12.5px;
+  color: var(--ag-text-2);
+  line-height: 1.55;
+  margin-bottom: 4px;
+  word-break: break-word;
+}
+
+.ag-career-reco-meta {
+  margin-bottom: 10px;
+}
+
+.ag-career-reco-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ag-career-reco-card {
+  border: 1px solid var(--ag-border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ag-career-reco-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ag-career-reco-title {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.ag-career-reco-score {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ag-career-reco-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
+}

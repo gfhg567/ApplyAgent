@@ -140,6 +140,12 @@ class LLMConnectionTestRequest(StrictModel):
     api_key: str | None = Field(default=None, max_length=512)
 
 
+class CareerAnalysisRequest(StrictModel):
+    job_id: str | None = Field(default=None, max_length=120)
+    task_id: str | None = Field(default=None, max_length=120)
+    jd_text: str | None = Field(default=None, max_length=6000)
+
+
 class ChatMessageSendRequest(StrictModel):
     content: str = Field(min_length=1, max_length=4000)
     conversation_id: str | None = Field(default=None, max_length=120)

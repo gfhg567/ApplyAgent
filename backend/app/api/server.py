@@ -32,6 +32,7 @@ from backend.app.api.schemas import (
     ApplicationListReorderRequest,
     AuthorizedSiteRevokeRequest,
     BrowserProfileClearRequest,
+    CareerAnalysisRequest,
     ChatMessageSendRequest,
     CompanyCreateRequest,
     ExpectedRevisionRequest,
@@ -406,6 +407,24 @@ def create_app(
         else:
             items = runtime.site_experience.list_recent(limit=limit)
         return {"items": items}
+
+    # --- Career analysis: resume/JD match, resume optimization, job recommendations ---
+
+    @app.post("/api/v1/career/match")
+    def career_match(req: CareerAnalysisRequest):
+        return runtime.career.match_job(
+            job_id=req.job_id, task_id=req.task_id, jd_text=req.jd_text
+        )
+
+    @app.post("/api/v1/career/resume-optimization")
+    def career_resume_optimization(req: CareerAnalysisRequest):
+        return runtime.career.optimize_resume(
+            job_id=req.job_id, task_id=req.task_id, jd_text=req.jd_text
+        )
+
+    @app.get("/api/v1/career/job-recommendations")
+    def career_job_recommendations(limit: int = Query(default=10, ge=1, le=20)):
+        return runtime.career.recommend_jobs(limit=limit)
 
     # --- AI Assistant Chat (sanitized local context + configured cloud/local model) ---
 

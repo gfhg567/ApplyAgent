@@ -90,7 +90,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(63);
+    expect(channels).toHaveLength(66);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -1089,6 +1089,41 @@ describe('IPC valid request mapping and envelope hygiene', () => {
       method: 'POST',
       path: '/api/v1/settings/llm/test',
       opts: { timeoutMs: 20000, body: { target: 'local', base_url: validSettings.local_base_url, model: validSettings.local_model } },
+    });
+    h.registration.dispose();
+  });
+
+  it('validates career analysis inputs and maps to fixed backend routes', async () => {
+    const h = createHarness();
+    await expectInvalid(h, IPC.careerMatch, { job_id: '../secret' });
+    await expectInvalid(h, IPC.careerMatch, { task_id: 'task bad' });
+    await expectInvalid(h, IPC.careerMatch, { jd_text: '' });
+    await expectInvalid(h, IPC.careerMatch, { jd_text: 'x'.repeat(6001) });
+    await expectInvalid(h, IPC.careerOptimizeResume, { job_id: 'a/b' });
+    await expectInvalid(h, IPC.careerJobRecommendations, { limit: 21 });
+    expect(h.calls).toHaveLength(0);
+
+    await h.invoke(IPC.careerMatch, { job_id: 'job-1', jd_text: '熟悉 Python', evil: 'ignored' });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/career/match',
+      opts: { body: { job_id: 'job-1', jd_text: '熟悉 Python' } },
+    });
+    const matchBody = h.calls.at(-1)?.opts.body as Record<string, unknown>;
+    expect(matchBody).not.toHaveProperty('evil');
+
+    await h.invoke(IPC.careerOptimizeResume, { task_id: 'task-1' });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/career/resume-optimization',
+      opts: { body: { task_id: 'task-1' } },
+    });
+
+    await h.invoke(IPC.careerJobRecommendations, { limit: 5 });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/career/job-recommendations',
+      opts: { query: { limit: 5 } },
     });
     h.registration.dispose();
   });

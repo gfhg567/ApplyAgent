@@ -386,7 +386,10 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 63 &&
+    security.bridgeKeys.length === 66 &&
+      security.bridgeKeys.includes('matchCareerJob') &&
+      security.bridgeKeys.includes('optimizeResume') &&
+      security.bridgeKeys.includes('listCareerJobRecommendations') &&
       security.bridgeKeys.includes('sendVerificationCode') &&
       security.bridgeKeys.includes('listApplicationLists') &&
       security.bridgeKeys.includes('getApplicationList') &&
@@ -1398,6 +1401,32 @@ try {
     .waitFor({ timeout: 10000 });
   await window.getByText('AI 未启用').first().waitFor({ timeout: 10000 });
   logStep('ai assistant page', 'chat page loads, chat history IPC works, model guidance shown');
+
+  // --- 10d) Career planning page (match / resume optimization / recommendations) ---
+  await navTo(window, 'career', '求职规划');
+  await window.getByText('简历/JD 匹配', { exact: false }).first().waitFor({ timeout: 10000 });
+  await window.locator('.ag-career-reco-card').first().waitFor({ timeout: 15000 });
+  const careerBridge = await window.evaluate(async () => {
+    const match = await window.applyAgent.matchCareerJob({
+      jd_text: '负责后端开发，要求本科及以上学历，熟悉 Python、SQL，工作地点深圳。',
+    });
+    const opt = await window.applyAgent.optimizeResume({});
+    const rec = await window.applyAgent.listCareerJobRecommendations({ limit: 5 });
+    return {
+      matchOk: match.ok,
+      score: match.ok ? match.data.score : null,
+      optOk: opt.ok,
+      recCount: rec.ok ? rec.data.items.length : null,
+    };
+  });
+  assert(
+    careerBridge.matchOk === true &&
+      careerBridge.optOk === true &&
+      typeof careerBridge.recCount === 'number' &&
+      careerBridge.recCount >= 1,
+    `career planning bridge failed: ${JSON.stringify(careerBridge)}`,
+  );
+  logStep('career planning page', 'recommendations load and match/optimize bridge calls work');
 
   // --- 11) Duplicate application guard through GUI ---
   await navTo(window, 'tasks', '投递任务中心');

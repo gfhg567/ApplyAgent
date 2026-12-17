@@ -3,6 +3,7 @@ import {
   AuditOutlined,
   BankOutlined,
   BulbOutlined,
+  CompassOutlined,
   FileTextOutlined,
   IdcardOutlined,
   MessageOutlined,
@@ -29,6 +30,7 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
     items: [
       { key: 'workbench', label: '求职工作台', icon: <AppstoreOutlined /> },
       { key: 'chat', label: 'AI 助手', icon: <RobotOutlined /> },
+      { key: 'career', label: '求职规划', icon: <CompassOutlined /> },
     ],
   },
   {

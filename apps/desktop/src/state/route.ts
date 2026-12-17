@@ -3,6 +3,7 @@ import { useMemo, useSyncExternalStore } from 'react';
 export type PageKey =
   | 'workbench'
   | 'chat'
+  | 'career'
   | 'tasks'
   | 'lists'
   | 'human'
@@ -21,6 +22,7 @@ export interface AppRoute {
 const PAGE_KEYS: PageKey[] = [
   'workbench',
   'chat',
+  'career',
   'tasks',
   'lists',
   'human',

@@ -45,6 +45,9 @@ const TOOL_LABELS: Record<string, string> = {
   get_page_screenshot: '页面截图',
   scroll_page: '滚动网页',
   search_profile_memory: '资料与记忆',
+  analyze_job_match: '岗位匹配',
+  optimize_resume: '简历优化',
+  recommend_jobs: '岗位推荐',
   control_task: '任务控制',
 };
 

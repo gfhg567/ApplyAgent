@@ -639,3 +639,23 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 后端全量 `pytest -q`：**208 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 的 12/14 `.invalid` 域名用例，与本轮无关）。
   - 桌面端：`typecheck` 通过、`vitest` **52 passed**（7 文件）、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`pass=true`，`bridge methods=63`，32 步全流程、无渲染控制台错误）。
 - **边界与后续**：跨域 iframe 与图形/滑块验证码仍需本人处理；截图仅用于本次模型请求，不落盘且输入框已遮挡；所有站点经验与页面内容均作为不可信数据；Phase 3 可继续做简历/JD 匹配、简历优化与岗位推荐。
+
+### Phase 3：简历/JD 匹配、简历优化建议与岗位推荐（2026-12-18）
+
+- **后端求职分析服务**（新增 `backend/app/career/{knowledge,service}.py`，`api/runtime.py` 注入 `CareerService`）：
+  - 关键词知识库 `knowledge.py`：内置编程语言/框架工程/数据库/计算机基础/数据与AI/测试质量/产品软技能七类技能词表及别名归一化（如 Golang→Go、K8s→Kubernetes、LLM→大模型、NLP→自然语言处理、Postgres→PostgreSQL），支持英文词边界匹配、学历要求提取（博士>硕士>本科>大专）、城市提取、岗位方向字符二元组重合评分与未知技术词兜底提取。
+  - `CareerService.match_job`：支持以本地岗位/任务为目标或直接粘贴 JD 文本；输出 0-100 匹配分与等级（高/中/低）、五维评分（技能匹配 45、岗位方向 20、教育背景 15、工作地点 10、经历亮点 10，不适用维度自动剔除权重重分配）、命中关键词及证据字段、缺失关键词与谨慎补充建议、学历/地点对比与可执行建议；明确提示不编造经历。
+  - `CareerService.optimize_resume`：针对目标岗位或通用简历体检，输出模块检查（基本信息/教育背景/自我评价/技能特长/经历/PDF 简历/求职方向/意向城市）、按优先级排序的优化建议、缺失关键词提示、现有内容逐项 STAR 提示，以及仅由已确认公开字段拼接的 `draft_summary` 草稿（不自动写回档案/简历/记忆）。
+  - `CareerService.recommend_jobs`：对本地企业岗位库逐岗评分排序，返回推荐理由、已命中关键词、缺口、是否已有任务及状态、画像依据与搜索关键词，并给出无可推荐岗位/档案不完整时的引导。
+  - 隐私与只读边界：分析仅读取已确认的公开个人资料字段、profile 范围内公开 AI 记忆与本地岗位信息；私密/机密字段与值从不参与分析或输出；task/job 范围记忆不会泄漏进通用匹配与推荐；所有输出再次经 RedactionGuard 脱敏；全程不写数据库。
+- **REST API**（`api/schemas.py`、`api/server.py`）：新增 `POST /api/v1/career/match`、`POST /api/v1/career/resume-optimization`（均接受可选 `job_id`/`task_id`/`jd_text`，缺目标时给出中文 `INVALID_INPUT` 引导）与 `GET /api/v1/career/job-recommendations?limit=1..20`。
+- **AI 对话工具**（`chat/agent.py`、`api/runtime.py`）：`ChatToolKit` 新增 `analyze_job_match`、`optimize_resume`、`recommend_jobs` 工具并注入 `CareerService`；全局对话（未聚焦任务）与任务级对话均启用工具循环（任务工具在无任务时返回友好提示），任务级对话可默认针对当前任务岗位分析；工具结果沿用不可信数据包裹与脱敏。
+- **桌面端「求职规划」页面**（`CareerPage.tsx`、`route.ts`、`Sidebar.tsx`、`App.tsx`、`global.css`、`protocol.ts`、`preload.ts`、`ipc.ts`）：
+  - 侧边栏总览新增「求职规划」入口；页面支持选择本地投递任务/岗位库岗位或粘贴 JD 文本（6000 字上限），一键开始匹配或生成简历优化建议；结果区展示匹配分数进度、五维评分、命中/待补强关键词、亮点/差距/建议、模块检查、优先级建议、可复制摘要草稿（注明不会自动保存）与逐项提示；底部自动加载并刷新本地岗位推荐，展示匹配理由与已有任务快捷跳转。
+  - 新增 3 个白名单 IPC `ag:career.match`、`ag:career.optimizeResume`、`ag:career.jobRecommendations`（桥方法 63→66），严格校验 `job_id`/`task_id`/`jd_text` 长度与格式，忽略多余字段；未新增任何通用代理能力。
+- **验证**：
+  - 新增 `tests/integration/test_career_phase3.py` **4 passed**：匹配分数/关键词/别名归一化/五维评分/证据字段/私密手机号与掩码零泄漏/只读不修改档案与记忆；三接口契约与空目标引导、通用简历体检、岗位推荐排序与已有任务标记、不完整档案体检建议；全局对话 Agent 调用 `analyze_job_match` 工具及 `recommend_jobs`/`optimize_resume` 工具结果校验。
+  - 后端定向：`test_ai_chat + test_chat_agent_tools + test_chat_commands + test_career_phase3` → **74 passed**。
+  - 后端全量 `pytest -q`：**212 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 的 12/14 `.invalid` 域名用例，与本轮无关）。
+  - 桌面端：`typecheck` 通过、`vitest` **53 passed**（7 文件，新增职业分析 IPC 校验用例）、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`pass=true`，`bridge methods=66`，33 步全流程新增「求职规划页面推荐加载与 bridge 匹配/优化调用」验证、无渲染控制台错误）。
+- **说明与边界**：所有匹配/优化/推荐均为确定性、可解释的只读分析，不调用外部模型、不编造经历、不自动修改档案或提交申请；对话中由已配置模型基于工具返回数据进一步解释与润色。

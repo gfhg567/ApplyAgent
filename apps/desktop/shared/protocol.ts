@@ -732,6 +732,133 @@ export interface StreamStatusEvent {
   retryInMs?: number;
 }
 
+// --- Career analysis (resume/JD match, resume optimization, job recommendations) ---
+
+export interface CareerAnalysisInput {
+  job_id?: string | null;
+  task_id?: string | null;
+  jd_text?: string | null;
+}
+
+export interface CareerTarget {
+  task_id: string | null;
+  job_id: string | null;
+  company: string;
+  title: string;
+  location?: string | null;
+  batch_name?: string | null;
+  apply_url?: string | null;
+  source: string;
+  has_jd?: boolean;
+}
+
+export interface CareerKeyword {
+  keyword: string;
+  category: string;
+  evidence?: string[];
+  suggestion?: string;
+}
+
+export interface CareerDimension {
+  key: string;
+  label: string;
+  score: number | null;
+  applicable: boolean;
+  detail: string;
+}
+
+export interface CareerMatchResult {
+  ok: boolean;
+  target: CareerTarget;
+  score: number;
+  level: 'high' | 'medium' | 'low';
+  level_label: string;
+  score_note: string;
+  dimensions: CareerDimension[];
+  matched_keywords: CareerKeyword[];
+  missing_keywords: CareerKeyword[];
+  education: { required: string | null; candidate: string | null; match: boolean | null };
+  location: { preferred_city: string | null; job_location: string | null; match: boolean | null };
+  strengths: string[];
+  gaps: string[];
+  suggestions: string[];
+  disclaimer: string;
+  generated_at: string;
+}
+
+export interface CareerSectionCheck {
+  key: string;
+  label: string;
+  status: 'good' | 'todo' | 'missing';
+  detail: string;
+  advice: string;
+}
+
+export interface CareerSuggestionItem {
+  priority: string;
+  title: string;
+  detail: string;
+}
+
+export interface CareerResumeBullet {
+  field_key: string;
+  label: string;
+  preview: string;
+  advice: string;
+}
+
+export interface CareerOptimizeResult {
+  ok: boolean;
+  target: CareerTarget | null;
+  readiness: { score: number; level: string; level_label: string } | null;
+  matched_keywords: CareerKeyword[];
+  missing_keywords: CareerKeyword[];
+  section_checks: CareerSectionCheck[];
+  strengths: string[];
+  suggestions: CareerSuggestionItem[];
+  bullets: CareerResumeBullet[];
+  draft_summary: string | null;
+  draft_summary_source_fields: string[];
+  disclaimer: string;
+  generated_at: string;
+}
+
+export interface CareerJobRecommendation {
+  job_id: string;
+  company_id: string;
+  company_name: string;
+  title: string;
+  location: string | null;
+  batch_name: string | null;
+  apply_url: string;
+  source: string;
+  observed_at: string;
+  score: number;
+  level: string;
+  level_label: string;
+  reasons: string[];
+  gaps: string[];
+  matched_keywords: string[];
+  already_task_id: string | null;
+  already_task_state: string | null;
+}
+
+export interface CareerJobRecommendationResult {
+  ok: boolean;
+  items: CareerJobRecommendation[];
+  evaluated_count: number;
+  profile_basis: {
+    preferred_city: string | null;
+    track: string | null;
+    subtrack: string | null;
+    skills: string[];
+  };
+  search_keywords: string[];
+  guidance: string;
+  disclaimer: string;
+  generated_at: string;
+}
+
 // --- Bridge surface exposed through preload (contextBridge -> window.applyAgent) ---
 
 export interface ApplyAgentBridge {
@@ -750,6 +877,12 @@ export interface ApplyAgentBridge {
   deleteChatConversation(
     conversationId: string,
   ): Promise<ApiResult<{ deleted: boolean; conversation_id: string }>>;
+
+  matchCareerJob(input: CareerAnalysisInput): Promise<ApiResult<CareerMatchResult>>;
+  optimizeResume(input: CareerAnalysisInput): Promise<ApiResult<CareerOptimizeResult>>;
+  listCareerJobRecommendations(params?: {
+    limit?: number;
+  }): Promise<ApiResult<CareerJobRecommendationResult>>;
 
   listCompanies(params?: CompanyListParams): Promise<ApiResult<Paginated<Company>>>;
   createCompany(input: CompanyCreateInput): Promise<ApiResult<Company>>;
@@ -877,6 +1010,9 @@ export const IPC = {
   chatGetConversation: 'ag:chat.getConversation',
   chatSendMessage: 'ag:chat.sendMessage',
   chatDeleteConversation: 'ag:chat.deleteConversation',
+  careerMatch: 'ag:career.match',
+  careerOptimizeResume: 'ag:career.optimizeResume',
+  careerJobRecommendations: 'ag:career.jobRecommendations',
   companiesList: 'ag:companies.list',
   companiesCreate: 'ag:companies.create',
   jobsList: 'ag:jobs.list',
