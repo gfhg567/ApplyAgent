@@ -1,5 +1,5 @@
 # Sprint 05 Gate B 评审材料 — 可见浏览器人工登录接管底座（S05-01 + S05-02）
-状态：Gate B 已实现并自测，**In Review 待负责人验收**；分支 `feat/s05-gate-b`（基于 `feat/s05-gate-a` 的 Gate A 批准提交 `e7b2a68`）。日期：2026-12-17。负责人：用户（产品/技术验收）；Agent：实施与自测。**Gate B 全程未访问真实 BOSS 或任何真实招聘站点。**
+状态：**Gate B 验收通过（Done）**（2026-12-17 负责人「好的，验收通过，进入 SMOKE-R01 手动登录测试」）；S05-01、S05-02 标记 Done；分支 `feat/s05-gate-b`（基于 `feat/s05-gate-a` 的 Gate A 批准提交 `e7b2a68`，未合并/未推送）。日期：2026-12-17。负责人：用户（产品/技术验收）；Agent：实施与自测。**Gate B 全程未访问真实 BOSS 或任何真实招聘站点。**
 
 ## 1. 交付范围（对照 `plans/SPRINT_05.md` §3）
 ### S05-01 可见浏览器与持久化隔离 profile 底座
@@ -87,5 +87,6 @@
 5. 工作区 `eval/fixtures/files/synthetic_resume.pdf` 与 `unauthorized_secret.txt` 仍存在历史 EOL 脏标记，未纳入提交。
 6. E2E 运行时使用 `APPLYAGENT_BROWSER_PROFILE=e2e-takeover` 的临时 profile；流程末尾通过白名单桥调用清除会话后删除 profile，再执行运行时 app-data 零 canary 审计。
 
-## 7. 评审请求
-请负责人验收 Gate B（S05-01、S05-02）交付范围与测试结果；如无不一致，请批准标记 **Done**，并按 Gate A 批准的节奏进入 SMOKE-R01 仅人工可见浏览器登录 smoke（由用户本人在场手动运行）与后续 Gate C（S05-03、S05-04）。默认不自行合并或推送。
+## 7. 评审结论与下一步
+- **验收结论**：2026-12-17 负责人确认「好的，验收通过，进入 SMOKE-R01 手动登录测试」：Gate B 验收通过，**S05-01、S05-02 标记 Done**；分支保持 `feat/s05-gate-b`，**未合并/未推送**。
+- **下一步（SMOKE-R01 In Progress）**：由用户本人在桌面终端手动运行仅人工可见浏览器登录 smoke（命令与步骤见 `plans/SPRINT_05.md` §8.2）；Agent 不运行真实站点命令、不访问真实 BOSS、不接触账号/密码/验证码/cookie。SMOKE-R01 完成后记录结果，再进入 Gate C（S05-03、S05-04）。

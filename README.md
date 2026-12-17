@@ -1,4 +1,4 @@
-# ApplyAgent — 本地优先个人网申助手（Sprint 01 ~ 04 已交付；Sprint 05 Gate B 已实现待验收）
+# ApplyAgent — 本地优先个人网申助手（Sprint 01 ~ 04 已交付；Sprint 05 Gate B 已验收，进入 SMOKE-R01 手动登录 smoke）
 
 > 面向中国大陆校招与实习的本地优先个人 AI 求职助手。核心理念：**一次录入，持续记忆，跨网站复用；用户掌控事实、隐私及最终提交**。
 
@@ -45,7 +45,7 @@
 - **自动化与安全回归（S04-07）**：`npm run test:e2e` 扩展真实 Electron 全链路断言：主进程 `webPreferences`、`app://` 协议与响应头（越界路径 403/404、错误 host 403）、renderer 行为探针（CSP 阻止内联脚本与 fetch、`window.open` 拒绝、远程/file/anchor 导航拦截、权限 denied、无 Node 全局且 preload 桥对象冻结）、重复点击幂等（GUI 双击仅创建 1 个任务、同幂等键并发/重放返回同一任务、同 key 异体 409 `IDEMPOTENCY_CONFLICT`）、Mock ATS 响应丢失故障注入（`APPLYAGENT_MOCK_ATS_DROP_RESPONSE_KEYS`：提交已落库但响应丢失 → `verifying`，授权/重提入口消失，等待 2.5s 后仍为 `verifying` 且落库数=1 → 点击「只读核验」→ `succeeded` 且落库数仍为 1 并生成 `verified_success` 投递记录）、DOM/本地存储/cookie、构建产物与运行数据零 canary 审计、主进程日志令牌脱敏审计、子进程清理与端口释放。
 - **文档与交付（S04-08）**：同步 README、DEVELOPMENT_LOG、`plans/SPRINT_04.md` 与 `plans/SPRINT_04_GATE_D_REVIEW.md`；本轮仍不产出安装包（保留后续评估说明）。
 
-### 已完成（Sprint 05 Gate B — 可见浏览器人工登录接管底座，待负责人验收）
+### 已完成（Sprint 05 Gate B — 可见浏览器人工登录接管底座，已验收 S05-01/S05-02 Done）
 - **可见浏览器与独立持久化 profile（S05-01）**：`AppConfig` 新增 `persistent_browser_profile`（严格小写名称校验，拒绝路径穿越）与 `browser_profiles_dir`（`app-data/browser-profiles/<name>`，已 gitignore，不进仓库/评测/日志）；`BrowserSession` 支持 `launch_persistent_context` 与 headed Chromium（默认仍为 headless + 临时上下文，Mock ATS/既有测试行为不变）；本机模拟登录页可复用持久化 cookie，`clear_browser_profile()` 删除独立 profile 后登录态失效。
 - **登录 / 验证码人工接管闭环（S05-02）**：
   - 后端：识别 `data-page-kind=login/captcha` 进入 `waiting_human(kind=login/captcha)`；登录/验证码页永不采集输入值的预览或哈希；等待期间保持同一可见上下文存活、允许人工在页面内完成登录（仅此状态解除浏览器级提交拦截并让页面网络事件持续处理），其余自动化阶段保持提交拦截。新增 `POST /api/v1/tasks/{id}/takeover/continue`（不写入任何回答/记忆值，重新观察页面：仍未登录则创建新的待处理请求并保持 `waiting_human`，页面已变化才继续执行）、`POST /api/v1/tasks/{id}/takeover/open`（聚焦/重开可见窗口）、`POST /api/v1/browser-profiles/clear`（关闭对应会话并删除隔离 profile）；`POST /answers` 对 login/captcha 请求一律拒绝（验证码/密码绝不落库）。

@@ -1,5 +1,5 @@
 # ApplyAgent 研发记录
-状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 已全部验收并以 `--no-ff` 合入 `main`（合并提交 `530e26e`），标签 `v0.4.0-sprint04`；**Sprint 05 Gate A 已批准（`e7b2a68`），Gate B 已实现并自测，In Review 待负责人验收**（分支 `feat/s05-gate-b`，基于 `feat/s05-gate-a`，仅本地模拟登录/验证码站与可见浏览器接管底座，不访问真实 BOSS；评审材料 `plans/SPRINT_05_GATE_B_REVIEW.md`）。
+状态：Sprint 01 & Sprint 02 均已验收封版并合入 `main`；Sprint 03 已验收并以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），标签 `v0.3.0-sprint03`；Sprint 04 已全部验收并以 `--no-ff` 合入 `main`（合并提交 `530e26e`），标签 `v0.4.0-sprint04`；**Sprint 05 Gate A 已批准（`e7b2a68`），Gate B 已验收通过（Done，S05-01/S05-02 Done，分支 `feat/s05-gate-b`，未合并/未推送），当前进入 SMOKE-R01 仅人工可见浏览器登录 smoke（In Progress，待用户本人在场手动执行）**（评审材料 `plans/SPRINT_05_GATE_B_REVIEW.md`）。
 
 ## 当前迭代
 Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05-gate-a`）：S05-01（可见浏览器与独立持久化 profile 底座）、S05-02（登录/验证码人工接管闭环 + 本地模拟登录/验证码站 E2E + 桌面通知/UI 提示 + IPC 白名单方法）；Gate A 已批准 ADR-010、PRD 受限范围变更、Sprint 05 计划与「Gate B 完成后增加仅人工可见浏览器登录 smoke（SMOKE-R01）」节奏；真实 BOSS 页面适配与访问留待 Gate C/D。Sprint 04 全部 **Done**（Gate B 验收 S04-01/02、Gate C 验收 S04-03~05、Gate D 验收 S04-06~08）；Sprint 03 全部 **Done** 并已合入 `main`（`v0.3.0-sprint03`）；Sprint 01（`v0.1.0-sprint01`）与 Sprint 02（`v0.2.0-sprint02`）全部 **Done** 并已合入 `main`。
@@ -337,5 +337,6 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - Electron 全链路 E2E：`npm --prefix apps/desktop run test:e2e` → 退出码 `0` → **PASS**（`pass=true`，摘要 `apps/desktop/artifacts/gate-d-e2e-summary.json`；新增截图 `gate-b-01-login-takeover.png`、`gate-b-02-login-resumed.png`；验证 premature continue 保持 `waiting_human` → 模拟用户登录 → 自动恢复 `review`（未提交）→ 通过白名单桥清除隔离 profile → 产物/app-data 零 canary/令牌；`bridge methods=36`；安全硬化探针全部通过）。
   - 后端全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **84 passed**（269.95s，原 77 + Gate B 7）。
   - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（退出码均 `0`，报告已刷新，失败 0、泄漏 0）。
-- **评审结论 / 验收人**：待负责人验收（In Review）。
+- **评审结论 / 验收人**：2026-12-17 负责人确认「好的，验收通过，进入 SMOKE-R01 手动登录测试」：Gate B 验收通过，**S05-01、S05-02 标记 Done**；分支 `feat/s05-gate-b` 未合并/未推送；评审材料 `plans/SPRINT_05_GATE_B_REVIEW.md`。
+- **下一步 / SMOKE-R01（In Progress）**：由用户本人在场手动运行 `.\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss`（仅打开可见独立持久化 profile 登录窗口，人工扫码/手动输入短信验证码，不自动填写/点击/读取/存储/提交；Agent 不访问真实 BOSS、不接触账号密码/验证码/cookie）；SMOKE-R01 通过并记录后再进入 Gate C（S05-03、S05-04）。
 - **遗留问题与边界**：Gate B 不包含 BOSS 站点识别/岗位读取/真实域名白名单/真实站点开关（Gate C）；桌面系统通知与提示音的真实弹窗/声音需用户在桌面演示时确认（自动化环境已验证主进程回调与调用链）；接管期间 Worker 仅在 `waiting_human(login/captcha)` 以 80ms 泵送 Playwright 事件（为了避免人工页面请求被同步 route-guard 阻塞）；`eval/mock_ats` 的 `/api/mock/*` 与 grant 端点仅本地测试夹具；工作区两个 fixture 历史 EOL 脏标记未提交。

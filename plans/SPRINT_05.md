@@ -1,5 +1,5 @@
 # Sprint 05 — 真实站点受限试点（BOSS 直聘登录接管与可见浏览器人工协作）
-状态：**Gate A 已批准**（2026-12-17 负责人批准 ADR-010、PRD 受限范围变更、Sprint 05 Backlog 与 Gate B→C→D 顺序，并确认「Gate B 完成后、Gate C 前增加仅人工可见浏览器登录 smoke 步骤」）；**Gate B 已实现并自测，In Review 待负责人验收**（分支 `feat/s05-gate-b`，基于 `feat/s05-gate-a`，不访问真实 BOSS；评审材料 `plans/SPRINT_05_GATE_B_REVIEW.md`）。日期：2026-12-17。负责人：用户（产品/技术验收）；Agent：实施与自测。
+状态：**Gate A 已批准**（2026-12-17 负责人批准 ADR-010、PRD 受限范围变更、Sprint 05 Backlog 与 Gate B→C→D 顺序，并确认「Gate B 完成后、Gate C 前增加仅人工可见浏览器登录 smoke 步骤」）；**Gate B 已验收通过（S05-01、S05-02 Done）**（2026-12-17 负责人「验收通过，进入 SMOKE-R01 手动登录测试」；分支 `feat/s05-gate-b`，未合并/未推送；评审材料 `plans/SPRINT_05_GATE_B_REVIEW.md`）；**当前阶段：SMOKE-R01 仅人工可见浏览器登录 smoke（In Progress，待用户本人在场手动执行）**。日期：2026-12-17。负责人：用户（产品/技术验收）；Agent：实施与自测（不访问真实 BOSS、不接触账号密码/验证码）。
 
 ## 1. 目标与范围（按负责人 2026-12-17「按推荐方案」决策）
 在 Sprint 01 ~ 04 已验收的浏览器底座、私密库/记忆、线程隔离 Worker、LangGraph Agent、本地 REST/SSE 与 Electron 安全桌面工作台基础上，启动阶段 E 的首个真实站点受限试点：
@@ -33,8 +33,8 @@
 ## 3. Backlog 与依赖
 | ID | 任务 | 依赖 | 验收证据 | 状态 |
 |---|---|---|---|---|
-| S05-01 | 可见浏览器与持久化隔离 profile 底座：`AppConfig` headed/profile 配置、`launch_persistent_context`/profile 目录权限、清除会话、默认 headless Mock 行为不变 | 无 | 单测验证默认配置不变；本地 mock 页面在 headed/持久化 profile 下复用 cookie；profile 目录不进仓库/日志 | In Review |
-| S05-02 | 登录/验证码人工接管闭环：`waiting_human(kind=login/captcha)` 等待/恢复与重新观察、API 续跑/确认接口、IPC 白名单方法、主进程桌面通知 + 提示音 + UI 横幅、本地模拟登录/验证码站 E2E | 01 | 模拟站：进入登录页自动提醒 → 用户接管（模拟扫码/输入）→ 点「我已完成」→ 重新观察并继续；验证码/密码不落库/日志/事件/记忆/DOM canary | In Review |
+| S05-01 | 可见浏览器与持久化隔离 profile 底座：`AppConfig` headed/profile 配置、`launch_persistent_context`/profile 目录权限、清除会话、默认 headless Mock 行为不变 | 无 | 单测验证默认配置不变；本地 mock 页面在 headed/持久化 profile 下复用 cookie；profile 目录不进仓库/日志 | Done |
+| S05-02 | 登录/验证码人工接管闭环：`waiting_human(kind=login/captcha)` 等待/恢复与重新观察、API 续跑/确认接口、IPC 白名单方法、主进程桌面通知 + 提示音 + UI 横幅、本地模拟登录/验证码站 E2E | 01 | 模拟站：进入登录页自动提醒 → 用户接管（模拟扫码/输入）→ 点「我已完成」→ 重新观察并继续；验证码/密码不落库/日志/事件/记忆/DOM canary | Done |
 | S05-03 | BOSS 直聘最小适配器与域名策略白名单：岗位页识别/岗位信息读取展示、登录页/安全校验识别、到达沟通/投递前人工停点；无 stealth/自动沟通；脱敏 fixtures | 02 | 本地脱敏快照适配单测 + 策略白名单拒绝非授权域名；真实站点仅人工 smoke（Gate D） | Planned |
 | S05-04 | 安全与隐私审计：专用 profile 隔离与清除、日志/DB/事件/SSE/检查点零验证码/密码/cookie 泄漏、真实站点开关默认关闭与风险确认、限频/紧急停止、Electron IPC 新通道校验单测 | 01-03 | 安全测试与审计脚本全绿；新增 IPC 通道通过恶意/越界入参单测与构建产物零泄漏检查 | Planned |
 | S05-05 | 真实账号人工验收脚本、全量回归、README/DEVELOPMENT_LOG/SPRINT_05 验收与评审材料 | 04 | 用户在真实账号完成登录接管与只读岗位查看/人工停点验收；pytest、三套评测、typecheck/vitest/E2E 全部通过 | Planned |
@@ -63,7 +63,7 @@
 ## 6. 版本基线记录
 - `feat/s04-gate-d` 已以 `--no-ff` 合入 `main`（合并提交 `530e26e`），并在合并结果上创建附注标签 `v0.4.0-sprint04`。
 - `feat/s05-gate-a` 基于 `v0.4.0-sprint04`（`530e26e`）创建；Gate A 批准前不进入实现；Gate A 批准提交 `e7b2a68`。
-- `feat/s05-gate-b` 基于 `feat/s05-gate-a`（`e7b2a68`）创建，实施 S05-01、S05-02；Gate B 验收前不合并/推送。
+- `feat/s05-gate-b` 基于 `feat/s05-gate-a`（`e7b2a68`）创建，实施 S05-01、S05-02（实现提交 `fce214d`、`41f1969`、`ef9bccf`、`11481a7`）；Gate B 验收通过记录提交于本分支（未合并/未推送）。
 
 ## 7. Gate A 批准记录（Done）
 - **批准日期 / 批准人**：2026-12-17 / 负责人（用户）。
@@ -72,3 +72,20 @@
   2. `docs/03_PRD.md` Sprint 05 BOSS 受限试点范围变更注记（已确认）；
   3. Sprint 05 Backlog 与 Gate B → C → D 顺序（已批准）；按推荐节奏先进入 Gate B（仅本地模拟登录/验证码站与可见浏览器接管底座，不访问真实 BOSS），Gate B 完成后增加仅人工可见浏览器登录 smoke（SMOKE-R01）再进入 Gate C。
 - **下一步**：创建 `feat/s05-gate-b` 实施 S05-01、S05-02；真实站点代码与访问仍不进入 Gate B。
+
+## 8. Gate B 验收记录（Done）与 SMOKE-R01 进行中
+### 8.1 Gate B 验收记录
+- **验收日期 / 验收人**：2026-12-17 / 负责人（用户）。
+- **验收结论**：负责人回复「好的，验收通过，进入 SMOKE-R01 手动登录测试」：Gate B（S05-01、S05-02）验收通过，标记 **Done**；评审材料 `plans/SPRINT_05_GATE_B_REVIEW.md`；分支保持 `feat/s05-gate-b`，未合并/未推送。
+- **已核对证据**：`pytest` 全量 84 passed、三套评测 12/12 + 15/15 + 14/14、desktop typecheck/build/vitest 35 passed、Electron E2E PASS（桥方法 36，含登录接管闭环与隔离 profile 清除、零泄漏审计）。
+
+### 8.2 SMOKE-R01 仅人工可见浏览器登录 smoke（In Progress）
+- **范围与底线**：仅打开可见 Chromium 登录窗口供用户本人在场扫码（优先）或手动输入短信验证码/密码；**Agent 不运行真实站点命令、不访问真实 BOSS、不索取或接触账号/密码/验证码/cookie**；不自动填写/点击/读取/存储/提交；使用独立持久化 profile `app-data/browser-profiles/boss`（已 gitignore，可清除）。
+- **执行方式（用户本人在桌面终端手动运行）**：
+  ```powershell
+  Set-Location D:\网申助手\ApplyAgent
+  .\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss
+  ```
+  Git Bash：`.venv/Scripts/python.exe -m backend.app.browser.manual_login_smoke --profile boss`。如默认登录页 `https://www.zhipin.com/web/user/` 未展示登录入口，可用 `--url "https://www.zhipin.com/"` 覆盖。
+- **人工步骤**：窗口打开后在浏览器页面内由本人扫码或手动输入短信验证码/密码完成登录 → 关闭浏览器窗口 → 在终端按回车结束。不要把验证码/密码/cookie 发到对话中；完成后只需告知是否成功打开可见登录窗口、人工登录是否完成、是否正常退出。
+- **当前状态**：待用户本人手动执行并反馈结果；通过后再记录结果并进入 Gate C（S05-03、S05-04）。
