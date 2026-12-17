@@ -528,6 +528,7 @@ export interface ApplyAgentBridge {
   patchProfileField(fieldId: string, input: PatchFieldInput): Promise<ApiResult<PatchFieldResult>>;
   upsertProfileField(input: UpsertFieldInput): Promise<ApiResult<PatchFieldResult>>;
   uploadProfilePhoto(input: UploadResumeInput): Promise<ApiResult<UploadProfilePhotoResult>>;
+  deleteFamilyMember(entityKey: string): Promise<ApiResult<{ entity_key: string; deleted: number }>>;
 
   listMemories(params?: MemoryListParams): Promise<ApiResult<Paginated<MemoryEntry>>>;
   createMemory(input: MemoryCreateInput): Promise<ApiResult<{ outcome: string; memory: MemoryEntry }>>;
@@ -599,6 +600,7 @@ export const IPC = {
   profilePatchField: 'ag:profile.patchField',
   profileUpsertField: 'ag:profile.upsertField',
   profileUploadPhoto: 'ag:profile.uploadPhoto',
+  profileDeleteFamilyMember: 'ag:profile.deleteFamilyMember',
   memoriesList: 'ag:memories.list',
   memoriesCreate: 'ag:memories.create',
   memoriesGet: 'ag:memories.get',

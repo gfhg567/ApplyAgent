@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, AutoComplete, Button, Input, Skeleton, Space, Tag } from 'antd';
-import { ReloadOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons';
+import { PlusOutlined, ReloadOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ProfileField, SensitivityLevel } from '../../shared/protocol';
 import { PageHeader } from '../components/PageHeader';
@@ -101,6 +101,84 @@ const PROFILE_CATALOG: CatalogDef[] = [
   { key: 'offer_status', group: GROUP_PREFERENCE, placeholder: '例如 暂无 / 已有 1 个 offer' },
 ];
 
+const FAMILY_ENTITY_RE = /^family_[0-9]{1,3}$/;
+
+type FamilyFieldKey = 'family_relation' | 'family_name' | 'family_employer' | 'family_phone';
+
+const FAMILY_FIELD_DEFS: Array<{
+  key: FamilyFieldKey;
+  label: string;
+  placeholder: string;
+  sensitivity: SensitivityLevel;
+  options?: string[];
+}> = [
+  {
+    key: 'family_relation',
+    label: '关系',
+    placeholder: '例如 父亲',
+    sensitivity: 'public',
+    options: ['父亲', '母亲', '兄弟姐妹', '配偶', '子女', '其他'],
+  },
+  { key: 'family_name', label: '姓名', placeholder: '请输入姓名', sensitivity: 'private' },
+  {
+    key: 'family_employer',
+    label: '工作单位',
+    placeholder: '例如 某公司 / 退休 / 务农',
+    sensitivity: 'public',
+  },
+  { key: 'family_phone', label: '联系电话', placeholder: '请输入联系电话', sensitivity: 'private' },
+];
+
+type FamilyValue = Record<FamilyFieldKey, string>;
+
+function emptyFamilyValue(): FamilyValue {
+  return { family_relation: '', family_name: '', family_employer: '', family_phone: '' };
+}
+
+interface FamilyMemberRow {
+  key: string;
+  entity_key: string | null;
+  fields: Partial<Record<FamilyFieldKey, ProfileField>>;
+}
+
+function familyIndex(entityKey: string | null): number {
+  const match = entityKey ? FAMILY_ENTITY_RE.exec(entityKey) : null;
+  return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+}
+
+function buildFamilyMembers(fields: ProfileField[]): FamilyMemberRow[] {
+  const map = new Map<string, FamilyMemberRow>();
+  for (const field of fields) {
+    if (!FAMILY_ENTITY_RE.test(field.entity_key)) continue;
+    if (!field.current_revision_id || field.masked_value === null) continue;
+    const def = FAMILY_FIELD_DEFS.find((item) => item.key === field.field_key);
+    if (!def) continue;
+    let member = map.get(field.entity_key);
+    if (!member) {
+      member = { key: field.entity_key, entity_key: field.entity_key, fields: {} };
+      map.set(field.entity_key, member);
+    }
+    member.fields[def.key] = field;
+  }
+  return [...map.values()].sort((a, b) => familyIndex(a.entity_key) - familyIndex(b.entity_key));
+}
+
+function initialFamilyValue(fields: Partial<Record<FamilyFieldKey, ProfileField>>): FamilyValue {
+  const value = emptyFamilyValue();
+  for (const def of FAMILY_FIELD_DEFS) {
+    const field = fields[def.key];
+    if (
+      field &&
+      field.sensitivity === 'public' &&
+      field.masked_value &&
+      !isMaskedValue(field.masked_value)
+    ) {
+      value[def.key] = field.masked_value;
+    }
+  }
+  return value;
+}
+
 interface ProfileRowDef {
   key: string;
   field: ProfileField | null;
@@ -140,6 +218,7 @@ function buildRows(fields: ProfileField[]): ProfileRowDef[] {
   }
   for (const field of fields) {
     if (used.has(field.field_id)) continue;
+    if (FAMILY_ENTITY_RE.test(field.entity_key)) continue;
     rows.push({
       key: field.field_id,
       field,
@@ -233,8 +312,13 @@ export function ProfilePage() {
   const fieldsQuery = useProfileFields();
   const qc = useQueryClient();
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const newFamilyCounter = useRef(0);
   const [values, setValues] = useState<Record<string, string>>({});
   const [baseline, setBaseline] = useState<Record<string, string>>({});
+  const [familyMembers, setFamilyMembers] = useState<FamilyMemberRow[]>([]);
+  const [familyValues, setFamilyValues] = useState<Record<string, FamilyValue>>({});
+  const [familyBaseline, setFamilyBaseline] = useState<Record<string, FamilyValue>>({});
+  const [removedFamily, setRemovedFamily] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
@@ -250,6 +334,13 @@ export function ProfilePage() {
     for (const row of rows) next[row.key] = initialValue(row);
     setValues(next);
     setBaseline(next);
+    const members = buildFamilyMembers(fieldsQuery.data.items);
+    const nextFamily: Record<string, FamilyValue> = {};
+    for (const member of members) nextFamily[member.key] = initialFamilyValue(member.fields);
+    setFamilyMembers(members);
+    setFamilyValues(nextFamily);
+    setFamilyBaseline(nextFamily);
+    setRemovedFamily([]);
   }, [fieldsQuery.data]);
 
   const groups = useMemo(() => {
@@ -281,6 +372,53 @@ export function ProfilePage() {
       ).length,
     [allRows, values, baseline],
   );
+
+  const familyDirtyCount = useMemo(() => {
+    let count = removedFamily.length;
+    for (const member of familyMembers) {
+      const current = familyValues[member.key] ?? emptyFamilyValue();
+      if (!member.entity_key) {
+        if (FAMILY_FIELD_DEFS.some((def) => current[def.key].trim())) count += 1;
+        continue;
+      }
+      const base = familyBaseline[member.key] ?? emptyFamilyValue();
+      if (
+        FAMILY_FIELD_DEFS.some((def) => current[def.key].trim() !== base[def.key].trim())
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [familyMembers, familyValues, familyBaseline, removedFamily]);
+
+  const totalDirty = dirtyCount + familyDirtyCount;
+
+  const addFamilyMember = () => {
+    newFamilyCounter.current += 1;
+    const key = `new:${newFamilyCounter.current}`;
+    setFamilyMembers((prev) => [...prev, { key, entity_key: null, fields: {} }]);
+    setFamilyValues((prev) => ({ ...prev, [key]: emptyFamilyValue() }));
+  };
+
+  const removeFamilyMember = (member: FamilyMemberRow) => {
+    setFamilyMembers((prev) => prev.filter((item) => item.key !== member.key));
+    setFamilyValues((prev) => {
+      const next = { ...prev };
+      delete next[member.key];
+      return next;
+    });
+    if (member.entity_key) {
+      const entityKey = member.entity_key;
+      setRemovedFamily((prev) => (prev.includes(entityKey) ? prev : [...prev, entityKey]));
+    }
+  };
+
+  const updateFamilyValue = (key: string, fieldKey: FamilyFieldKey, next: string) => {
+    setFamilyValues((prev) => ({
+      ...prev,
+      [key]: { ...(prev[key] ?? emptyFamilyValue()), [fieldKey]: next },
+    }));
+  };
 
   const handlePhotoPicked = async (file: File | undefined) => {
     setPhotoError(null);
@@ -330,7 +468,73 @@ export function ProfilePage() {
       }
       changes.push({ row, value: current });
     }
-    if (changes.length === 0) {
+
+    interface FamilyWrite {
+      memberLabel: string;
+      entity_key: string;
+      field_key: FamilyFieldKey;
+      value: string;
+      sensitivity: SensitivityLevel;
+      existing: ProfileField | null;
+    }
+    const familyWrites: FamilyWrite[] = [];
+    let nextFamilyIndex =
+      Math.max(
+        0,
+        ...fields
+          .map((field) => FAMILY_ENTITY_RE.exec(field.entity_key)?.[1])
+          .filter((value): value is string => Boolean(value))
+          .map(Number),
+      ) + 1;
+    for (let i = 0; i < familyMembers.length; i += 1) {
+      const member = familyMembers[i];
+      const current = familyValues[member.key] ?? emptyFamilyValue();
+      const base = familyBaseline[member.key] ?? emptyFamilyValue();
+      const memberLabel = `家庭成员 ${i + 1}`;
+      if (!member.entity_key) {
+        if (!FAMILY_FIELD_DEFS.some((def) => current[def.key].trim())) continue;
+        if (!current.family_relation.trim() || !current.family_name.trim()) {
+          setErrorText(`请填写「${memberLabel}」的关系和姓名`);
+          return;
+        }
+        const entityKey = `family_${nextFamilyIndex}`;
+        nextFamilyIndex += 1;
+        for (const def of FAMILY_FIELD_DEFS) {
+          const value = current[def.key].trim();
+          if (!value) continue;
+          familyWrites.push({
+            memberLabel,
+            entity_key: entityKey,
+            field_key: def.key,
+            value,
+            sensitivity: def.sensitivity,
+            existing: null,
+          });
+        }
+        continue;
+      }
+      for (const def of FAMILY_FIELD_DEFS) {
+        const existing = member.fields[def.key] ?? null;
+        const value = current[def.key].trim();
+        if (existing && def.sensitivity === 'public' && !value && base[def.key].trim()) {
+          setErrorText(`「${memberLabel} · ${def.label}」不能留空`);
+          return;
+        }
+        if (!value || value === base[def.key].trim()) continue;
+        familyWrites.push({
+          memberLabel,
+          entity_key: member.entity_key,
+          field_key: def.key,
+          value,
+          sensitivity: existing
+            ? ((existing.sensitivity as SensitivityLevel) || def.sensitivity)
+            : def.sensitivity,
+          existing,
+        });
+      }
+    }
+
+    if (changes.length === 0 && familyWrites.length === 0 && removedFamily.length === 0) {
       message.info('没有需要保存的修改');
       return;
     }
@@ -365,7 +569,48 @@ export function ProfilePage() {
           return;
         }
       }
-      message.success(`已保存 ${changes.length} 项资料`);
+
+      for (const entityKey of removedFamily) {
+        const res = await getBridge().deleteFamilyMember(entityKey);
+        if (!res.ok) {
+          setErrorText(
+            `删除家庭成员失败：${describeApiError(new ApiClientError(res.status, res.error))}`,
+          );
+          return;
+        }
+      }
+
+      for (const write of familyWrites) {
+        const res = write.existing
+          ? await getBridge().patchProfileField(write.existing.field_id, {
+              value: write.value,
+              expected_revision: write.existing.version,
+              sensitivity: write.sensitivity,
+            })
+          : await getBridge().upsertProfileField({
+              field_key: write.field_key,
+              entity_key: write.entity_key,
+              value: write.value,
+              sensitivity: write.sensitivity,
+            });
+        if (!res.ok) {
+          if (res.error.code === 'VERSION_CONFLICT') {
+            setErrorText(
+              `保存「${write.memberLabel}」时发现这条信息刚在别处被更新，已刷新为最新内容，本次修改没有覆盖。`,
+            );
+            invalidateResumeQueries(qc);
+            await fieldsQuery.refetch();
+            return;
+          }
+          setErrorText(
+            `保存「${write.memberLabel}」失败：${describeApiError(new ApiClientError(res.status, res.error))}`,
+          );
+          return;
+        }
+      }
+
+      const total = changes.length + familyWrites.length + removedFamily.length;
+      message.success(`已保存 ${total} 项修改`);
       invalidateResumeQueries(qc);
       await fieldsQuery.refetch();
     } catch (exc) {
@@ -393,7 +638,7 @@ export function ProfilePage() {
               type="primary"
               icon={<SaveOutlined />}
               loading={saving}
-              disabled={dirtyCount === 0}
+              disabled={totalDirty === 0}
               onClick={() => void saveAll()}
             >
               保存全部修改
@@ -407,9 +652,9 @@ export function ProfilePage() {
         showIcon
         style={{ marginBottom: 12 }}
         message={
-          dirtyCount > 0
-            ? `已填写 ${filledCount} / ${allRows.length} 项，当前有 ${dirtyCount} 项修改尚未保存。`
-            : `已填写 ${filledCount} / ${allRows.length} 项；填完直接点右上角「保存全部修改」即可，不用逐项弹窗。`
+          totalDirty > 0
+            ? `已填写 ${filledCount} / ${allRows.length} 项基本资料，当前有 ${totalDirty} 项修改尚未保存。`
+            : `已填写 ${filledCount} / ${allRows.length} 项基本资料；填完直接点右上角「保存全部修改」即可，不用逐项弹窗。`
         }
       />
 
@@ -457,11 +702,88 @@ export function ProfilePage() {
           description={describeApiError(fieldsQuery.error)}
         />
       ) : (
-        groups.map((group) => (
+        <>
+          {groups.map((group) => (
+            <div
+              key={group.name}
+              className="ag-panel"
+              style={{ padding: 16, marginBottom: 14 }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 12,
+                }}
+              >
+                <div className="ag-task-cell-title" style={{ fontSize: 14 }}>
+                  {group.name}
+                </div>
+                <span className="ag-muted" style={{ fontSize: 11.5 }}>
+                  {group.rows.length} 项
+                </span>
+              </div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+                  gap: '12px 18px',
+                }}
+              >
+                {group.rows.map((row) => (
+                  <div
+                    key={row.key}
+                    data-field-key={row.field_key}
+                    className="ag-field-block"
+                    style={{
+                      marginBottom: 0,
+                      gridColumn: row.multiline ? '1 / -1' : undefined,
+                    }}
+                  >
+                    <label
+                      htmlFor={row.isPhoto ? undefined : `profile-field-${row.key}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        marginBottom: 4,
+                      }}
+                    >
+                      <span>{row.title}</span>
+                      {row.sensitivityDefault !== 'public' ? (
+                        <Tag bordered={false} color="purple" style={{ marginInlineEnd: 0 }}>
+                          {row.sensitivityDefault === 'secret' ? '机密' : '私密'}
+                        </Tag>
+                      ) : null}
+                    </label>
+                    <FieldEditor
+                      row={row}
+                      value={values[row.key] ?? ''}
+                      onChange={(next) =>
+                        setValues((prev) => ({ ...prev, [row.key]: next }))
+                      }
+                      photoBusy={photoUploading}
+                      onUploadPhoto={() => photoInputRef.current?.click()}
+                    />
+                    {row.field &&
+                    !row.isPhoto &&
+                    (row.sensitivityDefault !== 'public' ||
+                      isMaskedValue(row.field.masked_value)) ? (
+                      <div className="ag-hint" style={{ marginTop: 3 }}>
+                        已加密保存（不显示），留空表示不修改
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+
           <div
-            key={group.name}
             className="ag-panel"
             style={{ padding: 16, marginBottom: 14 }}
+            data-testid="profile-family-section"
           >
             <div
               style={{
@@ -469,70 +791,151 @@ export function ProfilePage() {
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 marginBottom: 12,
+                gap: 12,
               }}
             >
-              <div className="ag-task-cell-title" style={{ fontSize: 14 }}>
-                {group.name}
-              </div>
-              <span className="ag-muted" style={{ fontSize: 11.5 }}>
-                {group.rows.length} 项
-              </span>
-            </div>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
-                gap: '12px 18px',
-              }}
-            >
-              {group.rows.map((row) => (
-                <div
-                  key={row.key}
-                  data-field-key={row.field_key}
-                  className="ag-field-block"
-                  style={{
-                    marginBottom: 0,
-                    gridColumn: row.multiline ? '1 / -1' : undefined,
-                  }}
-                >
-                  <label
-                    htmlFor={row.isPhoto ? undefined : `profile-field-${row.key}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      marginBottom: 4,
-                    }}
-                  >
-                    <span>{row.title}</span>
-                    {row.sensitivityDefault !== 'public' ? (
-                      <Tag bordered={false} color="purple" style={{ marginInlineEnd: 0 }}>
-                        {row.sensitivityDefault === 'secret' ? '机密' : '私密'}
-                      </Tag>
-                    ) : null}
-                  </label>
-                  <FieldEditor
-                    row={row}
-                    value={values[row.key] ?? ''}
-                    onChange={(next) =>
-                      setValues((prev) => ({ ...prev, [row.key]: next }))
-                    }
-                    photoBusy={photoUploading}
-                    onUploadPhoto={() => photoInputRef.current?.click()}
-                  />
-                  {row.field &&
-                  !row.isPhoto &&
-                  (row.sensitivityDefault !== 'public' ||
-                    isMaskedValue(row.field.masked_value)) ? (
-                    <div className="ag-hint" style={{ marginTop: 3 }}>
-                      已加密保存（不显示），留空表示不修改
-                    </div>
-                  ) : null}
+              <div>
+                <div className="ag-task-cell-title" style={{ fontSize: 14 }}>
+                  家庭成员
                 </div>
-              ))}
+                <div className="ag-hint" style={{ marginTop: 2 }}>
+                  可添加多位亲属；填写关系、姓名、工作单位、联系电话，姓名和联系电话会加密保存。
+                </div>
+              </div>
+              <Button size="small" icon={<PlusOutlined />} onClick={addFamilyMember}>
+                添加家庭成员
+              </Button>
             </div>
+            {familyMembers.length === 0 ? (
+              <div className="ag-empty-inline">
+                暂未填写家庭成员，可点击右上角「添加家庭成员」。
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
+                  gap: 12,
+                }}
+              >
+                {familyMembers.map((member, index) => {
+                  const current = familyValues[member.key] ?? emptyFamilyValue();
+                  const memberLabel = `家庭成员 ${index + 1}`;
+                  return (
+                    <div
+                      key={member.key}
+                      data-family-key={member.entity_key ?? member.key}
+                      style={{
+                        border: '1px solid var(--ag-border)',
+                        borderRadius: 8,
+                        padding: 12,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          marginBottom: 8,
+                        }}
+                      >
+                        <span className="ag-task-cell-title">{memberLabel}</span>
+                        <Button
+                          size="small"
+                          type="text"
+                          danger
+                          onClick={() => removeFamilyMember(member)}
+                        >
+                          删除
+                        </Button>
+                      </div>
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                          gap: 10,
+                        }}
+                      >
+                        {FAMILY_FIELD_DEFS.map((def) => {
+                          const field = member.fields[def.key];
+                          const inputId = `family-${member.key}-${def.key}`;
+                          const hiddenExisting =
+                            Boolean(field) &&
+                            (field!.sensitivity !== 'public' ||
+                              isMaskedValue(field!.masked_value));
+                          const placeholder = hiddenExisting
+                            ? '已加密保存，不显示；留空表示不修改'
+                            : def.placeholder;
+                          return (
+                            <div
+                              key={def.key}
+                              className="ag-field-block"
+                              data-family-field={def.key}
+                              style={{ marginBottom: 0 }}
+                            >
+                              <label
+                                htmlFor={inputId}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                  marginBottom: 4,
+                                }}
+                              >
+                                <span>{def.label}</span>
+                                {def.sensitivity !== 'public' ? (
+                                  <Tag
+                                    bordered={false}
+                                    color="purple"
+                                    style={{ marginInlineEnd: 0 }}
+                                  >
+                                    私密
+                                  </Tag>
+                                ) : null}
+                              </label>
+                              {def.options ? (
+                                <AutoComplete
+                                  id={inputId}
+                                  value={current[def.key]}
+                                  onChange={(next) =>
+                                    updateFamilyValue(member.key, def.key, next)
+                                  }
+                                  options={def.options.map((item) => ({ value: item }))}
+                                  placeholder={placeholder}
+                                  style={{ width: '100%' }}
+                                  filterOption={(input, option) =>
+                                    (option?.value ?? '')
+                                      .toLowerCase()
+                                      .includes(input.toLowerCase())
+                                  }
+                                />
+                              ) : (
+                                <Input
+                                  id={inputId}
+                                  value={current[def.key]}
+                                  onChange={(event) =>
+                                    updateFamilyValue(member.key, def.key, event.target.value)
+                                  }
+                                  placeholder={placeholder}
+                                  maxLength={200}
+                                />
+                              )}
+                              {hiddenExisting ? (
+                                <div className="ag-hint" style={{ marginTop: 3 }}>
+                                  已加密保存（不显示），留空表示不修改
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        ))
+        </>
       )}
     </>
   );

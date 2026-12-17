@@ -33,6 +33,7 @@ const CH = {
   profilePatchField: 'ag:profile.patchField',
   profileUpsertField: 'ag:profile.upsertField',
   profileUploadPhoto: 'ag:profile.uploadPhoto',
+  profileDeleteFamilyMember: 'ag:profile.deleteFamilyMember',
   memoriesList: 'ag:memories.list',
   memoriesCreate: 'ag:memories.create',
   memoriesGet: 'ag:memories.get',
@@ -106,6 +107,7 @@ const api: ApplyAgentBridge = {
   patchProfileField: (fieldId, input) => invoke(CH.profilePatchField, fieldId, input),
   upsertProfileField: (input) => invoke(CH.profileUpsertField, input),
   uploadProfilePhoto: (input) => invoke(CH.profileUploadPhoto, input),
+  deleteFamilyMember: (entityKey) => invoke(CH.profileDeleteFamilyMember, entityKey),
 
   listMemories: (params) => invoke(CH.memoriesList, params ?? {}),
   createMemory: (input) => invoke(CH.memoriesCreate, input),

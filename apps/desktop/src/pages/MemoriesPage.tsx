@@ -52,7 +52,7 @@ const EXTRA_MEMORY_LABELS: Record<string, string> = {
 };
 
 const MEMORY_NAME_OPTIONS = Object.entries(FIELD_LABELS)
-  .filter(([key]) => key !== 'resume_file' && key !== 'photo')
+  .filter(([key]) => key !== 'resume_file' && key !== 'photo' && !key.startsWith('family_'))
   .map(([value, label]) => ({ value, label }));
 
 function memoryDisplayName(memKey: string): string {

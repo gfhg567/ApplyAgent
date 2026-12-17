@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import uvicorn
 from fastapi import FastAPI, File, Form, Header, Query, Request, UploadFile
+from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -614,6 +615,13 @@ def create_app(
             "status": rev.status,
             "sensitivity": rev.sensitivity.value,
         }
+
+    @app.delete("/api/v1/profile/family/{entity_key}")
+    def delete_profile_family_member(
+        entity_key: str = PathParam(pattern=r"^family_[0-9]{1,3}$"),
+    ):
+        deleted = runtime.profile.delete_entity(entity_key)
+        return {"entity_key": entity_key, "deleted": deleted}
 
     @app.post("/api/v1/attachments", status_code=201)
     async def upload_attachment(

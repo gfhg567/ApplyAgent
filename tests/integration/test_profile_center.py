@@ -98,3 +98,64 @@ def test_profile_center_upsert_sensitive_mask_and_photo_upload(tmp_path: Path) -
     assert field_map["学习形式"] == ("study_form", "live:study_form")
     assert field_map["证件照"][0] == "photo"
     assert field_map["证件照"][1].startswith("vault:attachment:")
+
+
+def test_profile_family_member_fields_masked_and_deleted(tmp_path: Path) -> None:
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data")
+    runtime = AppRuntime(
+        config=cfg,
+        keyring_store=InMemoryKeyringStore(),
+        allow_explicit_loopback=False,
+    )
+    app = create_app(runtime, allow_testserver_host=True)
+    headers = {"Authorization": f"Bearer {runtime.session_token}"}
+
+    with TestClient(app) as client:
+        members = [
+            ("family_1", "family_relation", "父亲", "public"),
+            ("family_1", "family_name", "张建国", "private"),
+            ("family_1", "family_employer", "某机械厂", "public"),
+            ("family_1", "family_phone", "13800001234", "private"),
+        ]
+        for entity_key, field_key, value, sensitivity in members:
+            res = client.post(
+                "/api/v1/profile/fields",
+                headers=headers,
+                json={
+                    "field_key": field_key,
+                    "entity_key": entity_key,
+                    "value": value,
+                    "sensitivity": sensitivity,
+                },
+            )
+            assert res.status_code == 201
+
+        listed = client.get("/api/v1/profile/fields", headers=headers)
+        assert listed.status_code == 200
+        by_key = {
+            (item["entity_key"], item["field_key"]): item
+            for item in listed.json()["items"]
+        }
+        assert by_key[("family_1", "family_relation")]["masked_value"] == "父亲"
+        assert by_key[("family_1", "family_employer")]["masked_value"] == "某机械厂"
+        assert by_key[("family_1", "family_name")]["masked_value"] == "[SENSITIVE_MASKED]"
+        assert by_key[("family_1", "family_phone")]["masked_value"] == "[SENSITIVE_MASKED]"
+        assert "13800001234" not in listed.text
+        assert "张建国" not in listed.text
+
+        bad = client.delete("/api/v1/profile/family/bad-entity", headers=headers)
+        assert bad.status_code == 422
+
+        deleted = client.delete("/api/v1/profile/family/family_1", headers=headers)
+        assert deleted.status_code == 200
+        assert deleted.json() == {"entity_key": "family_1", "deleted": 4}
+
+        after = client.get("/api/v1/profile/fields", headers=headers)
+        active = [
+            item
+            for item in after.json()["items"]
+            if item["current_revision_id"] is not None
+        ]
+        assert active == []
+        assert "13800001234" not in after.text
+        assert "张建国" not in after.text

@@ -402,3 +402,11 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
 - **其他页面去术语**：`ProfilePage`/`bridge.ts` 错误提示改为「刚在别处被更新」「这次提交与之前的内容不一致」等普通表述；人工介入/任务详情将「记忆范围」改为「保存范围」、「写入长期记忆/档案」改为「保存到个人资料」，字段名缺失时回退到中文名称；任务详情概览隐藏版本号、Checkpoint、游标、内部事件号、原始审核状态与简历版本 ID，时间线改为「执行记录」并使用中文动作/状态描述；工作台、新建任务、模型设置、侧边栏与协作面板清理「积累 AI 记忆」「持续记忆」「沉淀」「脱敏」「OpenAI 兼容」「Worker」「Mock ATS」「渲染层」等术语。
 - **测试**：`npm --prefix apps/desktop run typecheck` 通过；`npm --prefix apps/desktop run test` **36 passed**；`npm --prefix apps/desktop run build` 通过；`npm --prefix apps/desktop run test:e2e` 退出码 `0` → **PASS**（记忆页断言改为中文名称与下拉选择，并新增断言页面不出现原始键 `available_date`；`pickMemoryName` 等待筛选结果稳定后选择选项，避免下拉动画竞态）。
 - **遗留问题与下一步**：AI 记忆页暂未提供自定义新信息名（只能从常用资料项中选择），如后续需要可增加「自定义名称」；多段教育/家庭成员等多值资料与多任务并发仍待后续迭代。
+
+### 个人资料中心补齐：家庭成员多条记录（2026-12-17）
+
+- **依据**：负责人确认「先把第一步（家庭成员）搞完」，补齐个人资料中心完整版的多值结构化资料能力。
+- **后端**：`ProfileService.delete_entity()` 删除某一家庭成员实体下的全部资料字段并清除关联 Vault 密文；修复 `delete_field()` 对公开字段置 `value_plain = NULL` 触发 CHECK 约束的问题（改为清空明文与密文引用并标记 `deleted`）；`server.py` 新增 `DELETE /api/v1/profile/family/{entity_key}`（`Path(pattern=r"^family_[0-9]{1,3}$")` 严格校验）。家庭成员继续复用版本化 `profile_fields`：`entity_key=family_1/family_2…`，字段为 `family_relation`（关系，公开）、`family_name`（姓名，私密加密）、`family_employer`（工作单位，公开）、`family_phone`（联系电话，私密加密）；列表接口对姓名/电话返回 `[SENSITIVE_MASKED]`，响应不出现明文。
+- **桌面端**：`ProfilePage.tsx` 新增「家庭成员」分区：可添加多位、每张卡片填写关系（可下拉选择也可手填）/姓名/工作单位/联系电话，支持删除与修改，全部先暂存、点「保存全部修改」批量生效；公开字段预填，私密字段显示已加密保存且留空表示不修改；保存前校验新成员必须填写关系和姓名（电话、工作单位选填）。新增白名单 IPC `ag:profile.deleteFamilyMember`（通道 41→42，仅允许 `family_<1-3位数字>`）；`display.ts` 新增家庭成员中文标签与分组名，AI 记忆新建下拉过滤家庭成员字段以免重复出现。
+- **验证**：后端 `test_profile_center.py` 新增家庭成员保存/脱敏/删除/明文零泄漏用例；`tests/integration/test_profile_center.py tests/integration/test_vault_profile_memory_e2e.py tests/integration/test_api_rest_and_sse.py` → **7 passed**。桌面 `typecheck` 通过、`vitest` **36 passed**、`build` 通过、Electron E2E 退出码 `0` → **PASS**（新增家庭成员添加→批量保存→界面与接口均脱敏→修改工作单位→删除→确认字段失效流程；`bridge methods=42`；新增截图 `gate-c-02b-family.png`）。
+- **下一步**：继续完整版个人资料中心第二步（多段教育/实习/项目经历按条增删改），再进行面试可用时段与附件上传。

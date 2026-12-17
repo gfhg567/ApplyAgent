@@ -42,6 +42,10 @@ export const FIELD_LABELS: Record<string, string> = {
   award: '获奖情况',
   edu_school_2: '第二教育院校',
   edu_major_2: '第二教育专业',
+  family_relation: '家庭成员关系',
+  family_name: '家庭成员姓名',
+  family_employer: '家庭成员工作单位',
+  family_phone: '家庭成员电话',
   resume_file: '简历附件',
 };
 
@@ -63,6 +67,7 @@ export function groupLabel(entityKey: string): string {
     [/^work_(\d+)$/, (n) => `实习/工作经历 ${n}`],
     [/^proj_(\d+)$/, (n) => `项目经历 ${n}`],
     [/^award_(\d+)$/, (n) => `获奖情况 ${n}`],
+    [/^family_(\d+)$/, (n) => `家庭成员 ${n}`],
   ];
   for (const [pattern, build] of patterns) {
     const match = entityKey.match(pattern);

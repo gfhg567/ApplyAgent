@@ -214,6 +214,20 @@ async function pickResumeInDialog(window, dialog) {
   await option.click();
 }
 
+async function waitForProfileSaveDone(window) {
+  await window.waitForFunction(
+    () => {
+      const btn = [...document.querySelectorAll('button')].find((b) =>
+        (b.textContent || '').replace(/\s+/g, '').includes('保存全部修改'),
+      );
+      if (!btn) return false;
+      return btn.disabled && !btn.classList.contains('ant-btn-loading');
+    },
+    null,
+    { timeout: 15000 },
+  );
+}
+
 async function pickMemoryName(window, modal, label) {
   const input = modal.locator('#memory-new-key');
   await input.click();
@@ -369,12 +383,13 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 41 &&
+    security.bridgeKeys.length === 42 &&
       security.bridgeKeys.includes('getLlmSettings') &&
       security.bridgeKeys.includes('updateLlmSettings') &&
       security.bridgeKeys.includes('testLlmConnection') &&
       security.bridgeKeys.includes('upsertProfileField') &&
       security.bridgeKeys.includes('uploadProfilePhoto') &&
+      security.bridgeKeys.includes('deleteFamilyMember') &&
       security.bridgeKeys.includes('startTaskEvents') &&
       security.bridgeKeys.includes('continueTakeover') &&
       security.bridgeKeys.includes('openTakeoverWindow') &&
@@ -654,6 +669,99 @@ try {
   await assertNoCanary(window, 'profile page after edit');
   await capture(window, 'gate-c-02-profile.png');
   logStep('profile edit succeeded', 'preferred_city updated inline with optimistic lock');
+
+  // Family members: add, batch-save with encrypted private fields, edit and delete
+  const familySection = window.locator('[data-testid="profile-family-section"]');
+  await familySection.waitFor({ timeout: 10000 });
+  await window.getByRole('button', { name: '添加家庭成员' }).click();
+  await familySection.locator('[data-family-field="family_relation"] input').fill('父亲');
+  await familySection.locator('[data-family-field="family_name"] input').fill('张建国');
+  await familySection.locator('[data-family-field="family_employer"] input').fill('某机械厂');
+  await familySection.locator('[data-family-field="family_phone"] input').fill('13800001234');
+  await window.getByRole('button', { name: /保存全部修改/ }).click();
+  await waitForProfileSaveDone(window);
+  await familySection.locator('[data-family-key="family_1"]').waitFor({ timeout: 10000 });
+  await window.waitForFunction(
+    () => {
+      const input = document.querySelector(
+        '[data-family-key="family_1"] [data-family-field="family_relation"] input',
+      );
+      return Boolean(input && input.value === '父亲');
+    },
+    null,
+    { timeout: 10000 },
+  );
+  const familyText = await familySection.innerText();
+  assert(familyText.includes('已加密保存'), 'family private fields must be masked in UI');
+  const familyStored = await window.evaluate(async () => {
+    const res = await window.applyAgent.listProfileFields();
+    if (!res.ok) return { ok: false };
+    const items = res.data.items.filter((item) => item.entity_key === 'family_1');
+    return {
+      ok: true,
+      count: items.length,
+      phoneMasked: items.find((item) => item.field_key === 'family_phone')?.masked_value,
+      nameMasked: items.find((item) => item.field_key === 'family_name')?.masked_value,
+      hasPlainPhone: JSON.stringify(res.data).includes('13800001234'),
+      hasPlainName: JSON.stringify(res.data).includes('张建国'),
+    };
+  });
+  assert(
+    familyStored.ok && familyStored.count === 4,
+    `family fields not saved: ${JSON.stringify(familyStored)}`,
+  );
+  assert(familyStored.phoneMasked === '[SENSITIVE_MASKED]', 'family phone must be masked');
+  assert(familyStored.nameMasked === '[SENSITIVE_MASKED]', 'family name must be masked');
+  assert(!familyStored.hasPlainPhone && !familyStored.hasPlainName, 'family plaintext leaked');
+  await assertNoCanary(window, 'profile family page');
+  await familySection.scrollIntoViewIfNeeded();
+  await capture(window, 'gate-c-02b-family.png');
+
+  await familySection
+    .locator('[data-family-key="family_1"] [data-family-field="family_employer"] input')
+    .fill('某机械集团');
+  await window.getByRole('button', { name: /保存全部修改/ }).click();
+  await waitForProfileSaveDone(window);
+  await window.waitForFunction(
+    () => {
+      const input = document.querySelector(
+        '[data-family-key="family_1"] [data-family-field="family_employer"] input',
+      );
+      return Boolean(input && input.value === '某机械集团');
+    },
+    null,
+    { timeout: 10000 },
+  );
+
+  await familySection
+    .locator('[data-family-key="family_1"]')
+    .getByRole('button', { name: /删\s*除/ })
+    .click();
+  await window.getByRole('button', { name: /保存全部修改/ }).click();
+  await waitForProfileSaveDone(window);
+  await window.waitForFunction(
+    () => !document.querySelector('[data-family-key="family_1"]'),
+    null,
+    { timeout: 10000 },
+  );
+  const familyDeleted = await window.evaluate(async () => {
+    const res = await window.applyAgent.listProfileFields();
+    if (!res.ok) return { ok: false };
+    const active = res.data.items.filter(
+      (item) => item.entity_key === 'family_1' && item.current_revision_id !== null,
+    );
+    return {
+      ok: true,
+      activeCount: active.length,
+      hasPlain: JSON.stringify(res.data).includes('13800001234'),
+    };
+  });
+  assert(
+    familyDeleted.ok && familyDeleted.activeCount === 0,
+    `family member not deleted: ${JSON.stringify(familyDeleted)}`,
+  );
+  assert(!familyDeleted.hasPlain, 'deleted family plaintext leaked');
+  logStep('family member CRUD worked', 'added, encrypted save, edited and deleted via batch save');
 
   // --- 3) First multistep task via GUI ---
   await navTo(window, 'tasks', '投递任务中心');
