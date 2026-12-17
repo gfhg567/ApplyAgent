@@ -90,7 +90,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(42);
+    expect(channels).toHaveLength(45);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -309,6 +309,27 @@ describe('IPC malicious / out-of-range / oversized input rejection', () => {
     });
     for (const bad of ['../evil', 'family_x', 'family_', 'family_1234', 'FAMILY_1', 'self', 'other_1', '', 123, null, ['family_1'], {}]) {
       await expectInvalid(h, IPC.profileDeleteEntity, bad);
+    }
+    await expectInvalid(h, IPC.profileUploadAttachment, {
+      fileName: '成绩单.exe',
+      mimeType: 'application/x-msdownload',
+      bytes: BYTES,
+      category: 'transcript',
+    });
+    await expectInvalid(h, IPC.profileUploadAttachment, {
+      fileName: '成绩单.pdf',
+      mimeType: 'application/pdf',
+      bytes: BYTES,
+      category: 'evil',
+    });
+    await expectInvalid(h, IPC.profileUploadAttachment, {
+      fileName: '成绩单.pdf',
+      mimeType: 'application/pdf',
+      bytes: new Uint8Array(0),
+      category: 'transcript',
+    });
+    for (const bad of ['../evil', 'att-123', 'att-xyz', 'ATT-0123456789AB', '', 123, null, ['att-0123456789ab'], {}]) {
+      await expectInvalid(h, IPC.profileDeleteAttachment, bad);
     }
 
     // registry
@@ -529,6 +550,28 @@ describe('IPC valid request mapping and envelope hygiene', () => {
     expect(h.calls.at(-1)).toMatchObject({
       method: 'DELETE',
       path: '/api/v1/profile/entities/proj_2',
+    });
+
+    await h.invoke(IPC.profileListAttachments);
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/profile/attachments',
+    });
+    const uploadAttachment = await h.invoke(IPC.profileUploadAttachment, {
+      fileName: '成绩单.pdf',
+      mimeType: 'application/pdf',
+      bytes: BYTES,
+      category: 'transcript',
+    });
+    expect(uploadAttachment.ok).toBe(true);
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/profile/attachments',
+    });
+    await h.invoke(IPC.profileDeleteAttachment, 'att-0123456789ab');
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'DELETE',
+      path: '/api/v1/profile/attachments/att-0123456789ab',
     });
 
     await h.invoke(IPC.tasksList, { state: 'review', limit: 10, cursor: null });

@@ -1,16 +1,73 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, AutoComplete, Button, Input, Skeleton, Space, Tag } from 'antd';
+import {
+  Alert,
+  App,
+  AutoComplete,
+  Button,
+  Input,
+  Popconfirm,
+  Select,
+  Skeleton,
+  Space,
+  Tag,
+} from 'antd';
 import { PlusOutlined, ReloadOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import type { ProfileField, SensitivityLevel } from '../../shared/protocol';
+import type {
+  ProfileAttachment,
+  ProfileAttachmentCategory,
+  ProfileField,
+  SensitivityLevel,
+} from '../../shared/protocol';
 import { PageHeader } from '../components/PageHeader';
 import { ApiClientError, describeApiError, getBridge } from '../api/bridge';
-import { invalidateResumeQueries, useProfileFields } from '../api/hooks';
+import {
+  invalidateResumeQueries,
+  useProfileAttachments,
+  useProfileFields,
+} from '../api/hooks';
 import { fieldLabel, groupLabel, isMaskedValue } from '../utils/display';
+import { formatBytes, formatDateTime } from '../utils/format';
 
 const GROUP_BASIC = '基本信息';
 const GROUP_CONTACT = '联系方式';
 const GROUP_PREFERENCE = '求职偏好';
+
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+
+const ATTACHMENT_CATEGORY_OPTIONS: Array<{
+  value: ProfileAttachmentCategory;
+  label: string;
+}> = [
+  { value: 'transcript', label: '成绩单' },
+  { value: 'certificate', label: '证书' },
+  { value: 'portfolio', label: '作品集' },
+  { value: 'other', label: '其他' },
+];
+
+const ATTACHMENT_MIME_LABELS: Record<string, string> = {
+  'application/pdf': 'PDF',
+  'image/png': 'PNG',
+  'image/jpeg': 'JPG',
+  'text/plain': 'TXT',
+};
+
+function attachmentCategoryLabel(category: string): string {
+  return ATTACHMENT_CATEGORY_OPTIONS.find((item) => item.value === category)?.label ?? '其他';
+}
+
+function resolveAttachmentMime(file: File): string {
+  if (['application/pdf', 'image/png', 'image/jpeg', 'text/plain'].includes(file.type)) {
+    return file.type;
+  }
+  if (file.type && file.type !== 'application/octet-stream') return '';
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.txt')) return 'text/plain';
+  return '';
+}
 
 const ETHNICITY_OPTIONS = [
   '汉族',
@@ -583,8 +640,10 @@ function FieldEditor({
 export function ProfilePage() {
   const { message } = App.useApp();
   const fieldsQuery = useProfileFields();
+  const attachmentsQuery = useProfileAttachments();
   const qc = useQueryClient();
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
   const newEntryCounter = useRef(0);
   const [values, setValues] = useState<Record<string, string>>({});
   const [baseline, setBaseline] = useState<Record<string, string>>({});
@@ -593,8 +652,14 @@ export function ProfilePage() {
   const [errorText, setErrorText] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
+  const [attachmentCategory, setAttachmentCategory] =
+    useState<ProfileAttachmentCategory>('other');
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [attachmentUploading, setAttachmentUploading] = useState(false);
+  const [deletingAttachment, setDeletingAttachment] = useState<string | null>(null);
 
   const fields = fieldsQuery.data?.items ?? [];
+  const attachments = attachmentsQuery.data?.items ?? [];
   const allRows = useMemo(() => buildRows(fields), [fields]);
 
   useEffect(() => {
@@ -753,6 +818,62 @@ export function ProfilePage() {
     } finally {
       setPhotoUploading(false);
       if (photoInputRef.current) photoInputRef.current.value = '';
+    }
+  };
+
+  const handleAttachmentPicked = async (file: File | undefined) => {
+    setAttachmentError(null);
+    if (!file) return;
+    const mimeType = resolveAttachmentMime(file);
+    if (!mimeType) {
+      setAttachmentError('只支持 PDF、PNG、JPG 或 TXT 文件');
+      return;
+    }
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setAttachmentError('单个附件不能超过 5MB');
+      return;
+    }
+    setAttachmentUploading(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const res = await getBridge().uploadProfileAttachment({
+        fileName: file.name,
+        mimeType,
+        bytes,
+        category: attachmentCategory,
+      });
+      if (res.ok) {
+        message.success('附件已加密保存');
+        invalidateResumeQueries(qc);
+        void attachmentsQuery.refetch();
+        return;
+      }
+      setAttachmentError(describeApiError(new ApiClientError(res.status, res.error)));
+    } catch (exc) {
+      setAttachmentError(describeApiError(exc));
+    } finally {
+      setAttachmentUploading(false);
+      if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+    }
+  };
+
+  const deleteAttachment = async (att: ProfileAttachment) => {
+    if (deletingAttachment) return;
+    setDeletingAttachment(att.attachment_id);
+    setAttachmentError(null);
+    try {
+      const res = await getBridge().deleteProfileAttachment(att.attachment_id);
+      if (res.ok) {
+        message.success(`已删除「${att.display_name}」`);
+        invalidateResumeQueries(qc);
+        void attachmentsQuery.refetch();
+      } else {
+        setAttachmentError(describeApiError(new ApiClientError(res.status, res.error)));
+      }
+    } catch (exc) {
+      setAttachmentError(describeApiError(exc));
+    } finally {
+      setDeletingAttachment(null);
     }
   };
 
@@ -923,6 +1044,18 @@ export function ProfilePage() {
         />
       ) : null}
 
+      {attachmentError ? (
+        <Alert
+          type="error"
+          showIcon
+          message="附件操作失败"
+          description={attachmentError}
+          closable
+          onClose={() => setAttachmentError(null)}
+          style={{ marginBottom: 12 }}
+        />
+      ) : null}
+
       <input
         ref={photoInputRef}
         type="file"
@@ -930,6 +1063,14 @@ export function ProfilePage() {
         style={{ display: 'none' }}
         data-testid="profile-photo-input"
         onChange={(event) => void handlePhotoPicked(event.target.files?.[0])}
+      />
+      <input
+        ref={attachmentInputRef}
+        type="file"
+        accept=".pdf,.png,.jpg,.jpeg,.txt,application/pdf,image/png,image/jpeg,text/plain"
+        style={{ display: 'none' }}
+        data-testid="profile-attachment-input"
+        onChange={(event) => void handleAttachmentPicked(event.target.files?.[0])}
       />
 
       {fieldsQuery.isLoading && !fieldsQuery.data ? (
@@ -1222,6 +1363,101 @@ export function ProfilePage() {
               </div>
             );
           })}
+
+          <div
+            className="ag-panel"
+            style={{ padding: 16, marginBottom: 14 }}
+            data-testid="profile-attachments-section"
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 12,
+                gap: 12,
+              }}
+            >
+              <div>
+                <div className="ag-task-cell-title" style={{ fontSize: 14 }}>
+                  其他附件
+                </div>
+                <div className="ag-hint" style={{ marginTop: 2 }}>
+                  上传成绩单、证书、作品集等材料（PDF、PNG、JPG、TXT，单个不超过 5MB）；附件会加密保存在本机，后续填表需要上传附件时可以使用。
+                </div>
+              </div>
+              <Space size={8} wrap>
+                <Select<ProfileAttachmentCategory>
+                  size="small"
+                  value={attachmentCategory}
+                  onChange={(value) => setAttachmentCategory(value)}
+                  style={{ width: 108 }}
+                  options={ATTACHMENT_CATEGORY_OPTIONS}
+                  aria-label="附件类型"
+                />
+                <Button
+                  size="small"
+                  icon={<UploadOutlined />}
+                  loading={attachmentUploading}
+                  onClick={() => attachmentInputRef.current?.click()}
+                >
+                  上传附件
+                </Button>
+              </Space>
+            </div>
+            {attachmentsQuery.isLoading && !attachmentsQuery.data ? (
+              <Skeleton active paragraph={{ rows: 2 }} />
+            ) : attachments.length === 0 ? (
+              <div className="ag-empty-inline">
+                暂无其他附件，可点击右上角上传成绩单、证书或作品集。
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {attachments.map((att) => (
+                  <div
+                    key={att.attachment_id}
+                    data-attachment-id={att.attachment_id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      border: '1px solid var(--ag-border)',
+                      borderRadius: 8,
+                      padding: '8px 12px',
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div className="ag-task-cell-title" style={{ wordBreak: 'break-all' }}>
+                        {att.display_name}
+                      </div>
+                      <div className="ag-task-cell-id">
+                        {attachmentCategoryLabel(att.category)} ·{' '}
+                        {ATTACHMENT_MIME_LABELS[att.mime] ?? att.mime} ·{' '}
+                        {formatBytes(att.size_bytes)} · 上传于 {formatDateTime(att.created_at)} ·
+                        已加密保存
+                      </div>
+                    </div>
+                    <Popconfirm
+                      title={`删除「${att.display_name}」？`}
+                      description="删除后不会再被后续投递使用；已经上传到网站的内容无法撤回。"
+                      okText="确认删除"
+                      cancelText="取消"
+                      onConfirm={() => void deleteAttachment(att)}
+                    >
+                      <Button
+                        size="small"
+                        danger
+                        loading={deletingAttachment === att.attachment_id}
+                      >
+                        删除
+                      </Button>
+                    </Popconfirm>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </>
       )}
     </>

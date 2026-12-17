@@ -22,6 +22,7 @@ export const queryKeys = {
   jobs: ['jobs', 'recent-100'] as const,
   resumes: ['resumes'] as const,
   profileFields: ['profile-fields'] as const,
+  profileAttachments: ['profile-attachments'] as const,
   applications: ['applications', 'recent-100'] as const,
   memoriesOverview: ['memories', 'overview-100'] as const,
   tasksOverview: ['tasks', 'overview-100'] as const,
@@ -123,6 +124,13 @@ export function useProfileFields() {
   return useQuery({
     queryKey: queryKeys.profileFields,
     queryFn: () => call((b) => b.listProfileFields()),
+  });
+}
+
+export function useProfileAttachments() {
+  return useQuery({
+    queryKey: queryKeys.profileAttachments,
+    queryFn: () => call((b) => b.listProfileAttachments()),
   });
 }
 
@@ -257,6 +265,7 @@ export function invalidateMemoryQueries(qc: QueryClient): void {
 export function invalidateResumeQueries(qc: QueryClient): void {
   void qc.invalidateQueries({ queryKey: ['resumes'] });
   void qc.invalidateQueries({ queryKey: ['profile-fields'] });
+  void qc.invalidateQueries({ queryKey: ['profile-attachments'] });
 }
 
 export function invalidateRegistryQueries(qc: QueryClient): void {

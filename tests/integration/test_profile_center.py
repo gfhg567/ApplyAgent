@@ -161,3 +161,74 @@ def test_profile_family_member_fields_masked_and_deleted(tmp_path: Path) -> None
         assert active == []
         assert "13800001234" not in after.text
         assert "张建国" not in after.text
+
+
+def test_profile_attachments_upload_list_delete_and_validation(tmp_path: Path) -> None:
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data")
+    runtime = AppRuntime(
+        config=cfg,
+        keyring_store=InMemoryKeyringStore(),
+        allow_explicit_loopback=False,
+    )
+    app = create_app(runtime, allow_testserver_host=True)
+    headers = {"Authorization": f"Bearer {runtime.session_token}"}
+    canary_text = b"CANARY-TRANSCRIPT-556677"
+
+    with TestClient(app) as client:
+        uploaded = client.post(
+            "/api/v1/profile/attachments",
+            headers=headers,
+            files={"file": ("成绩单.txt", canary_text, "text/plain")},
+            data={"category": "transcript"},
+        )
+        assert uploaded.status_code == 201
+        body = uploaded.json()
+        assert body["display_name"] == "成绩单.txt"
+        assert body["mime"] == "text/plain"
+        assert body["category"] == "transcript"
+        assert body["size_bytes"] == len(canary_text)
+        assert "vault_ref" not in body
+        attachment_id = body["attachment_id"]
+
+        listed = client.get("/api/v1/profile/attachments", headers=headers)
+        assert listed.status_code == 200
+        items = listed.json()["items"]
+        assert len(items) == 1
+        assert items[0]["attachment_id"] == attachment_id
+        assert "vault_ref" not in listed.text
+        assert "CANARY-TRANSCRIPT-556677" not in listed.text
+
+        bad_category = client.post(
+            "/api/v1/profile/attachments",
+            headers=headers,
+            files={"file": ("cert.pdf", b"%PDF-1.4 test", "application/pdf")},
+            data={"category": "evil"},
+        )
+        assert bad_category.status_code == 422
+
+        bad_mime = client.post(
+            "/api/v1/profile/attachments",
+            headers=headers,
+            files={"file": ("page.html", b"<html></html>", "text/html")},
+        )
+        assert bad_mime.status_code == 415
+
+        stored = runtime.vault.list_attachments(purpose_prefix="profile_attachment:")
+        assert len(stored) == 1
+        assert stored[0].purpose == "profile_attachment:transcript"
+        decrypted_att, decrypted = runtime.vault.decrypt_attachment_bytes(stored[0].vault_ref)
+        assert decrypted_att.id == attachment_id
+        assert decrypted == canary_text
+        for fpath in tmp_path.rglob("*"):
+            if fpath.is_file():
+                assert canary_text not in fpath.read_bytes(), f"attachment plaintext leaked in {fpath}"
+
+        deleted = client.delete(
+            f"/api/v1/profile/attachments/{attachment_id}", headers=headers
+        )
+        assert deleted.status_code == 200
+        assert deleted.json() == {"attachment_id": attachment_id, "deleted": True}
+        assert client.get("/api/v1/profile/attachments", headers=headers).json() == {
+            "items": []
+        }
+        assert runtime.vault.list_attachments(purpose_prefix="profile_attachment:") == []

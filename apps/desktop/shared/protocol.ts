@@ -292,6 +292,24 @@ export interface UploadProfilePhotoResult extends PatchFieldResult {
   size_bytes: number;
 }
 
+export type ProfileAttachmentCategory = 'transcript' | 'certificate' | 'portfolio' | 'other';
+
+export interface ProfileAttachment {
+  attachment_id: string;
+  display_name: string;
+  mime: string;
+  size_bytes: number;
+  category: string;
+  created_at: string;
+}
+
+export interface UploadProfileAttachmentInput {
+  fileName: string;
+  mimeType: string;
+  bytes: Uint8Array;
+  category: ProfileAttachmentCategory;
+}
+
 // --- Memories ---
 
 export interface MemoryEntry {
@@ -529,6 +547,13 @@ export interface ApplyAgentBridge {
   upsertProfileField(input: UpsertFieldInput): Promise<ApiResult<PatchFieldResult>>;
   uploadProfilePhoto(input: UploadResumeInput): Promise<ApiResult<UploadProfilePhotoResult>>;
   deleteProfileEntity(entityKey: string): Promise<ApiResult<{ entity_key: string; deleted: number }>>;
+  listProfileAttachments(): Promise<ApiResult<{ items: ProfileAttachment[] }>>;
+  uploadProfileAttachment(
+    input: UploadProfileAttachmentInput,
+  ): Promise<ApiResult<ProfileAttachment>>;
+  deleteProfileAttachment(
+    attachmentId: string,
+  ): Promise<ApiResult<{ attachment_id: string; deleted: boolean }>>;
 
   listMemories(params?: MemoryListParams): Promise<ApiResult<Paginated<MemoryEntry>>>;
   createMemory(input: MemoryCreateInput): Promise<ApiResult<{ outcome: string; memory: MemoryEntry }>>;
@@ -601,6 +626,9 @@ export const IPC = {
   profileUpsertField: 'ag:profile.upsertField',
   profileUploadPhoto: 'ag:profile.uploadPhoto',
   profileDeleteEntity: 'ag:profile.deleteEntity',
+  profileListAttachments: 'ag:profile.listAttachments',
+  profileUploadAttachment: 'ag:profile.uploadAttachment',
+  profileDeleteAttachment: 'ag:profile.deleteAttachment',
   memoriesList: 'ag:memories.list',
   memoriesCreate: 'ag:memories.create',
   memoriesGet: 'ag:memories.get',

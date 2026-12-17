@@ -383,13 +383,16 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 42 &&
+    security.bridgeKeys.length === 45 &&
       security.bridgeKeys.includes('getLlmSettings') &&
       security.bridgeKeys.includes('updateLlmSettings') &&
       security.bridgeKeys.includes('testLlmConnection') &&
       security.bridgeKeys.includes('upsertProfileField') &&
       security.bridgeKeys.includes('uploadProfilePhoto') &&
       security.bridgeKeys.includes('deleteProfileEntity') &&
+      security.bridgeKeys.includes('listProfileAttachments') &&
+      security.bridgeKeys.includes('uploadProfileAttachment') &&
+      security.bridgeKeys.includes('deleteProfileAttachment') &&
       security.bridgeKeys.includes('startTaskEvents') &&
       security.bridgeKeys.includes('continueTakeover') &&
       security.bridgeKeys.includes('openTakeoverWindow') &&
@@ -772,6 +775,75 @@ try {
   );
   assert(!familyDeleted.hasPlain, 'deleted family plaintext leaked');
   logStep('family member CRUD worked', 'added, encrypted save, edited and deleted via batch save');
+
+  // Other attachments: choose category, upload encrypted PDF, verify masked metadata, delete
+  const attachmentSection = window.locator('[data-testid="profile-attachments-section"]');
+  await attachmentSection.waitFor({ timeout: 10000 });
+  await attachmentSection.scrollIntoViewIfNeeded();
+  await attachmentSection.locator('.ant-select-selector').click();
+  const categoryOption = window
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+    .filter({ hasText: '成绩单' })
+    .first();
+  await categoryOption.waitFor({ timeout: 10000 });
+  await categoryOption.click();
+  await window.locator('[data-testid="profile-attachment-input"]').setInputFiles(pdfPath);
+  await attachmentSection.getByText('gate-c-resume.pdf').first().waitFor({ timeout: 15000 });
+  const attachmentInfo = await window.evaluate(async () => {
+    const res = await window.applyAgent.listProfileAttachments();
+    if (!res.ok) return { ok: false };
+    const item = res.data.items.find((entry) => entry.display_name === 'gate-c-resume.pdf');
+    return {
+      ok: true,
+      count: res.data.items.length,
+      id: item?.attachment_id ?? null,
+      mime: item?.mime ?? null,
+      category: item?.category ?? null,
+      size: item?.size_bytes ?? 0,
+      hasVaultRef: JSON.stringify(res.data).includes('vault:attachment:'),
+    };
+  });
+  assert(
+    attachmentInfo.ok &&
+      attachmentInfo.count >= 1 &&
+      attachmentInfo.id &&
+      attachmentInfo.mime === 'application/pdf' &&
+      attachmentInfo.category === 'transcript',
+    `profile attachment upload failed: ${JSON.stringify(attachmentInfo)}`,
+  );
+  assert(
+    attachmentInfo.size > 0 && !attachmentInfo.hasVaultRef,
+    'attachment metadata invalid or vault ref leaked',
+  );
+  const attachmentText = await attachmentSection.innerText();
+  assert(
+    attachmentText.includes('成绩单') && attachmentText.includes('已加密保存'),
+    `attachment row missing friendly meta: ${attachmentText.slice(0, 160)}`,
+  );
+  await capture(window, 'gate-c-02c-attachments.png');
+  await attachmentSection
+    .locator(`[data-attachment-id="${attachmentInfo.id}"]`)
+    .getByRole('button', { name: /删\s*除/ })
+    .click();
+  await window.getByRole('button', { name: '确认删除' }).click();
+  await window.waitForFunction(
+    (id) => !document.querySelector(`[data-attachment-id="${id}"]`),
+    attachmentInfo.id,
+    { timeout: 10000 },
+  );
+  const attachmentDeleted = await window.evaluate(async (id) => {
+    const res = await window.applyAgent.listProfileAttachments();
+    if (!res.ok) return { ok: false };
+    return { ok: true, missing: !res.data.items.some((entry) => entry.attachment_id === id) };
+  }, attachmentInfo.id);
+  assert(
+    attachmentDeleted.ok && attachmentDeleted.missing,
+    `attachment still listed after delete: ${JSON.stringify(attachmentDeleted)}`,
+  );
+  logStep(
+    'profile attachment CRUD worked',
+    'uploaded encrypted PDF as transcript, listed metadata without vault ref, deleted via GUI',
+  );
 
   // --- 3) First multistep task via GUI ---
   await navTo(window, 'tasks', '投递任务中心');

@@ -14,7 +14,7 @@ import threading
 import uuid
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 
 import uvicorn
@@ -60,8 +60,23 @@ from backend.app.persistence.idempotency import compute_request_digest
 from backend.app.policy.gateway import is_private_or_loopback_host
 from backend.app.persistence.repositories import TaskEventRecord, TaskRecord
 from backend.app.registry.service import CompanyRecord, JobRecord, normalize_apply_url
+from backend.app.vault.service import StoredVaultAttachment
 
 _TERMINAL_STATES = {TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED}
+_PROFILE_ATTACHMENT_PURPOSE_PREFIX = "profile_attachment:"
+_PROFILE_ATTACHMENT_CATEGORIES = ("transcript", "certificate", "portfolio", "other")
+
+
+def _serialize_profile_attachment(att: StoredVaultAttachment) -> dict[str, Any]:
+    category = att.purpose.removeprefix(_PROFILE_ATTACHMENT_PURPOSE_PREFIX)
+    return {
+        "attachment_id": att.id,
+        "display_name": att.display_name,
+        "mime": att.mime,
+        "size_bytes": att.size_bytes,
+        "category": category if category in _PROFILE_ATTACHMENT_CATEGORIES else "other",
+        "created_at": att.created_at,
+    }
 
 
 def _trace_id() -> str:
@@ -622,6 +637,48 @@ def create_app(
     ):
         deleted = runtime.profile.delete_entity(entity_key)
         return {"entity_key": entity_key, "deleted": deleted}
+
+    @app.get("/api/v1/profile/attachments")
+    def list_profile_attachments():
+        attachments = runtime.vault.list_attachments(
+            purpose_prefix=_PROFILE_ATTACHMENT_PURPOSE_PREFIX
+        )
+        return {"items": [_serialize_profile_attachment(att) for att in attachments]}
+
+    @app.post("/api/v1/profile/attachments", status_code=201)
+    async def upload_profile_attachment(
+        file: UploadFile = File(...),
+        category: Literal["transcript", "certificate", "portfolio", "other"] = Form(
+            default="other"
+        ),
+    ):
+        data = await file.read()
+        mime = _validate_upload_bytes(
+            data,
+            content_type=file.content_type or "",
+            filename=file.filename or "attachment",
+            config=runtime.config,
+            require_pdf=False,
+        )
+        att = runtime.vault.store_attachment(
+            data=data,
+            display_name=Path(file.filename or "attachment").name,
+            mime=mime,
+            purpose=f"{_PROFILE_ATTACHMENT_PURPOSE_PREFIX}{category}",
+        )
+        return _serialize_profile_attachment(att)
+
+    @app.delete("/api/v1/profile/attachments/{attachment_id}")
+    def delete_profile_attachment(
+        attachment_id: str = PathParam(pattern=r"^att-[0-9a-f]{12}$"),
+    ):
+        att = runtime.vault.get_attachment(attachment_id)
+        if not att.purpose.startswith(_PROFILE_ATTACHMENT_PURPOSE_PREFIX):
+            raise PolicyDeniedError(
+                "Only profile attachments can be deleted through this endpoint"
+            )
+        deleted = runtime.vault.delete_attachment(att.vault_ref)
+        return {"attachment_id": att.id, "deleted": deleted}
 
     @app.post("/api/v1/attachments", status_code=201)
     async def upload_attachment(

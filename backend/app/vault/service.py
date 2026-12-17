@@ -252,6 +252,37 @@ class PrivateVaultService:
             created_at=row["created_at"],
         )
 
+    def list_attachments(self, *, purpose_prefix: str | None = None) -> list[StoredVaultAttachment]:
+        """List active attachments, optionally narrowed by purpose prefix (never returns bytes/plaintext)."""
+        clauses = ["status = 'active'"]
+        params: list[object] = []
+        if purpose_prefix:
+            clauses.append("purpose LIKE ?")
+            params.append(f"{purpose_prefix}%")
+        with self._db.read_connection() as con:
+            rows = con.execute(
+                f"""
+                SELECT * FROM attachments
+                WHERE {' AND '.join(clauses)}
+                ORDER BY created_at DESC, id DESC;
+                """,
+                params,
+            ).fetchall()
+        return [
+            StoredVaultAttachment(
+                id=row["id"],
+                vault_ref=row["vault_ref"],
+                display_name=row["display_name"],
+                mime=row["mime"],
+                size_bytes=int(row["size_bytes"]),
+                sha256=row["sha256"],
+                purpose=row["purpose"],
+                status=row["status"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
     def decrypt_attachment_bytes(self, vault_ref: str) -> tuple[StoredVaultAttachment, bytes]:
         att = self.get_attachment(vault_ref)
         blob_path = (self._vault_dir / f"{att.id}.enc").resolve()

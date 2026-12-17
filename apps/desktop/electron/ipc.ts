@@ -298,6 +298,32 @@ function parseUploadProfilePhoto(raw: unknown, maxUploadBytes: number): FormData
   );
 }
 
+const PROFILE_ATTACHMENT_CATEGORIES = ['transcript', 'certificate', 'portfolio', 'other'] as const;
+const PROFILE_ATTACHMENT_ID_RE = /^att-[0-9a-f]{12}$/;
+
+function parseUploadProfileAttachment(raw: unknown, maxUploadBytes: number): FormData {
+  const record = V.assertRecord(raw, 'profile attachment upload');
+  const category =
+    V.optionalEnum(record.category, 'category', PROFILE_ATTACHMENT_CATEGORIES) ?? 'other';
+  const formData = parseUploadFile(
+    record,
+    maxUploadBytes,
+    ['application/pdf', 'image/png', 'image/jpeg', 'text/plain'],
+    'profile attachment upload',
+    '只支持 PDF、PNG、JPG 或 TXT 附件',
+  );
+  formData.append('category', category);
+  return formData;
+}
+
+function parseProfileAttachmentId(raw: unknown): string {
+  const id = V.assertString(raw, 'attachmentId', { min: 1, max: 64 });
+  if (!PROFILE_ATTACHMENT_ID_RE.test(id)) {
+    throw new V.BridgeValidationError('attachmentId has an invalid format');
+  }
+  return id;
+}
+
 export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
   const { ipcMain, client } = deps;
   const handled: string[] = [];
@@ -515,6 +541,27 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
     wrap(() => {
       const entityKey = parseDeletableEntityKey(rawEntityKey);
       return client.request('DELETE', `/api/v1/profile/entities/${pathId(entityKey)}`);
+    }),
+  );
+
+  handle(IPC.profileListAttachments, () =>
+    wrap(() => client.request('GET', '/api/v1/profile/attachments')),
+  );
+
+  handle(IPC.profileUploadAttachment, (_e, rawInput) =>
+    wrap(() => {
+      const formData = parseUploadProfileAttachment(rawInput, deps.maxUploadBytes);
+      return client.request('POST', '/api/v1/profile/attachments', {
+        formData,
+        timeoutMs: 30000,
+      });
+    }),
+  );
+
+  handle(IPC.profileDeleteAttachment, (_e, rawId) =>
+    wrap(() => {
+      const id = parseProfileAttachmentId(rawId);
+      return client.request('DELETE', `/api/v1/profile/attachments/${pathId(id)}`);
     }),
   );
 
