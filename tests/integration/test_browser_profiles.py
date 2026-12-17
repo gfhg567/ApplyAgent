@@ -117,6 +117,13 @@ def test_manual_login_smoke_is_opt_in_and_never_automates_or_reads_page() -> Non
     assert args.profile == "boss"
     assert args.url.startswith("https://www.zhipin.com")
     assert args.url == smoke.DEFAULT_SMOKE_URL
+    assert "header-login" in smoke.DEFAULT_SMOKE_URL
+    assert args.window_size == "1100,760"
+    assert smoke._parse_window_size("1100,760") == (1100, 760)
+    with pytest.raises(ValueError):
+        smoke._parse_window_size("wide")
+    with pytest.raises(ValueError):
+        smoke._parse_window_size("100,100")
 
 
 def test_headed_persistent_profile_observes_mock_login_page(

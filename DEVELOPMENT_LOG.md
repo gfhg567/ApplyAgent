@@ -339,4 +339,9 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（退出码均 `0`，报告已刷新，失败 0、泄漏 0）。
 - **评审结论 / 验收人**：2026-12-17 负责人确认「好的，验收通过，进入 SMOKE-R01 手动登录测试」：Gate B 验收通过，**S05-01、S05-02 标记 Done**；分支 `feat/s05-gate-b` 未合并/未推送；评审材料 `plans/SPRINT_05_GATE_B_REVIEW.md`。
 - **下一步 / SMOKE-R01（In Progress）**：由用户本人在场手动运行 `.\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss`（仅打开可见独立持久化 profile 登录窗口，人工扫码/手动输入短信验证码，不自动填写/点击/读取/存储/提交；Agent 不访问真实 BOSS、不接触账号密码/验证码/cookie）；SMOKE-R01 通过并记录后再进入 Gate C（S05-03、S05-04）。
+
+### Sprint 05 SMOKE-R01 交互调整（In Progress，2026-12-17）
+- **依据**：负责人反馈「能不能弄类似这样的拉起 boss 的登陆页面，然后我扫码登陆就行」（附参考截图；附件在本环境媒体读取失败，按「直接拉起 BOSS 官方二维码登录页」诉求调整）。
+- **变更**：`backend/app/browser/manual_login_smoke.py` 默认地址改为 BOSS 官方登录入口 `https://www.zhipin.com/web/user/?ka=header-login`；新增 `--window-size`（默认 `1100,760`）并以 `locale=zh-CN` 打开独立可见窗口；改为关闭浏览器窗口即自动退出（不再要求终端按回车）；坚持仅人工、不自动填写/点击/evaluate/读取页面内容/cookie/验证码/密码/提交。
+- **验证**：`test_manual_login_smoke_is_opt_in_and_never_automates_or_reads_page` 通过（静态禁止自动化/读取 API + 默认参数/窗口大小校验）；`python -m backend.app.browser.manual_login_smoke --help` 退出码 0。Agent 未访问真实 BOSS；待用户本人在场扫码验证。
 - **遗留问题与边界**：Gate B 不包含 BOSS 站点识别/岗位读取/真实域名白名单/真实站点开关（Gate C）；桌面系统通知与提示音的真实弹窗/声音需用户在桌面演示时确认（自动化环境已验证主进程回调与调用链）；接管期间 Worker 仅在 `waiting_human(login/captcha)` 以 80ms 泵送 Playwright 事件（为了避免人工页面请求被同步 route-guard 阻塞）；`eval/mock_ats` 的 `/api/mock/*` 与 grant 端点仅本地测试夹具；工作区两个 fixture 历史 EOL 脏标记未提交。

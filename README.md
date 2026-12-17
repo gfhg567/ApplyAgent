@@ -51,7 +51,7 @@
   - 后端：识别 `data-page-kind=login/captcha` 进入 `waiting_human(kind=login/captcha)`；登录/验证码页永不采集输入值的预览或哈希；等待期间保持同一可见上下文存活、允许人工在页面内完成登录（仅此状态解除浏览器级提交拦截并让页面网络事件持续处理），其余自动化阶段保持提交拦截。新增 `POST /api/v1/tasks/{id}/takeover/continue`（不写入任何回答/记忆值，重新观察页面：仍未登录则创建新的待处理请求并保持 `waiting_human`，页面已变化才继续执行）、`POST /api/v1/tasks/{id}/takeover/open`（聚焦/重开可见窗口）、`POST /api/v1/browser-profiles/clear`（关闭对应会话并删除隔离 profile）；`POST /answers` 对 login/captcha 请求一律拒绝（验证码/密码绝不落库）。
   - 桌面端：新增 3 个白名单 IPC 通道（`ag:tasks.takeoverContinue`、`ag:tasks.takeoverOpen`、`ag:takeover.clearSession`）及严格入参校验；主进程在收到 `human.requested(kind=login/captcha)` 时发系统通知 + 提示音 `shell.beep()` + 任务栏闪烁；人工介入页展示醒目接管卡片（自然语言说明由 AI 助手生成、扫码优先/手动短信提示、不会读取保存密码或验证码）、「打开/聚焦浏览器窗口」「我已完成，请继续」「清除当前站点登录会话」按钮与提示音；`GET /api/v1/tasks/{id}/requests` 继续展示待处理接管请求。
   - 本地模拟站：`eval/mock_ats` 新增 `/login`、`/captcha`、`/api/mock/login/complete`、`/api/mock/session/status`、`/api/mock/session/grant`（测试夹具）与 `require_login/require_captcha` 门控，用于回归登录 → 验证码 → 恢复的完整闭环。
-  - **SMOKE-R01（仅人工登录 smoke）**：新增 `.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss`：仅以 headed 持久化隔离 profile 打开 BOSS 登录页供用户本人在场扫码或手动输入短信验证码/密码，不自动填写、不点击、不读取页面/验证码/cookie、不提交，用户确认后关闭；不属于自动化 CI，**Gate B 不访问真实 BOSS**。
+  - **SMOKE-R01（仅人工登录 smoke）**：新增 `.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss`：默认直接打开 BOSS 官方登录入口 `https://www.zhipin.com/web/user/?ka=header-login`（可见独立窗口默认 `1100x760`，`--window-size` 可调，`--url` 可覆盖），由用户本人在窗口内扫码或手动输入短信验证码/密码，关闭浏览器窗口后自动退出；不自动填写、不点击、不读取页面/验证码/cookie、不提交；不属于自动化 CI，**Gate B 不访问真实 BOSS**。
 
 ### 明确不在当前范围（后续迭代规划）
 - 尚未接入真实外部云端 LLM API 进行真实招聘网站泛化测试（模型契约仅通过本地 Replay 与 `httpx.MockTransport` 离线验证，不虚报真实 LLM 准确率）。
@@ -166,7 +166,7 @@ npm --prefix apps\desktop run desktop:demo
 > 7. 新建第二个同类型任务并开始执行 → 直接进入待审核且无人工请求，验证记忆跨任务复用。
 > 8. （可选）在待审核时修改记忆或档案 → 审核快照失效、授权按钮隐藏；或对同一链接再次创建任务验证重复投递提示。
 >
-> 复现 Gate D / Gate B 自动化验证：`npm --prefix apps/desktop run typecheck` → `build` → `test`（35 项）→ `test:e2e`（真实 Electron + 本地后端 + Mock ATS，摘要写入 `apps/desktop/artifacts/gate-d-e2e-summary.json`，含 Gate B 登录接管闭环）。Gate B 仅人工登录 smoke（不会自动操作页面，不访问自动化测试）：`.\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss`。
+> 复现 Gate D / Gate B 自动化验证：`npm --prefix apps/desktop run typecheck` → `build` → `test`（35 项）→ `test:e2e`（真实 Electron + 本地后端 + Mock ATS，摘要写入 `apps/desktop/artifacts/gate-d-e2e-summary.json`，含 Gate B 登录接管闭环）。Gate B 仅人工登录 smoke（不会自动操作页面，不访问自动化测试）：`.\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss`（默认打开 BOSS 官方登录页，扫码登录后关闭浏览器窗口自动退出）。
 
 ### 方式零：启动本地 REST/SSE API 服务（Sprint 03）
 
