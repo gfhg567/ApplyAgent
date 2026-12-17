@@ -1,5 +1,5 @@
 # Sprint 05 — 真实站点受限试点（BOSS 直聘登录接管与可见浏览器人工协作）
-状态：**Gate A 已批准**（2026-12-17 负责人批准 ADR-010、PRD 受限范围变更、Sprint 05 Backlog 与 Gate B→C→D 顺序，并确认「Gate B 完成后、Gate C 前增加仅人工可见浏览器登录 smoke 步骤」）；**Gate B 已验收通过（S05-01、S05-02 Done）**（2026-12-17 负责人「验收通过，进入 SMOKE-R01 手动登录测试」；分支 `feat/s05-gate-b`，未合并/未推送；评审材料 `plans/SPRINT_05_GATE_B_REVIEW.md`）；**当前阶段：SMOKE-R01 仅人工可见浏览器登录 smoke（In Progress，待用户本人在场手动执行）**。日期：2026-12-17。负责人：用户（产品/技术验收）；Agent：实施与自测（不访问真实 BOSS、不接触账号密码/验证码）。
+状态：**Gate A 已批准**（2026-12-17 负责人批准 ADR-010、PRD 受限范围变更、Sprint 05 Backlog 与 Gate B→C→D 顺序，并确认「Gate B 完成后、Gate C 前增加仅人工可见浏览器登录 smoke 步骤」）；**Gate B 已验收通过（S05-01、S05-02 Done）**（2026-12-17 负责人「验收通过，进入 SMOKE-R01 手动登录测试」；分支 `feat/s05-gate-b`，未合并/未推送；评审材料 `plans/SPRINT_05_GATE_B_REVIEW.md`）；**SMOKE-R01 已通过（Done）**（2026-12-17 用户本人在场用 Edge 扫码登录成功并关闭窗口，脚本退出码 0；登录态保存在独立 Edge profile，未读取/保存任何凭据）；**当前阶段：进入 Gate C（S05-03 BOSS 最小适配器与域名白名单、S05-04 安全与隐私审计）**。日期：2026-12-17。负责人：用户（产品/技术验收）；Agent：实施与自测（不访问真实 BOSS 账号、不接触账号密码/验证码）。
 
 ## 1. 目标与范围（按负责人 2026-12-17「按推荐方案」决策）
 在 Sprint 01 ~ 04 已验收的浏览器底座、私密库/记忆、线程隔离 Worker、LangGraph Agent、本地 REST/SSE 与 Electron 安全桌面工作台基础上，启动阶段 E 的首个真实站点受限试点：
@@ -88,7 +88,8 @@
   ```
   Git Bash：`.venv/Scripts/python.exe -m backend.app.browser.manual_login_smoke --profile boss --no-proxy`。默认直接打开 BOSS 官方登录入口 `https://www.zhipin.com/web/user/?ka=header-login`（展示官方二维码/短信登录弹窗），独立可见窗口默认 `1100x760`；如需调整窗口大小用 `--window-size 1200,800`；如登录入口地址变化可用 `--url "https://www.zhipin.com/..."` 覆盖。若环境存在失效的 `HTTP_PROXY/HTTPS_PROXY`（如指向未监听的回环端口）导致窗口空白，使用 `--no-proxy` 直连（2026-12-17 首次运行即因 `127.0.0.1:7892` 残留代理空白，已加该开关）。
 - **人工步骤**：窗口打开后由本人用手机 App 扫码登录（也可手动输入短信验证码/密码）→ 登录完成后直接关闭浏览器窗口，脚本自动退出（无需按回车）。不要把验证码/密码/cookie 发到对话中；完成后只需告知是否成功打开可见登录窗口、人工登录是否完成、是否正常退出。
-- **当前状态**：待用户本人手动执行并反馈结果；通过后再记录结果并进入 Gate C（S05-03、S05-04）。
+- **当前状态**：**已通过（Done）**（2026-12-17 用户本人在场用 Edge 扫码登录成功，随后关闭登录窗口，脚本退出码 0）。登录态保存在独立 Edge profile `%LOCALAPPDATA%\ApplyAgent\edge-profiles\boss`（仓库外、已隔离，清除会话可删除）；过程未读取或保存任何验证码/密码/cookie，未自动填写/点击/提交。已记录结果并进入 Gate C（S05-03、S05-04）。
+- **SMOKE-R01 最终形态**：普通 Microsoft Edge 独立进程（`--browser edge` 默认，`--browser chromium` 回退）通过 Windows `Start-Process` 独立启动并等待窗口关闭；profile 根目录 `%LOCALAPPDATA%\ApplyAgent\edge-profiles\<profile>`；`--no-proxy` 直连；关闭浏览器窗口后脚本自动退出。
 - **SMOKE-R01 交互调整（2026-12-17，Gate B 验收后）**：应用户「拉起 BOSS 登录页面，我扫码登录就行」诉求，将默认地址改为 BOSS 官方登录入口 `https://www.zhipin.com/web/user/?ka=header-login`，打开独立可见登录窗口（默认 `1100x760`，`--window-size` 可调），并改为「关闭浏览器窗口即自动退出」；保持仅人工、零自动填写/点击/读取/存储/提交约束，静态安全审计与 `--help` 验证通过。
 - **SMOKE-R01 空白页根因与修复（2026-12-17）**：
   1. 首次窗口空白：运行环境残留失效 `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:7892`（端口未监听），Chromium 继承后请求失败；`curl --noproxy '*'` 直连登录页返回 HTTP 200。新增 `--no-proxy`（`--no-proxy-server`）直连。

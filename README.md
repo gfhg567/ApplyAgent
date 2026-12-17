@@ -1,4 +1,4 @@
-# ApplyAgent — 本地优先个人网申助手（Sprint 01 ~ 04 已交付；Sprint 05 Gate B 已验收，进入 SMOKE-R01 手动登录 smoke）
+# ApplyAgent — 本地优先个人网申助手（Sprint 01 ~ 04 已交付；Sprint 05 Gate B 已验收、SMOKE-R01 手动登录 smoke 已通过，进入 Gate C）
 
 > 面向中国大陆校招与实习的本地优先个人 AI 求职助手。核心理念：**一次录入，持续记忆，跨网站复用；用户掌控事实、隐私及最终提交**。
 
