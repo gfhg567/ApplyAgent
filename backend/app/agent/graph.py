@@ -70,6 +70,15 @@ _CAPTCHA_FIELD_RE = re.compile(
 )
 _SMS_SEND_HINT_RE = re.compile(r"(短信|手机|发送验证码|获取验证码|重新发送|重新获取|sms|phone)", re.IGNORECASE)
 _SMS_CODE_META_RE = re.compile(r"(短信|手机|sms|phone|mobile)", re.IGNORECASE)
+_VERIFICATION_SEND_BTN_RE = re.compile(
+    r"(发送验证码|获取验证码|重新发送|重新获取|获取短信验证码|发送短信|发送动态码|获取动态码)",
+    re.IGNORECASE,
+)
+_VERIFICATION_SEND_EXCLUDE_RE = re.compile(
+    r"(登录|注册|提交|确认|确定|下一步|继续|login|sign\s*in|submit|confirm|register)",
+    re.IGNORECASE,
+)
+_PHONE_INPUT_RE = re.compile(r"(手机|电话|phone|mobile|tel)", re.IGNORECASE)
 
 
 def detect_takeover_interaction(
@@ -130,6 +139,55 @@ def detect_takeover_interaction(
         "验证码/安全校验",
         "页面需要完成验证码或安全校验，请在可见网页中完成后点击「我已完成」",
     )
+
+
+def detect_verification_controls(obs: PageObservation) -> dict[str, object]:
+    """Return safe UI metadata for SMS-code sending (never extracts phone numbers/codes).
+
+    {"can_send": bool, "send_label": str | None, "has_phone_input": bool}
+    """
+    send_label: str | None = None
+    for el in obs.elements:
+        if not el.visible or el.disabled or el.is_submit_like:
+            continue
+        if el.role not in ("button", "link"):
+            continue
+        label = " ".join((el.label or "").split())
+        if not label or len(label) > 40:
+            continue
+        if not _VERIFICATION_SEND_BTN_RE.search(label):
+            continue
+        if _VERIFICATION_SEND_EXCLUDE_RE.search(label):
+            continue
+        send_label = label
+        break
+    has_phone_input = False
+    for el in obs.elements:
+        if not el.visible or el.disabled:
+            continue
+        if el.role in ("button", "link", "file_input"):
+            continue
+        if el.tag not in ("input", "textarea") and el.role not in ("textbox", "combobox"):
+            continue
+        if (el.input_type or "").lower() in (
+            "hidden",
+            "password",
+            "checkbox",
+            "radio",
+            "file",
+            "submit",
+            "button",
+        ):
+            continue
+        meta = " ".join(filter(None, [el.label, el.name_attr]))
+        if _PHONE_INPUT_RE.search(meta):
+            has_phone_input = True
+            break
+    return {
+        "can_send": send_label is not None,
+        "send_label": send_label,
+        "has_phone_input": has_phone_input,
+    }
 
 
 # Open-ended/subjective question hints used only when the deterministic profile map is absent.
@@ -746,11 +804,25 @@ class HybridLangGraphAgent:
             "page_kind": obs.page_kind.value,
             "used_attachment_refs": used_att,
             "plan_action_json": None,
+            "pending_sms_controls": None,
         }
 
         if obs.page_kind in (PageKind.LOGIN, PageKind.CAPTCHA):
             req_k = "captcha" if obs.page_kind == PageKind.CAPTCHA else "login"
             interaction, label, question = detect_takeover_interaction(obs, req_k)
+            sms_controls: dict[str, object] | None = None
+            if interaction == "sms_code":
+                controls = detect_verification_controls(obs)
+                raw_label = controls.get("send_label")
+                sms_controls = {
+                    "can_send": bool(controls.get("can_send")),
+                    "send_label": (
+                        self._redaction.sanitize_text(str(raw_label))[:40]
+                        if raw_label
+                        else None
+                    ),
+                    "has_phone_input": bool(controls.get("has_phone_input")),
+                }
             updates.update(
                 {
                     "pending_request_kind": req_k,
@@ -759,6 +831,7 @@ class HybridLangGraphAgent:
                     "pending_question": question,
                     "pending_suggestion": None,
                     "pending_interaction": interaction,
+                    "pending_sms_controls": sms_controls,
                     "next_route": "human",
                 }
             )
@@ -795,6 +868,7 @@ class HybridLangGraphAgent:
             "pending_field_label": safe_label,
             "pending_question": safe_question,
             "pending_suggestion": safe_suggestion,
+            "pending_sms_controls": None,
             "next_route": "human",
         }
 
@@ -1202,6 +1276,18 @@ class HybridLangGraphAgent:
         if not interaction:
             interaction = "manual" if req_kind in ("login", "captcha") else "text"
         question_schema["interaction"] = interaction
+        raw_sms_controls = state.get("pending_sms_controls")
+        if interaction == "sms_code" and isinstance(raw_sms_controls, dict):
+            raw_label = raw_sms_controls.get("send_label")
+            question_schema["sms_controls"] = {
+                "can_send": bool(raw_sms_controls.get("can_send")),
+                "send_label": (
+                    self._redaction.sanitize_text(str(raw_label))[:40]
+                    if raw_label
+                    else None
+                ),
+                "has_phone_input": bool(raw_sms_controls.get("has_phone_input")),
+            }
         req = self._store.create_or_get_human_request(
             task_id=task.id,
             request_key=request_key,
@@ -1242,6 +1328,7 @@ class HybridLangGraphAgent:
             "pending_question": None,
             "pending_suggestion": None,
             "pending_interaction": None,
+            "pending_sms_controls": None,
             "no_progress_count": 0,
             "next_route": "initialize" if not state["navigated"] else "observe",
         }

@@ -716,6 +716,31 @@ class TaskPoolWorker:
                 "message": "验证码填入失败，请在可见网页中手动完成验证",
             }
 
+    def send_verification_code(self, task_id: str) -> dict[str, object]:
+        """Click the page's send-verification-code button for the task's visible tab."""
+        with self._session_lock:
+            ctx = self._sessions.get(task_id)
+        if ctx is None or not ctx.session.is_open:
+            return {
+                "ok": False,
+                "sent": False,
+                "message": "浏览器页面未打开或已关闭，请在可见网页中手动点击发送验证码",
+            }
+        try:
+            ctx.session.set_human_input_armed(True)
+            from backend.app.browser.agent_panel import send_verification_code_in_page
+
+            return send_verification_code_in_page(ctx.session)
+        except Exception as exc:
+            self.last_worker_error = self._redaction.sanitize_text(
+                f"{type(exc).__name__}: {exc}"
+            )
+            return {
+                "ok": False,
+                "sent": False,
+                "message": "发送验证码失败，请在可见网页中手动点击发送验证码",
+            }
+
     def _close_session(self, task_id: str) -> None:
         with self._session_lock:
             ctx = self._sessions.pop(task_id, None)

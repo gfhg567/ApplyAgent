@@ -150,3 +150,8 @@ class VerificationCodeRequest(StrictModel):
     code: str = Field(min_length=4, max_length=8)
     request_id: str | None = Field(default=None, max_length=120)
     expected_revision: int = Field(ge=0)
+
+
+class VerificationCodeSendRequest(StrictModel):
+    request_id: str | None = Field(default=None, max_length=120)
+    expected_revision: int | None = Field(default=None, ge=0)
