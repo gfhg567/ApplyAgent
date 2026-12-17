@@ -577,17 +577,14 @@ try {
   await assertNoCanary(window, 'resume confirmed page');
   logStep('resume uploaded and fields confirmed via GUI', 'synthetic PDF parsed; pending fields confirmed');
 
-  // --- 2) Profile page: masked values, stale-revision 409, normal edit ---
+  // --- 2) Profile page: inline direct edit, masked values, stale-revision 409 ---
   await navTo(window, 'profile', '个人档案');
-  await window.locator('.ant-table-row').filter({ hasText: '意向城市' }).waitFor({ timeout: 15000 });
+  const prefInput = window.locator('[data-field-key="preferred_city"] input');
+  await prefInput.waitFor({ timeout: 15000 });
   const profileText = await window.locator('.ag-center-scroll').innerText();
   assert(profileText.includes('已加密保存'), 'private/secret profile fields must be hidden');
   await assertNoCanary(window, 'profile page');
 
-  const prefRow = window.locator('.ant-table-row').filter({ hasText: '意向城市' }).first();
-  await prefRow.getByRole('button', { name: /修改/ }).click();
-  const editModal = window.locator('.ant-modal-content');
-  await editModal.waitFor({ timeout: 10000 });
   const externalPatch = await window.evaluate(async () => {
     const fields = await window.applyAgent.listProfileFields();
     if (!fields.ok) return { ok: false };
@@ -602,38 +599,32 @@ try {
   });
   assert(externalPatch.ok, `external profile update failed: ${JSON.stringify(externalPatch)}`);
 
-  await editModal.locator('#profile-edit-value').fill('杭州');
-  await editModal.getByRole('button', { name: '保存修改' }).click();
-  await editModal.locator('.ant-alert-message', { hasText: '版本冲突' }).waitFor({ timeout: 10000 });
-  await editModal.getByRole('button', { name: /取\s*消/ }).click();
+  await prefInput.fill('杭州');
+  await window.getByRole('button', { name: /保存全部修改/ }).click();
+  await window.locator('.ant-alert-message', { hasText: '版本冲突' }).waitFor({ timeout: 10000 });
   await window.waitForFunction(
     () => {
-      const rows = [...document.querySelectorAll('.ant-table-row')];
-      const target = rows.find((r) => r.textContent && r.textContent.includes('意向城市'));
-      return Boolean(target && target.textContent.includes('上海'));
+      const input = document.querySelector('[data-field-key="preferred_city"] input');
+      return Boolean(input && input.value.includes('上海'));
     },
     null,
     { timeout: 10000 },
   );
   logStep('stale revision edit rejected with 409', 'concurrent value kept, UI showed VERSION_CONFLICT');
 
-  await window.locator('.ant-table-row').filter({ hasText: '意向城市' }).getByRole('button', { name: /修改/ }).click();
-  const editModal2 = window.locator('.ant-modal-content');
-  await editModal2.waitFor({ timeout: 10000 });
-  await editModal2.locator('#profile-edit-value').fill('深圳');
-  await editModal2.getByRole('button', { name: '保存修改' }).click();
+  await window.locator('[data-field-key="preferred_city"] input').fill('深圳');
+  await window.getByRole('button', { name: /保存全部修改/ }).click();
   await window.waitForFunction(
     () => {
-      const rows = [...document.querySelectorAll('.ant-table-row')];
-      const target = rows.find((r) => r.textContent && r.textContent.includes('意向城市'));
-      return Boolean(target && target.textContent.includes('深圳'));
+      const input = document.querySelector('[data-field-key="preferred_city"] input');
+      return Boolean(input && input.value.includes('深圳'));
     },
     null,
     { timeout: 10000 },
   );
   await assertNoCanary(window, 'profile page after edit');
   await capture(window, 'gate-c-02-profile.png');
-  logStep('profile edit succeeded', 'preferred_city updated with optimistic lock');
+  logStep('profile edit succeeded', 'preferred_city updated inline with optimistic lock');
 
   // --- 3) First multistep task via GUI ---
   await navTo(window, 'tasks', '投递任务中心');

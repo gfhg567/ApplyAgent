@@ -1,48 +1,12 @@
-import { useMemo, useRef, useState } from 'react';
-import {
-  Alert,
-  App,
-  AutoComplete,
-  Button,
-  Input,
-  Modal,
-  Select,
-  Skeleton,
-  Table,
-  Tag,
-} from 'antd';
-import type { TableProps } from 'antd';
-import { EditOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, App, AutoComplete, Button, Input, Skeleton, Space, Tag } from 'antd';
+import { ReloadOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ProfileField, SensitivityLevel } from '../../shared/protocol';
 import { PageHeader } from '../components/PageHeader';
 import { ApiClientError, describeApiError, getBridge } from '../api/bridge';
 import { invalidateResumeQueries, useProfileFields } from '../api/hooks';
-import { formatDateTime } from '../utils/format';
-import { displayValue, fieldLabel, groupLabel } from '../utils/display';
-
-const SENSITIVITY_LABELS: Record<string, string> = {
-  public: '普通',
-  private: '私密',
-  secret: '机密',
-};
-
-const FIELD_STATUS_META: Record<string, { label: string; color?: string }> = {
-  confirmed: { label: '已确认', color: 'success' },
-  pending: { label: '待确认', color: 'geekblue' },
-  unconfirmed: { label: '未填写' },
-  superseded: { label: '已替代' },
-};
-
-type CatalogDef = {
-  key: string;
-  group: string;
-  sensitivity?: SensitivityLevel;
-  options?: string[];
-  multiline?: boolean;
-  placeholder?: string;
-  photo?: boolean;
-};
+import { fieldLabel, groupLabel, isMaskedValue } from '../utils/display';
 
 const GROUP_BASIC = '基本信息';
 const GROUP_CONTACT = '联系方式';
@@ -71,6 +35,16 @@ const ETHNICITY_OPTIONS = [
   '黎族',
   '其他',
 ];
+
+type CatalogDef = {
+  key: string;
+  group: string;
+  sensitivity?: SensitivityLevel;
+  options?: string[];
+  multiline?: boolean;
+  placeholder?: string;
+  photo?: boolean;
+};
 
 const PROFILE_CATALOG: CatalogDef[] = [
   { key: 'full_name', group: GROUP_BASIC },
@@ -180,163 +154,77 @@ function buildRows(fields: ProfileField[]): ProfileRowDef[] {
   return rows;
 }
 
-function EditFieldModal({ row, onClose }: { row: ProfileRowDef; onClose: () => void }) {
-  const { message } = App.useApp();
-  const qc = useQueryClient();
-  const [value, setValue] = useState('');
-  const [sensitivity, setSensitivity] = useState<SensitivityLevel>(row.sensitivityDefault);
-  const [expiresAt, setExpiresAt] = useState(row.field?.expires_at ?? '');
-  const [errorText, setErrorText] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const label = row.title;
-  const currentField = row.field;
+function initialValue(row: ProfileRowDef): string {
+  if (row.isPhoto || !row.field) return '';
+  if (row.sensitivityDefault !== 'public' || row.field.sensitivity !== 'public') return '';
+  const masked = row.field.masked_value ?? '';
+  if (!masked || isMaskedValue(masked)) return '';
+  return masked;
+}
 
-  const save = async () => {
-    const trimmed = value.trim();
-    if (!trimmed) {
-      setErrorText('请输入新的内容');
-      return;
-    }
-    const expiresTrimmed = expiresAt.trim();
-    if (expiresTrimmed && Number.isNaN(Date.parse(expiresTrimmed))) {
-      setErrorText('有效期格式不正确');
-      return;
-    }
-    if (submitting) return;
-    setSubmitting(true);
-    setErrorText(null);
-    try {
-      const res = currentField
-        ? await getBridge().patchProfileField(currentField.field_id, {
-            value: trimmed,
-            expected_revision: currentField.version,
-            sensitivity,
-            ...(expiresTrimmed ? { expires_at: expiresTrimmed } : {}),
-          })
-        : await getBridge().upsertProfileField({
-            field_key: row.field_key,
-            entity_key: row.entity_key,
-            value: trimmed,
-            sensitivity,
-            ...(expiresTrimmed ? { expires_at: expiresTrimmed } : {}),
-          });
-      if (res.ok) {
-        message.success(`已保存「${label}」`);
-        invalidateResumeQueries(qc);
-        onClose();
-        return;
-      }
-      const err = new ApiClientError(res.status, res.error);
-      if (res.error.code === 'VERSION_CONFLICT') {
-        setErrorText(
-          `${describeApiError(err)}。这条信息刚被其他窗口更新过，本次修改不会覆盖最新内容，列表已刷新。`,
-        );
-        invalidateResumeQueries(qc);
-      } else {
-        setErrorText(describeApiError(err));
-      }
-    } catch (exc) {
-      setErrorText(describeApiError(exc));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const maskedCurrent = currentField ? displayValue(currentField.masked_value) : '未填写';
+function FieldEditor({
+  row,
+  value,
+  onChange,
+  photoBusy,
+  onUploadPhoto,
+}: {
+  row: ProfileRowDef;
+  value: string;
+  onChange: (next: string) => void;
+  photoBusy: boolean;
+  onUploadPhoto: () => void;
+}) {
+  const inputId = `profile-field-${row.key}`;
+  if (row.isPhoto) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32 }}>
+        <span>{row.field ? '已上传证件照（加密保存）' : '未上传'}</span>
+        <Button size="small" icon={<UploadOutlined />} loading={photoBusy} onClick={onUploadPhoto}>
+          {row.field ? '更换证件照' : '上传证件照'}
+        </Button>
+      </div>
+    );
+  }
   const placeholder =
-    row.placeholder ??
-    (maskedCurrent.startsWith('已加密保存')
-      ? '当前内容已加密保存，请输入新的完整内容'
-      : '请输入内容');
-
+    row.field && (row.sensitivityDefault !== 'public' || isMaskedValue(row.field.masked_value))
+      ? '已加密保存，不显示；留空表示不修改'
+      : (row.placeholder ?? '未填写');
+  if (row.options) {
+    return (
+      <AutoComplete
+        id={inputId}
+        value={value}
+        onChange={(next) => onChange(next)}
+        options={row.options.map((item) => ({ value: item }))}
+        placeholder={placeholder}
+        style={{ width: '100%' }}
+        filterOption={(input, option) =>
+          (option?.value ?? '').toLowerCase().includes(input.toLowerCase())
+        }
+      />
+    );
+  }
+  if (row.multiline) {
+    return (
+      <Input.TextArea
+        id={inputId}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        autoSize={{ minRows: 2, maxRows: 5 }}
+        maxLength={4000}
+      />
+    );
+  }
   return (
-    <Modal
-      open
-      title={`${currentField ? '修改' : '填写'}「${label}」`}
-      width={540}
-      onCancel={onClose}
-      okText="保存修改"
-      cancelText="取消"
-      confirmLoading={submitting}
-      onOk={() => void save()}
-      maskClosable={!submitting}
-    >
-      <div className="ag-kv">
-        <span className="k">所属分类</span>
-        <span className="v">{row.group}</span>
-      </div>
-      <div className="ag-kv" style={{ marginBottom: 12 }}>
-        <span className="k">当前内容</span>
-        <span className="v">{maskedCurrent}</span>
-      </div>
-
-      <div className="ag-field-block" style={{ marginBottom: 12 }}>
-        <label htmlFor="profile-edit-value">新的内容</label>
-        {row.options ? (
-          <AutoComplete
-            id="profile-edit-value"
-            value={value}
-            onChange={(next) => setValue(next)}
-            options={row.options.map((item) => ({ value: item }))}
-            placeholder={placeholder}
-            style={{ width: '100%' }}
-          />
-        ) : row.multiline ? (
-          <Input.TextArea
-            id="profile-edit-value"
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
-            placeholder={placeholder}
-            autoSize={{ minRows: 2, maxRows: 6 }}
-            maxLength={4000}
-          />
-        ) : (
-          <Input
-            id="profile-edit-value"
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
-            placeholder={placeholder}
-            maxLength={4000}
-          />
-        )}
-      </div>
-      {row.options ? (
-        <div className="ag-hint" style={{ marginBottom: 10 }}>
-          可直接选择，也可输入与网申页面一致的写法：{row.options.join(' / ')}
-        </div>
-      ) : null}
-
-      <div className="ag-inline-fields" style={{ marginBottom: 8 }}>
-        <div className="ag-field-block">
-          <label htmlFor="profile-edit-sensitivity">保存方式</label>
-          <Select<SensitivityLevel>
-            id="profile-edit-sensitivity"
-            value={sensitivity}
-            onChange={setSensitivity}
-            options={[
-              { value: 'public', label: '普通内容（可以直接显示）' },
-              { value: 'private', label: '私密内容（加密保存，不显示）' },
-              { value: 'secret', label: '机密内容（加密保存，不显示）' },
-            ]}
-          />
-        </div>
-        <div className="ag-field-block">
-          <label htmlFor="profile-edit-expires">有效期（可选）</label>
-          <Input
-            id="profile-edit-expires"
-            value={expiresAt}
-            onChange={(event) => setExpiresAt(event.target.value)}
-            placeholder="一般留空即可"
-          />
-        </div>
-      </div>
-      <div className="ag-hint">
-        保存时会自动检查是否已被其他窗口修改；资料填得越完整，Agent 填表时越少打断你。
-      </div>
-      {errorText ? (
-        <Alert type="error" showIcon message={errorText} style={{ marginTop: 12 }} />
-      ) : null}
-    </Modal>
+    <Input
+      id={inputId}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      placeholder={placeholder}
+      maxLength={4000}
+    />
   );
 }
 
@@ -345,44 +233,54 @@ export function ProfilePage() {
   const fieldsQuery = useProfileFields();
   const qc = useQueryClient();
   const photoInputRef = useRef<HTMLInputElement | null>(null);
-  const [search, setSearch] = useState('');
-  const [groupFilter, setGroupFilter] = useState<string>('');
-  const [editingRow, setEditingRow] = useState<ProfileRowDef | null>(null);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [baseline, setBaseline] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
 
   const fields = fieldsQuery.data?.items ?? [];
   const allRows = useMemo(() => buildRows(fields), [fields]);
-  const groupOptions = useMemo(
-    () => [...new Set(allRows.map((row) => row.group))].map((group) => ({ value: group, label: group })),
-    [allRows],
-  );
+
+  useEffect(() => {
+    if (!fieldsQuery.data) return;
+    const rows = buildRows(fieldsQuery.data.items);
+    const next: Record<string, string> = {};
+    for (const row of rows) next[row.key] = initialValue(row);
+    setValues(next);
+    setBaseline(next);
+  }, [fieldsQuery.data]);
+
+  const groups = useMemo(() => {
+    const order = [GROUP_BASIC, GROUP_CONTACT, GROUP_EDUCATION, GROUP_PREFERENCE];
+    const map = new Map<string, ProfileRowDef[]>();
+    for (const row of allRows) {
+      const list = map.get(row.group) ?? [];
+      list.push(row);
+      map.set(row.group, list);
+    }
+    const names = [
+      ...order.filter((name) => map.has(name)),
+      ...[...map.keys()].filter((name) => !order.includes(name)),
+    ];
+    return names.map((name) => ({ name, rows: map.get(name) ?? [] }));
+  }, [allRows]);
+
   const filledCount = useMemo(
     () => allRows.filter((row) => row.isPhoto || Boolean(row.field?.masked_value)).length,
     [allRows],
   );
 
-  const filtered = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return allRows.filter((row) => {
-      if (groupFilter && row.group !== groupFilter) return false;
-      if (!needle) return true;
-      const haystack = [
-        row.title,
-        row.group,
-        row.field_key,
-        row.entity_key,
-        row.isPhoto
-          ? row.field
-            ? '已上传证件照'
-            : '未上传'
-          : displayValue(row.field?.masked_value ?? null),
-      ]
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(needle);
-    });
-  }, [allRows, groupFilter, search]);
+  const dirtyCount = useMemo(
+    () =>
+      allRows.filter(
+        (row) =>
+          !row.isPhoto &&
+          (values[row.key] ?? '').trim() !== (baseline[row.key] ?? '').trim(),
+      ).length,
+    [allRows, values, baseline],
+  );
 
   const handlePhotoPicked = async (file: File | undefined) => {
     setPhotoError(null);
@@ -406,6 +304,7 @@ export function ProfilePage() {
       if (res.ok) {
         message.success('证件照已加密保存');
         invalidateResumeQueries(qc);
+        void fieldsQuery.refetch();
         return;
       }
       setPhotoError(describeApiError(new ApiClientError(res.status, res.error)));
@@ -417,121 +316,89 @@ export function ProfilePage() {
     }
   };
 
-  const columns: TableProps<ProfileRowDef>['columns'] = [
-    {
-      title: '信息',
-      key: 'field',
-      width: '26%',
-      render: (_value, row) => (
-        <div>
-          <div className="ag-task-cell-title">{row.title}</div>
-          <div className="ag-task-cell-id">{row.group}</div>
-        </div>
-      ),
-    },
-    {
-      title: '内容',
-      key: 'masked_value',
-      render: (_value, row) => {
-        if (row.isPhoto) {
-          return row.field ? (
-            <span>已上传证件照（加密保存）</span>
-          ) : (
-            <span className="ag-muted">未上传</span>
+  const saveAll = async () => {
+    if (saving) return;
+    const changes: Array<{ row: ProfileRowDef; value: string }> = [];
+    for (const row of allRows) {
+      if (row.isPhoto) continue;
+      const current = (values[row.key] ?? '').trim();
+      const base = (baseline[row.key] ?? '').trim();
+      if (current === base) continue;
+      if (!current) {
+        setErrorText(`「${row.title}」不能留空`);
+        return;
+      }
+      changes.push({ row, value: current });
+    }
+    if (changes.length === 0) {
+      message.info('没有需要保存的修改');
+      return;
+    }
+    setSaving(true);
+    setErrorText(null);
+    try {
+      for (const { row, value } of changes) {
+        const res = row.field
+          ? await getBridge().patchProfileField(row.field.field_id, {
+              value,
+              expected_revision: row.field.version,
+              sensitivity: row.sensitivityDefault,
+            })
+          : await getBridge().upsertProfileField({
+              field_key: row.field_key,
+              entity_key: row.entity_key,
+              value,
+              sensitivity: row.sensitivityDefault,
+            });
+        if (!res.ok) {
+          if (res.error.code === 'VERSION_CONFLICT') {
+            setErrorText(
+              `保存「${row.title}」时发现这条信息刚被其他窗口更新（版本冲突），已刷新最新内容，本次修改没有覆盖。`,
+            );
+            invalidateResumeQueries(qc);
+            await fieldsQuery.refetch();
+            return;
+          }
+          setErrorText(
+            `保存「${row.title}」失败：${describeApiError(new ApiClientError(res.status, res.error))}`,
           );
+          return;
         }
-        return row.field?.masked_value ? (
-          <span>{displayValue(row.field.masked_value)}</span>
-        ) : (
-          <span className="ag-muted">未填写</span>
-        );
-      },
-    },
-    {
-      title: '保护方式',
-      key: 'sensitivity',
-      width: 96,
-      render: (_value, row) => {
-        const sensitivity = row.field?.sensitivity ?? row.sensitivityDefault;
-        return (
-          <Tag bordered={false} color={sensitivity === 'public' ? undefined : 'purple'}>
-            {SENSITIVITY_LABELS[sensitivity] ?? sensitivity}
-          </Tag>
-        );
-      },
-    },
-    {
-      title: '状态',
-      key: 'status',
-      width: 96,
-      render: (_value, row) => {
-        const status = row.isPhoto
-          ? row.field
-            ? 'confirmed'
-            : 'unconfirmed'
-          : (row.field?.status ?? 'unconfirmed');
-        const meta = FIELD_STATUS_META[status] ?? { label: status };
-        return (
-          <Tag bordered={false} color={meta.color} style={{ marginInlineEnd: 0 }}>
-            {meta.label}
-          </Tag>
-        );
-      },
-    },
-    {
-      title: '更新时间',
-      key: 'updated_at',
-      width: 156,
-      render: (_value, row) => formatDateTime(row.field?.updated_at ?? null),
-    },
-    {
-      title: '',
-      key: 'action',
-      width: 110,
-      align: 'right',
-      render: (_value, row) => {
-        if (row.isPhoto) {
-          return (
-            <Button
-              size="small"
-              type="link"
-              icon={<UploadOutlined />}
-              style={{ paddingInline: 0 }}
-              loading={photoUploading}
-              onClick={() => photoInputRef.current?.click()}
-            >
-              {row.field ? '更换' : '上传'}
-            </Button>
-          );
-        }
-        return (
-          <Button
-            size="small"
-            type="link"
-            icon={<EditOutlined />}
-            style={{ paddingInline: 0 }}
-            onClick={() => setEditingRow(row)}
-          >
-            {row.field ? '修改' : '填写'}
-          </Button>
-        );
-      },
-    },
-  ];
+      }
+      message.success(`已保存 ${changes.length} 项资料`);
+      invalidateResumeQueries(qc);
+      await fieldsQuery.refetch();
+    } catch (exc) {
+      setErrorText(describeApiError(exc));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <>
       <PageHeader
         title="个人档案"
-        subtitle="个人资料中心：补充常用网申信息，填表时会自动使用；证件号码、证件照等私密资料会加密保存在本机，不显示明文。"
+        subtitle="个人资料中心：直接填写后点一次「保存全部修改」；填表时会自动使用，证件号码、证件照等私密资料会加密保存，已加密保存的内容不会显示明文。"
         actions={
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={() => void fieldsQuery.refetch()}
-            loading={fieldsQuery.isFetching && !fieldsQuery.isLoading}
-          >
-            刷新
-          </Button>
+          <Space>
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={() => void fieldsQuery.refetch()}
+              loading={fieldsQuery.isFetching && !fieldsQuery.isLoading}
+            >
+              刷新
+            </Button>
+            <Button
+              type="primary"
+              icon={<SaveOutlined />}
+              loading={saving}
+              disabled={dirtyCount === 0}
+              onClick={() => void saveAll()}
+            >
+              保存全部修改
+            </Button>
+          </Space>
         }
       />
 
@@ -539,8 +406,23 @@ export function ProfilePage() {
         type="info"
         showIcon
         style={{ marginBottom: 12 }}
-        message="把常用信息一次填全，之后每个岗位都能自动使用，减少填表时反复询问。"
+        message={
+          dirtyCount > 0
+            ? `已填写 ${filledCount} / ${allRows.length} 项，当前有 ${dirtyCount} 项修改尚未保存。`
+            : `已填写 ${filledCount} / ${allRows.length} 项；填完直接点右上角「保存全部修改」即可，不用逐项弹窗。`
+        }
       />
+
+      {errorText ? (
+        <Alert
+          type="error"
+          showIcon
+          message={errorText}
+          closable
+          onClose={() => setErrorText(null)}
+          style={{ marginBottom: 12 }}
+        />
+      ) : null}
 
       {photoError ? (
         <Alert
@@ -563,60 +445,95 @@ export function ProfilePage() {
         onChange={(event) => void handlePhotoPicked(event.target.files?.[0])}
       />
 
-      <div className="ag-panel ag-table-card">
-        <div className="ag-table-toolbar">
-          <Input
-            allowClear
-            placeholder="搜索信息，如 手机号、学校、意向城市"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            style={{ width: 260 }}
-          />
-          <Select
-            allowClear
-            placeholder="全部分类"
-            value={groupFilter || undefined}
-            onChange={(value) => setGroupFilter(value ?? '')}
-            options={groupOptions}
-            style={{ width: 160 }}
-          />
-          <span className="ag-muted" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
-            已填写 {filledCount} / {allRows.length} 项 · 当前显示 {filtered.length} 项 · 私密和机密内容会加密保存，不直接显示
-          </span>
+      {fieldsQuery.isLoading && !fieldsQuery.data ? (
+        <div className="ag-panel" style={{ padding: 16 }}>
+          <Skeleton active paragraph={{ rows: 8 }} />
         </div>
-
-        {fieldsQuery.isLoading && !fieldsQuery.data ? (
-          <div style={{ padding: 16 }}>
-            <Skeleton active paragraph={{ rows: 5 }} />
-          </div>
-        ) : fieldsQuery.error && !fieldsQuery.data ? (
-          <div style={{ padding: 16 }}>
-            <Alert
-              type="error"
-              showIcon
-              message="无法加载个人档案"
-              description={describeApiError(fieldsQuery.error)}
-            />
-          </div>
-        ) : (
-          <Table<ProfileRowDef>
-            rowKey="key"
-            size="small"
-            pagination={false}
-            loading={fieldsQuery.isFetching}
-            columns={columns}
-            dataSource={filtered}
-          />
-        )}
-      </div>
-
-      {editingRow ? (
-        <EditFieldModal
-          key={`${editingRow.key}-${editingRow.field?.version ?? 0}`}
-          row={editingRow}
-          onClose={() => setEditingRow(null)}
+      ) : fieldsQuery.error && !fieldsQuery.data ? (
+        <Alert
+          type="error"
+          showIcon
+          message="无法加载个人档案"
+          description={describeApiError(fieldsQuery.error)}
         />
-      ) : null}
+      ) : (
+        groups.map((group) => (
+          <div
+            key={group.name}
+            className="ag-panel"
+            style={{ padding: 16, marginBottom: 14 }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 12,
+              }}
+            >
+              <div className="ag-task-cell-title" style={{ fontSize: 14 }}>
+                {group.name}
+              </div>
+              <span className="ag-muted" style={{ fontSize: 11.5 }}>
+                {group.rows.length} 项
+              </span>
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+                gap: '12px 18px',
+              }}
+            >
+              {group.rows.map((row) => (
+                <div
+                  key={row.key}
+                  data-field-key={row.field_key}
+                  className="ag-field-block"
+                  style={{
+                    marginBottom: 0,
+                    gridColumn: row.multiline ? '1 / -1' : undefined,
+                  }}
+                >
+                  <label
+                    htmlFor={row.isPhoto ? undefined : `profile-field-${row.key}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      marginBottom: 4,
+                    }}
+                  >
+                    <span>{row.title}</span>
+                    {row.sensitivityDefault !== 'public' ? (
+                      <Tag bordered={false} color="purple" style={{ marginInlineEnd: 0 }}>
+                        {row.sensitivityDefault === 'secret' ? '机密' : '私密'}
+                      </Tag>
+                    ) : null}
+                  </label>
+                  <FieldEditor
+                    row={row}
+                    value={values[row.key] ?? ''}
+                    onChange={(next) =>
+                      setValues((prev) => ({ ...prev, [row.key]: next }))
+                    }
+                    photoBusy={photoUploading}
+                    onUploadPhoto={() => photoInputRef.current?.click()}
+                  />
+                  {row.field &&
+                  !row.isPhoto &&
+                  (row.sensitivityDefault !== 'public' ||
+                    isMaskedValue(row.field.masked_value)) ? (
+                    <div className="ag-hint" style={{ marginTop: 3 }}>
+                      已加密保存（不显示），留空表示不修改
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        ))
+      )}
     </>
   );
 }
