@@ -111,8 +111,20 @@ def test_manual_login_smoke_is_opt_in_and_never_automates_or_reads_page() -> Non
     from backend.app.browser import manual_login_smoke as smoke
 
     source = Path(smoke.__file__).read_text(encoding="utf-8")
-    for forbidden in (".fill(", ".click(", ".evaluate(", ".inner_text(", "cookies(", "localStorage"):
+    for forbidden in (
+        ".fill(",
+        ".click(",
+        ".evaluate(",
+        ".inner_text(",
+        "cookies(",
+        "localStorage",
+        "launch_persistent_context",
+        "new_page",
+        "page.goto",
+    ):
         assert forbidden not in source
+    assert "subprocess.Popen" in source
+    assert smoke._resolve_chromium_executable().is_file()
     args = smoke.build_parser().parse_args([])
     assert args.profile == "boss"
     assert args.url.startswith("https://www.zhipin.com")

@@ -1,19 +1,25 @@
 """SMOKE-R01: opt-in manual visible-browser login smoke (Sprint 05, ADR-010).
 
-Explicitly manual: opens ONLY a visible isolated persistent Chromium profile at the
-BOSS login page for the user to scan the on-page QR code or manually type an SMS code /
+Explicitly manual: opens the bundled Chromium as a plain visible browser window (NO
+automation/CDP/Playwright control) with an isolated persistent profile at the BOSS login
+page, solely for the user to scan the on-page QR code or manually type an SMS code /
 password directly into the page. This module never reads page content, never fills or
 clicks anything, never stores or logs credentials/cookies/codes, and never submits any
 application. It is NOT part of automated CI or any agent run.
+
+Why a plain Chromium process instead of Playwright launch: the site blanks the page when
+it detects an automated/controlled browser; SMOKE-R01 performs zero automation, so a
+normal browser launch is the faithful manual-only implementation. No stealth/anti-
+detection flags or verification bypasses are used.
 """
 
 from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 from pathlib import Path
 
-from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 from backend.app.browser.profiles import ensure_profile_dir
@@ -28,8 +34,8 @@ _WINDOW_SIZE_RE = re.compile(r"^(\d{3,4}),(\d{3,4})$")
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "SMOKE-R01 仅人工可见浏览器登录 smoke：打开独立持久化 profile 的 BOSS 登录页，"
-            "由用户本人扫码或手动输入验证码/密码，关闭浏览器窗口后自动退出。"
+            "SMOKE-R01 仅人工可见浏览器登录 smoke：以普通可见 Chromium 窗口打开独立持久化 profile "
+            "的 BOSS 登录页，由用户本人扫码或手动输入验证码/密码，关闭浏览器窗口后自动退出。"
             "本工具不自动填写/点击/读取/存储/提交任何内容。"
         )
     )
@@ -59,6 +65,18 @@ def _parse_window_size(raw: str) -> tuple[int, int]:
     return width, height
 
 
+def _resolve_chromium_executable() -> Path:
+    """Locate the installed full Chromium binary without launching or controlling it."""
+    pw = sync_playwright().start()
+    try:
+        executable = Path(pw.chromium.executable_path)
+    finally:
+        pw.stop()
+    if not executable.is_file():
+        raise FileNotFoundError("Bundled Chromium executable not found")
+    return executable
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     width, height = _parse_window_size(args.window_size)
@@ -68,44 +86,36 @@ def main(argv: list[str] | None = None) -> int:
         persistent_browser_profile=args.profile,
     )
     profile_dir = ensure_profile_dir(cfg, args.profile)  # type: ignore[arg-type]
-    print("[SMOKE-R01] 仅人工登录 smoke（不会自动填写、点击、读取或提交任何内容）", flush=True)
-    print("[SMOKE-R01] 正在打开可见的 BOSS 登录窗口，请用手机 App 扫码登录（也可手动输入短信验证码/密码）。", flush=True)
-    print("[SMOKE-R01] 登录完成后直接关闭浏览器窗口即可自动退出。", flush=True)
-    launch_args = [f"--window-size={width},{height}"]
+    executable = _resolve_chromium_executable()
+    cmd = [
+        str(executable),
+        f"--user-data-dir={profile_dir}",
+        f"--window-size={width},{height}",
+        "--lang=zh-CN",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-mode",
+        "--new-window",
+    ]
     if args.no_proxy:
-        launch_args.append("--no-proxy-server")
-    with sync_playwright() as pw:
-        context = pw.chromium.launch_persistent_context(
-            user_data_dir=str(profile_dir),
-            headless=False,
-            locale="zh-CN",
-            viewport={"width": width, "height": height},
-            args=launch_args,
-            accept_downloads=False,
-            ignore_https_errors=False,
-        )
+        cmd.append("--no-proxy-server")
+    cmd.append(args.url)
+    print("[SMOKE-R01] 仅人工登录 smoke（不会自动填写、点击、读取或提交任何内容）", flush=True)
+    print("[SMOKE-R01] 正在打开可见的普通 Chromium 登录窗口，请用手机 App 扫码登录（也可手动输入短信验证码/密码）。", flush=True)
+    print("[SMOKE-R01] 登录完成后直接关闭浏览器窗口即可自动退出。", flush=True)
+    try:
+        proc = subprocess.Popen(cmd)
+    except OSError as exc:
+        print(f"[SMOKE-R01] 无法启动 Chromium：{type(exc).__name__}", flush=True)
+        return 1
+    try:
+        proc.wait()
+    except KeyboardInterrupt:
+        proc.terminate()
         try:
-            page = context.pages[0] if context.pages else context.new_page()
-            try:
-                response = page.goto(args.url, wait_until="domcontentloaded", timeout=30_000)
-                if response is None or response.status >= 400:
-                    status = "none" if response is None else str(response.status)
-                    print(f"[SMOKE-R01] 页面响应异常（HTTP {status}），请检查网络/代理或 --url。", flush=True)
-            except Exception:
-                print("[SMOKE-R01] 页面加载未完成，请检查网络/代理（可尝试 --no-proxy）或在打开的窗口中手动刷新。", flush=True)
-            try:
-                # Only wait for the user to close the login window; never inspect page content.
-                while not page.is_closed():
-                    page.wait_for_timeout(250)
-            except PlaywrightError:
-                pass
-            except KeyboardInterrupt:
-                pass
-        finally:
-            try:
-                context.close()
-            except PlaywrightError:
-                pass
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
     print("[SMOKE-R01] 登录窗口已关闭；未读取或保存任何登录内容。", flush=True)
     return 0
 

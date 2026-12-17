@@ -90,3 +90,6 @@
 - **人工步骤**：窗口打开后由本人用手机 App 扫码登录（也可手动输入短信验证码/密码）→ 登录完成后直接关闭浏览器窗口，脚本自动退出（无需按回车）。不要把验证码/密码/cookie 发到对话中；完成后只需告知是否成功打开可见登录窗口、人工登录是否完成、是否正常退出。
 - **当前状态**：待用户本人手动执行并反馈结果；通过后再记录结果并进入 Gate C（S05-03、S05-04）。
 - **SMOKE-R01 交互调整（2026-12-17，Gate B 验收后）**：应用户「拉起 BOSS 登录页面，我扫码登录就行」诉求，将默认地址改为 BOSS 官方登录入口 `https://www.zhipin.com/web/user/?ka=header-login`，打开独立可见登录窗口（默认 `1100x760`，`--window-size` 可调），并改为「关闭浏览器窗口即自动退出」；保持仅人工、零自动填写/点击/读取/存储/提交约束，静态安全审计与 `--help` 验证通过。
+- **SMOKE-R01 空白页根因与修复（2026-12-17）**：
+  1. 首次窗口空白：运行环境残留失效 `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:7892`（端口未监听），Chromium 继承后请求失败；`curl --noproxy '*'` 直连登录页返回 HTTP 200。新增 `--no-proxy`（`--no-proxy-server`）直连。
+  2. 第二次仍空白：诊断确认页面初始 HTTP 200 后在受 Playwright/CDP 控制的 Chromium 中跳转 `about:blank`（登录页反自动化检测；`navigator.webdriver`/CDP 特征），而**普通 Chromium 进程**（不经自动化控制、无 stealth 参数）可正常渲染含「扫码登录」的登录页（DOM 检查确认）。因 SMOKE-R01 本身不执行任何自动化（纯人工扫码 smoke），改为用 `subprocess` 启动 Playwright 自带完整 Chromium 普通进程（`--user-data-dir` 指向隔离 profile，`--no-first-run` 等普通启动参数），不建立 Playwright/CDP 控制、不加任何隐身/反检测/绕过参数；脚本仅等待用户关闭窗口后退出，仍不读取/保存页面、验证码、密码或 cookie。静态测试新增禁止 Playwright 页面控制 API 与断言使用普通 `subprocess.Popen`。Gate C 真实站点登录接管需沿用该结论：登录交互窗口必须为用户真实可控的普通可见浏览器（不得用隐身/绕过手段）。
