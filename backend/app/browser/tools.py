@@ -46,6 +46,29 @@ def _region_form(value: str) -> str:
     return _ADMIN_SUFFIX_RE.sub("", _norm_choice(value))
 
 
+def values_compatible(expected: str, actual: str) -> bool:
+    """Read-back comparison tolerant to region suffixes/separators and multi-value text."""
+    exp = _norm_choice(expected)
+    act = _norm_choice(actual)
+    if exp == act:
+        return True
+    exp_plain = re.sub(r"[/\-_·,，|]+", "", exp)
+    act_plain = re.sub(r"[/\-_·,，|]+", "", act)
+    if exp_plain == act_plain:
+        return True
+    if len(exp_plain) >= 2 and (exp_plain in act_plain or act_plain in exp_plain):
+        return True
+    exp_region = _region_form(exp_plain)
+    act_region = _region_form(act_plain)
+    if exp_region and act_region and len(exp_region) >= 2:
+        return (
+            exp_region == act_region
+            or exp_region in act_region
+            or act_region in exp_region
+        )
+    return False
+
+
 def pick_choice_label(target: str, labels: list[str]) -> str | None:
     """Match a profile value to an option label (multi-value text and 省/市 suffix tolerant)."""
     candidates = [target, *re.split(r"[，,、;；/|\s]+", target or "")]
@@ -647,13 +670,12 @@ class BrowserTools:
                         "el => el.options[el.selectedIndex] ? el.options[el.selectedIndex].text.trim() : ''"
                     )
                     actual_val: str = locator.input_value()
-                    matched = (
-                        sha256_text(actual_text) == sha256_text(field.value)
-                        or sha256_text(actual_val) == sha256_text(field.value)
+                    matched = values_compatible(field.value, actual_text) or values_compatible(
+                        field.value, actual_val
                     )
                 else:
                     actual_val = locator.input_value()
-                    matched = sha256_text(actual_val) == sha256_text(field.value)
+                    matched = values_compatible(field.value, actual_val)
             except PlaywrightError as exc:
                 raise ApplyAgentError(
                     code="VERIFY_FAILED",

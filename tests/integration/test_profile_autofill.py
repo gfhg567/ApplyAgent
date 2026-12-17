@@ -11,7 +11,7 @@ from backend.app.agent.graph import HybridLangGraphAgent
 from backend.app.api.runtime import AppRuntime
 from backend.app.browser.observer import PageObserver
 from backend.app.browser.session import BrowserSession
-from backend.app.browser.tools import pick_choice_label
+from backend.app.browser.tools import pick_choice_label, values_compatible
 from backend.app.config import AppConfig
 from backend.app.domain.models import ObservedElement, SensitivityLevel
 from backend.app.memory.profile_entries import (
@@ -93,6 +93,11 @@ def test_binding_aliases_and_attachment_categories() -> None:
     assert pick_choice_label("福建漳州", ["福建省", "福建省漳州市"]) == "福建省漳州市"
     assert pick_choice_label("福建漳州", ["北京市", "福建省"]) == "福建省"
     assert pick_choice_label("未知值", ["本科", "硕士研究生"]) is None
+    assert values_compatible("福建漳州", "福建省/漳州市/平和县")
+    assert values_compatible("深圳，广州", "深圳")
+    assert values_compatible("广东省 深圳市", "广东省/深圳市")
+    assert not values_compatible("男", "女")
+    assert not values_compatible("福建漳州", "广东汕头")
 
 
 def test_profile_entries_and_attachments_bind_to_form_elements(tmp_path: Path) -> None:
