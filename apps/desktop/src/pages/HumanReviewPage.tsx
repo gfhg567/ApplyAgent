@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   App,
@@ -30,11 +30,11 @@ import {
   invalidateMemoryQueries,
   invalidateTaskQueries,
   jobHeadline,
+  useHumanInbox,
   useJobsMap,
   useTask,
   useTaskRequests,
   useTaskReview,
-  useTasksOverview,
 } from '../api/hooks';
 import { restartTaskStream, useTaskStream } from '../state/taskStreamStore';
 import { navigate } from '../state/route';
@@ -780,24 +780,46 @@ function VerifyOnlyCard({ task }: { task: TaskDetail }) {
   );
 }
 
+function inboxRowHint(item: {
+  state: string;
+  pending_requests: HumanRequest[];
+}): string | null {
+  const pending = item.pending_requests;
+  if (pending.length > 0) {
+    if (pending.some((req) => req.kind === 'login' || req.kind === 'captcha')) {
+      return '需要你登录/安全验证';
+    }
+    return `待补充 ${pending.length} 项信息`;
+  }
+  if (item.state === 'review') return '待核对确认清单';
+  if (item.state === 'verifying') return '提交结果待核验';
+  return null;
+}
+
 export function HumanReviewPage() {
   const qc = useQueryClient();
   const { message } = App.useApp();
   const { focusTaskId, setFocusTaskId } = useFocusTask();
-  const overview = useTasksOverview();
+  const inbox = useHumanInbox();
   const jobsMap = useJobsMap();
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const attentionTasks = useMemo(
-    () =>
-      (overview.data?.items ?? []).filter((t) =>
-        ['waiting_human', 'review', 'verifying'].includes(t.state),
-      ),
-    [overview.data],
-  );
+  const attentionTasks = inbox.data?.items ?? [];
+  const totalPendingRequests = inbox.data?.total_pending_requests ?? 0;
 
   useEffect(() => {
-    if (selectedId !== null || attentionTasks.length === 0) return;
+    if (attentionTasks.length === 0) return;
+    const focusedNeedsAttention = Boolean(focusTaskId) && attentionTasks.some(
+      (task) => task.task_id === focusTaskId,
+    );
+    // Follow the task the user came from (e.g. opened from 任务详情) whenever it needs attention.
+    if (focusedNeedsAttention && selectedId !== focusTaskId) {
+      setSelectedId(focusTaskId);
+      return;
+    }
+    const selectedStillNeedsAttention =
+      selectedId !== null && attentionTasks.some((task) => task.task_id === selectedId);
+    if (selectedStillNeedsAttention) return;
     const preferred =
       attentionTasks.find((task) => task.task_id === focusTaskId) ?? attentionTasks[0];
     setSelectedId(preferred.task_id);
@@ -848,7 +870,7 @@ export function HumanReviewPage() {
     invalidateTaskQueries(qc, task.task_id);
   };
 
-  const loadingOverview = overview.isLoading && !overview.data;
+  const loadingOverview = inbox.isLoading && !inbox.data;
 
   return (
     <>
@@ -859,12 +881,12 @@ export function HumanReviewPage() {
           <Button
             icon={<ReloadOutlined />}
             onClick={() => {
-              void overview.refetch();
+              void inbox.refetch();
               void selectedTaskQuery.refetch();
               void requestsQuery.refetch();
               if (reviewEnabled) void reviewQuery.refetch();
             }}
-            loading={overview.isFetching && !loadingOverview}
+            loading={inbox.isFetching && !loadingOverview}
           >
             刷新
           </Button>
@@ -896,7 +918,10 @@ export function HumanReviewPage() {
           <div className="ag-panel ag-review-list">
             <div className="ag-panel-head">
               <h2 className="ag-panel-title">待处理任务</h2>
-              <span className="ag-panel-meta">{attentionTasks.length} 项</span>
+              <span className="ag-panel-meta">
+                {attentionTasks.length} 项
+                {totalPendingRequests > 0 ? ` · ${totalPendingRequests} 项请求待处理` : ''}
+              </span>
             </div>
             <div className="ag-panel-body flush">
               {attentionTasks.length === 0 ? (
@@ -907,6 +932,7 @@ export function HumanReviewPage() {
                     const itemJob = jobsMap.get(item.job_ref);
                     const itemHeadline = jobHeadline(itemJob, item.job_ref);
                     const selected = item.task_id === selectedId;
+                    const hint = inboxRowHint(item);
                     return (
                       <button
                         key={item.task_id}
@@ -918,6 +944,7 @@ export function HumanReviewPage() {
                           <div className="ag-list-title">{itemHeadline.title}</div>
                           <div className="ag-list-sub">
                             {itemHeadline.company} · {formatRelative(item.updated_at)}
+                            {hint ? ` · ${hint}` : ''}
                           </div>
                         </div>
                         <StateTag state={item.state} />

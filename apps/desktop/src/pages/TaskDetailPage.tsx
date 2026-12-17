@@ -37,13 +37,15 @@ interface ActionDescriptor {
   danger?: boolean;
 }
 
-function actionsForState(state: TaskState): ActionDescriptor[] {
+function actionsForState(state: TaskState, waitingForSlot = false): ActionDescriptor[] {
   switch (state) {
     case 'queued':
-      return [
-        { action: 'start', label: '开始执行', primary: true },
-        { action: 'cancel', label: '取消任务', danger: true },
-      ];
+      return waitingForSlot
+        ? [{ action: 'cancel', label: '取消任务', danger: true }]
+        : [
+            { action: 'start', label: '开始执行', primary: true },
+            { action: 'cancel', label: '取消任务', danger: true },
+          ];
     case 'running':
       return [
         { action: 'pause', label: '暂停' },
@@ -167,7 +169,7 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
 
   const job = jobsMap.get(task.job_ref);
   const headline = jobHeadline(job, task.job_ref);
-  const actions = actionsForState(task.state);
+  const actions = actionsForState(task.state, Boolean(task.waiting_for_slot));
   const requests = requestsQuery.data?.items ?? [];
   const review = reviewQuery.data;
 
@@ -234,6 +236,16 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
           style={{ marginBottom: 14 }}
           message="任务执行遇到问题"
           description="请查看下方执行记录了解具体原因；如果提交结果暂时无法确认，系统不会自动重复提交，请使用只读核验确认结果。"
+        />
+      ) : null}
+
+      {task.state === 'queued' && task.waiting_for_slot ? (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 14 }}
+          message="任务正在排队等待执行名额"
+          description="已提交开始请求，当前并发执行名额已满；其他任务完成或进入待人工、待审核后会按顺序自动开始，无需重复点击。"
         />
       ) : null}
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from typing import Any, Iterator
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 from playwright.sync_api import (
     Browser,
@@ -16,59 +16,11 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
+from backend.app.browser.guards import SUBMIT_GUARD_INIT_SCRIPT, strip_url_query
 from backend.app.browser.profiles import ensure_profile_dir
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import BrowserSessionError, PolicyDeniedError
 from backend.app.policy.gateway import PolicyGateway
-
-# Defense-in-depth browser-side submit guard: blocks native form submit,
-# JS form.submit(), and requestSubmit() unless explicitly armed by SubmitController.
-_SUBMIT_GUARD_INIT_SCRIPT = r"""
-(() => {
-  window.__applyAgentSubmitArmed = false;
-  window.__applyAgentHumanInput = false;
-  window.__applyAgentBlockedSubmitCount = 0;
-
-  const submissionAllowed = () =>
-    window.__applyAgentSubmitArmed === true || window.__applyAgentHumanInput === true;
-
-  const origSubmit = HTMLFormElement.prototype.submit;
-  HTMLFormElement.prototype.submit = function () {
-    if (submissionAllowed()) {
-      return origSubmit.apply(this, arguments);
-    }
-    window.__applyAgentBlockedSubmitCount += 1;
-    return undefined;
-  };
-
-  if (typeof HTMLFormElement.prototype.requestSubmit === 'function') {
-    const origRequestSubmit = HTMLFormElement.prototype.requestSubmit;
-    HTMLFormElement.prototype.requestSubmit = function () {
-      if (submissionAllowed()) {
-        return origRequestSubmit.apply(this, arguments);
-      }
-      window.__applyAgentBlockedSubmitCount += 1;
-      return undefined;
-    };
-  }
-
-  document.addEventListener('submit', function (event) {
-    if (!submissionAllowed()) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      window.__applyAgentBlockedSubmitCount += 1;
-    }
-  }, true);
-})();
-"""
-
-
-def _strip_url_query(url: str) -> str:
-    """Remove query string and fragment before recording blocked URLs."""
-    parsed = urlsplit(url)
-    if parsed.scheme and parsed.netloc:
-        return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
-    return parsed.scheme or "<invalid>"
 
 
 class BrowserSession:
@@ -123,7 +75,7 @@ class BrowserSession:
                     try:
                         self._policy.authorize_url(target_url)
                     except PolicyDeniedError:
-                        stripped = _strip_url_query(target_url)
+                        stripped = strip_url_query(target_url)
                         if stripped not in self._blocked_urls:
                             self._blocked_urls.append(stripped)
         except Exception:
@@ -144,7 +96,7 @@ class BrowserSession:
         try:
             self._policy.authorize_url(url)
         except PolicyDeniedError:
-            self._blocked_urls.append(_strip_url_query(url))
+            self._blocked_urls.append(strip_url_query(url))
             route.abort("blockedbyclient")
             return
 
@@ -178,7 +130,7 @@ class BrowserSession:
                     try:
                         self._policy.authorize_url(target_url)
                     except PolicyDeniedError:
-                        self._blocked_urls.append(_strip_url_query(target_url))
+                        self._blocked_urls.append(strip_url_query(target_url))
                         route.abort("blockedbyclient")
                         return
                     # For fetch/xhr, Chromium does not always follow fulfilled 3xx;
@@ -201,7 +153,7 @@ class BrowserSession:
                                 try:
                                     self._policy.authorize_url(current_url)
                                 except PolicyDeniedError:
-                                    self._blocked_urls.append(_strip_url_query(current_url))
+                                    self._blocked_urls.append(strip_url_query(current_url))
                                     route.abort("blockedbyclient")
                                     return
                             else:
@@ -295,7 +247,7 @@ class BrowserSession:
                     accept_downloads=False,
                     ignore_https_errors=False,
                 )
-            self._context.add_init_script(_SUBMIT_GUARD_INIT_SCRIPT)
+            self._context.add_init_script(SUBMIT_GUARD_INIT_SCRIPT)
             self._context.route("**/*", self._route_guard)
             self._page = (
                 self._context.pages[0]

@@ -310,7 +310,9 @@ try {
   const mainLogs = [];
   const captureMainLog = (chunk) => {
     mainLogs.push(String(chunk));
-    if (mainLogs.length > 500) mainLogs.shift();
+    // Keep enough main-process output so the early redacted-token startup line survives
+    // the longer multi-task polling session for the leak audit below.
+    if (mainLogs.length > 3000) mainLogs.shift();
   };
   mainProc?.stdout?.on('data', captureMainLog);
   mainProc?.stderr?.on('data', captureMainLog);
@@ -383,7 +385,7 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 45 &&
+    security.bridgeKeys.length === 46 &&
       security.bridgeKeys.includes('getLlmSettings') &&
       security.bridgeKeys.includes('updateLlmSettings') &&
       security.bridgeKeys.includes('testLlmConnection') &&

@@ -44,6 +44,7 @@ const CH = {
   memoriesDelete: 'ag:memories.delete',
   tasksCreate: 'ag:tasks.create',
   tasksList: 'ag:tasks.list',
+  tasksHumanInbox: 'ag:tasks.humanInbox',
   tasksGet: 'ag:tasks.get',
   tasksStart: 'ag:tasks.start',
   tasksPause: 'ag:tasks.pause',
@@ -123,6 +124,7 @@ const api: ApplyAgentBridge = {
 
   createTask: (input, idempotencyKey) => invoke(CH.tasksCreate, input, idempotencyKey),
   listTasks: (params) => invoke(CH.tasksList, params ?? {}),
+  getHumanInbox: () => invoke(CH.tasksHumanInbox),
   getTask: (taskId) => invoke(CH.tasksGet, taskId),
   startTask: (taskId, input) => invoke(CH.tasksStart, taskId, input),
   pauseTask: (taskId, input) => invoke(CH.tasksPause, taskId, input),

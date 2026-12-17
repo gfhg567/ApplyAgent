@@ -86,6 +86,10 @@ export function TasksPage() {
             <span className="ag-muted" style={{ fontSize: 11 }}>
               {task.control_request === 'pause' ? '等待暂停' : '等待取消'}
             </span>
+          ) : task.waiting_for_slot ? (
+            <span className="ag-muted" style={{ fontSize: 11 }}>
+              排队等待执行名额
+            </span>
           ) : null}
         </div>
       ),

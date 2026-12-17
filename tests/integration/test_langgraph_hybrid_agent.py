@@ -28,7 +28,7 @@ from backend.app.tasks.executor import SEMANTIC_FIELD_MAP
 from backend.app.tasks.recovery import RecoveryManager
 from backend.app.tasks.review import ReviewManager
 from backend.app.tasks.submission import SubmissionController
-from backend.app.tasks.worker import SingleTaskWorker
+from backend.app.tasks.worker import TaskPoolWorker
 from eval.fixtures.synthetic_data import build_synthetic_resolver, expected_resume_sha256
 from eval.mock_ats.server import MockATSServer
 from eval.oracles.sprint01_oracle import Sprint01Oracle
@@ -512,7 +512,7 @@ def test_langgraph_plan_rationale_canary_is_rejected_before_checkpoint(
 def test_langgraph_worker_runner_end_to_end_wait_review_submit(
     mock_ats_server: MockATSServer, tmp_path: Path
 ) -> None:
-    """AGT04: make_langgraph_worker_runner runs inside thread-isolated SingleTaskWorker end-to-end."""
+    """AGT04: make_langgraph_worker_runner runs inside the TaskPoolWorker end-to-end."""
     cfg = AppConfig(
         app_data_dir=tmp_path / "app-data",
         headless=True,
@@ -548,7 +548,7 @@ def test_langgraph_worker_runner_end_to_end_wait_review_submit(
             redaction=redaction,
             config=cfg,
         )
-        worker = SingleTaskWorker(
+        worker = TaskPoolWorker(
             store=store,
             resolver=resolver,
             redaction=redaction,

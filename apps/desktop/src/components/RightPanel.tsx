@@ -101,6 +101,18 @@ export function RightPanel({
                   </span>
                 </div>
                 <div className="ag-kv">
+                  <span className="k">并发执行</span>
+                  <span className="v">
+                    {health.data?.max_concurrent_tasks
+                      ? `${health.data.active_task_count ?? 0}/${health.data.max_concurrent_tasks}${
+                          health.data.pending_task_count
+                            ? ` · 排队 ${health.data.pending_task_count}`
+                            : ''
+                        }`
+                      : '—'}
+                  </span>
+                </div>
+                <div className="ag-kv">
                   <span className="k">运行模式</span>
                   <span className="v">
                     {env.data?.mode === 'local-mock' ? '本地演示' : '标准本地模式'}

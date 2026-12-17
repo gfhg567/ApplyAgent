@@ -640,6 +640,10 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
     }),
   );
 
+  handle(IPC.tasksHumanInbox, () =>
+    wrap(() => client.request('GET', '/api/v1/human-inbox')),
+  );
+
   handle(IPC.tasksGet, (_e, rawId) =>
     wrap(() => {
       const id = V.assertId(rawId, 'taskId');

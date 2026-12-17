@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 from backend.app.domain.exceptions import FixtureResolutionError
@@ -105,9 +106,21 @@ class VaultProfileMemoryResolver(FixtureValueResolver):
         self._vault = vault
         self._profile = profile
         self._memory = memory
-        self._task_id: str | None = None
-        self._job_id: str | None = None
-        self._now_iso: str | None = None
+        # Task/job context is per-thread so concurrent task runners cannot clobber
+        # each other's scoped memory lookup context.
+        self._context_local = threading.local()
+
+    @property
+    def _task_id(self) -> str | None:
+        return getattr(self._context_local, "task_id", None)
+
+    @property
+    def _job_id(self) -> str | None:
+        return getattr(self._context_local, "job_id", None)
+
+    @property
+    def _now_iso(self) -> str | None:
+        return getattr(self._context_local, "now_iso", None)
 
     def bind_context(
         self,
@@ -116,10 +129,10 @@ class VaultProfileMemoryResolver(FixtureValueResolver):
         job_id: str | None = None,
         now_iso: str | None = None,
     ) -> None:
-        """Bind active task/job context for scoped memory lookup."""
-        self._task_id = task_id
-        self._job_id = job_id
-        self._now_iso = now_iso
+        """Bind active task/job context for scoped memory lookup on the calling thread."""
+        self._context_local.task_id = task_id
+        self._context_local.job_id = job_id
+        self._context_local.now_iso = now_iso
 
     def _resolve_live_key(self, field_key: str) -> FixtureField | None:
         # 1. Task-scoped or job-scoped confirmed memory (highest priority)

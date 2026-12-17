@@ -213,6 +213,7 @@ def _serialize_task(t: TaskRecord, runtime: AppRuntime) -> dict[str, Any]:
         "last_event_id": runtime.store.get_latest_event_id(t.id),
         "created_at": t.created_at,
         "updated_at": t.updated_at,
+        "waiting_for_slot": runtime.worker.is_waiting_for_slot(t.id),
     }
 
 
@@ -360,6 +361,10 @@ def create_app(
             "status": "ok",
             "worker_running": runtime.worker.is_running,
             "worker_id": runtime.worker.worker_id,
+            "max_concurrent_tasks": runtime.worker.max_concurrent_tasks,
+            "active_task_count": runtime.worker.active_task_count,
+            "pending_task_count": runtime.worker.pending_task_count,
+            "active_tasks": runtime.worker.active_tasks_snapshot(),
         }
 
     # --- Local / Cloud LLM Settings ---
@@ -872,6 +877,45 @@ def create_app(
             "next_cursor": next_cursor,
         }
 
+    @app.get("/api/v1/human-inbox")
+    def human_inbox():
+        """Centralized inbox: tasks needing human attention with their pending requests."""
+        items: list[dict[str, Any]] = []
+        total_pending = 0
+        for state in (
+            TaskState.WAITING_HUMAN,
+            TaskState.REVIEW,
+            TaskState.VERIFYING,
+        ):
+            for task in runtime.store.list_tasks(state=state.value, limit=100):
+                pending_reqs = (
+                    runtime.store.list_human_requests(task.id, status="pending")
+                    if state == TaskState.WAITING_HUMAN
+                    else []
+                )
+                total_pending += len(pending_reqs)
+                latest_rev = runtime.store.get_latest_review(task.id)
+                data = _serialize_task(task, runtime)
+                data["pending_request_count"] = len(pending_reqs)
+                data["latest_review_id"] = latest_rev.id if latest_rev else None
+                data["latest_review_status"] = latest_rev.status if latest_rev else None
+                data["pending_requests"] = [
+                    {
+                        "request_id": r.id,
+                        "kind": r.kind,
+                        "field_key": r.field_key,
+                        "field_label": r.field_label,
+                        "required": r.required,
+                        "status": r.status,
+                        "remember_scope": r.remember_scope,
+                        "created_at": r.created_at,
+                    }
+                    for r in pending_reqs
+                ]
+                items.append(data)
+        items.sort(key=lambda item: str(item["updated_at"]), reverse=True)
+        return {"items": items, "total_pending_requests": total_pending}
+
     @app.get("/api/v1/tasks/{task_id}")
     def get_task(task_id: str):
         task = runtime.store.get_task(task_id)
@@ -1317,6 +1361,7 @@ def main() -> None:
     parser.add_argument("--browser-profile", default=None)
     parser.add_argument("--allow-loopback-jobs", action="store_true")
     parser.add_argument("--real-site-pilot", action="store_true")
+    parser.add_argument("--max-concurrent-tasks", type=int, default=2)
     args = parser.parse_args()
 
     if args.host not in ("127.0.0.1", "localhost"):
@@ -1329,6 +1374,7 @@ def main() -> None:
         headless=not args.headed,
         persistent_browser_profile=args.browser_profile,
         real_site_pilot=args.real_site_pilot,
+        max_concurrent_tasks=args.max_concurrent_tasks,
     )
     runtime = AppRuntime(
         config=cfg,

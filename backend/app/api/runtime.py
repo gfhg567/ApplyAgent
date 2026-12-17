@@ -23,7 +23,7 @@ from backend.app.policy.redaction import RedactionGuard
 from backend.app.providers.base import BasePlannerProvider
 from backend.app.providers.settings import LLMSettingsService, LLMTarget
 from backend.app.registry.service import CompanyRegistryService
-from backend.app.tasks.worker import RunnerFn, SingleTaskWorker
+from backend.app.tasks.worker import RunnerFn, TaskPoolWorker
 from backend.app.vault.keyring_store import KeyringStore, VaultKeyManager
 from backend.app.vault.service import PrivateVaultService
 
@@ -95,7 +95,7 @@ class AppRuntime:
             field_map_provider=self._build_field_map_for_task,
             fill_context_provider=self._build_profile_fill_context,
         )
-        self.worker = SingleTaskWorker(
+        self.worker = TaskPoolWorker(
             store=self.store,
             resolver=self.resolver,
             redaction=self.redaction,

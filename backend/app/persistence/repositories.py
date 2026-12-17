@@ -11,6 +11,7 @@ from typing import Any
 
 from backend.app.domain.exceptions import (
     ApplyAgentError,
+    ExecutionSlotBusyError,
     InvalidStateTransitionError,
     PolicyDeniedError,
     ReviewStaleError,
@@ -23,6 +24,7 @@ from backend.app.domain.state_machine import (
 )
 from backend.app.persistence.db import SQLiteDatabase
 from backend.app.policy.redaction import RedactionGuard
+from backend.app.tasks.scheduling import origin_serialization_key
 
 
 def _utc_now() -> datetime:
@@ -373,27 +375,20 @@ class TaskStore:
         lease_owner: str,
         expected_revision: int,
         lease_ttl_s: int = 120,
+        max_active_tasks: int | None = None,
+        serialize_public_origins: bool = False,
     ) -> TaskRecord:
-        """Atomically enforce single active execution slot and claim queued task (07_DB §5)."""
+        """Atomically claim a queued task, enforcing slot & per-origin concurrency limits.
+
+        Default (``max_active_tasks=None``) preserves the legacy single execution slot.
+        Pools pass their configured capacity and enable real-site per-origin serialization.
+        """
         now = _utc_now()
         lease_until = (now + timedelta(seconds=lease_ttl_s)).isoformat()
         now_iso = now.isoformat()
         active_states = tuple(s.value for s in ACTIVE_SLOT_STATES)
 
         with self._db.transaction(immediate=True) as con:
-            busy = con.execute(
-                """
-                SELECT id FROM tasks
-                WHERE state IN (?, ?) AND id != ?
-                  AND (lease_until IS NULL OR lease_until > ?);
-                """,
-                (active_states[0], active_states[1], task_id, now_iso),
-            ).fetchone()
-            if busy is not None:
-                raise InvalidStateTransitionError(
-                    "Another task currently holds the single execution slot"
-                )
-
             row = con.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone()
             if row is None:
                 raise ApplyAgentError(
@@ -406,6 +401,33 @@ class TaskStore:
                     f"Expected revision {expected_revision}, got {current.revision}"
                 )
             assert_valid_transition(current.state, TaskState.RUNNING)
+
+            active_rows = con.execute(
+                """
+                SELECT id, allowed_origin FROM tasks
+                WHERE state IN (?, ?) AND id != ?
+                  AND (lease_until IS NULL OR lease_until > ?);
+                """,
+                (active_states[0], active_states[1], task_id, now_iso),
+            ).fetchall()
+            if max_active_tasks is None:
+                if active_rows:
+                    raise InvalidStateTransitionError(
+                        "Another task currently holds the single execution slot"
+                    )
+            else:
+                if len(active_rows) >= max_active_tasks:
+                    raise ExecutionSlotBusyError(
+                        f"Task pool concurrency limit reached ({max_active_tasks})"
+                    )
+                if serialize_public_origins:
+                    my_key = origin_serialization_key(current.allowed_origin)
+                    if my_key is not None:
+                        for active in active_rows:
+                            if origin_serialization_key(active["allowed_origin"]) == my_key:
+                                raise ExecutionSlotBusyError(
+                                    "Another task is already active for this site"
+                                )
 
             cur = con.execute(
                 """

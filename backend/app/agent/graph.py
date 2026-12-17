@@ -1167,7 +1167,7 @@ def make_langgraph_worker_runner(
     fill_context_provider: Callable[[TaskRecord], ProfileFillContext | None] | None = None,
     lease_owner: str = "worker-langgraph",
 ):
-    """Build a SingleTaskWorker-compatible RunnerFn backed by HybridLangGraphAgent."""
+    """Build a TaskPoolWorker-compatible RunnerFn backed by HybridLangGraphAgent."""
     # Cache is keyed by live browser context identity: the Worker closes sessions on terminal
     # states and creates a fresh `ctx` on retry, so a stale cached agent must never be reused.
     agents_by_task: dict[str, tuple[object, HybridLangGraphAgent]] = {}

@@ -26,6 +26,7 @@ export const queryKeys = {
   applications: ['applications', 'recent-100'] as const,
   memoriesOverview: ['memories', 'overview-100'] as const,
   tasksOverview: ['tasks', 'overview-100'] as const,
+  humanInbox: ['human-inbox'] as const,
   tasksList: (state: string, cursor: string | null) =>
     ['tasks', 'list', state || 'all', cursor ?? 'first'] as const,
 };
@@ -66,6 +67,14 @@ export function useTasksList(state: string, cursor: string | null) {
         }),
       ),
     placeholderData: keepPreviousData,
+    refetchInterval: 4000,
+  });
+}
+
+export function useHumanInbox() {
+  return useQuery({
+    queryKey: queryKeys.humanInbox,
+    queryFn: () => call((b) => b.getHumanInbox()),
     refetchInterval: 4000,
   });
 }
@@ -161,6 +170,7 @@ export function useControlTaskMutation() {
       void qc.invalidateQueries({ queryKey: ['task-requests', vars.taskId] });
       void qc.invalidateQueries({ queryKey: ['task-review', vars.taskId] });
       void qc.invalidateQueries({ queryKey: ['tasks'] });
+      void qc.invalidateQueries({ queryKey: ['human-inbox'] });
       void qc.invalidateQueries({ queryKey: ['applications'] });
     },
   });
@@ -180,6 +190,7 @@ export function useTaskStreamAutoRefresh(taskId: string | null): TaskStreamSnaps
       void qc.invalidateQueries({ queryKey: ['task-requests', taskId] });
       void qc.invalidateQueries({ queryKey: ['task-review', taskId] });
       void qc.invalidateQueries({ queryKey: ['tasks'] });
+      void qc.invalidateQueries({ queryKey: ['human-inbox'] });
       void qc.invalidateQueries({ queryKey: ['applications'] });
     }, 120);
     return () => window.clearTimeout(timer);
@@ -254,6 +265,7 @@ export function invalidateTaskQueries(qc: QueryClient, taskId?: string | null): 
     void qc.invalidateQueries({ queryKey: ['task-review', taskId] });
   }
   void qc.invalidateQueries({ queryKey: ['tasks'] });
+  void qc.invalidateQueries({ queryKey: ['human-inbox'] });
   void qc.invalidateQueries({ queryKey: ['applications'] });
 }
 

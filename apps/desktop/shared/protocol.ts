@@ -42,6 +42,10 @@ export interface HealthInfo {
   status: string;
   worker_running: boolean;
   worker_id: string;
+  max_concurrent_tasks?: number;
+  active_task_count?: number;
+  pending_task_count?: number;
+  active_tasks?: Array<{ task_id: string; kind: string }>;
 }
 
 // --- Model Settings ---
@@ -370,6 +374,7 @@ export interface TaskSummary {
   last_event_id: number;
   created_at: string;
   updated_at: string;
+  waiting_for_slot?: boolean;
 }
 
 export interface TaskDetail extends TaskSummary {
@@ -419,6 +424,15 @@ export interface HumanRequest {
   remember_scope: string | null;
   created_at: string;
   resolved_at: string | null;
+}
+
+export interface HumanInboxItem extends TaskDetail {
+  pending_requests: HumanRequest[];
+}
+
+export interface HumanInbox {
+  items: HumanInboxItem[];
+  total_pending_requests: number;
 }
 
 export interface AnswerHumanInput {
@@ -563,6 +577,7 @@ export interface ApplyAgentBridge {
 
   createTask(input: CreateTaskInput, idempotencyKey: string): Promise<ApiResult<CreateTaskResult>>;
   listTasks(params?: TaskListParams): Promise<ApiResult<Paginated<TaskSummary>>>;
+  getHumanInbox(): Promise<ApiResult<HumanInbox>>;
   getTask(taskId: string): Promise<ApiResult<TaskDetail>>;
   startTask(taskId: string, input: ExpectedRevisionInput): Promise<ApiResult<TaskSummary>>;
   pauseTask(taskId: string, input: ExpectedRevisionInput): Promise<ApiResult<TaskSummary>>;
@@ -636,6 +651,7 @@ export const IPC = {
   memoriesDelete: 'ag:memories.delete',
   tasksCreate: 'ag:tasks.create',
   tasksList: 'ag:tasks.list',
+  tasksHumanInbox: 'ag:tasks.humanInbox',
   tasksGet: 'ag:tasks.get',
   tasksStart: 'ag:tasks.start',
   tasksPause: 'ag:tasks.pause',

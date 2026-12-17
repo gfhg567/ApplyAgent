@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { RightPanel } from './components/RightPanel';
+import { TaskTabsBar } from './components/TaskTabsBar';
 import { WorkbenchPage } from './pages/WorkbenchPage';
 import { TasksPage } from './pages/TasksPage';
 import { TaskDetailPage } from './pages/TaskDetailPage';
@@ -105,6 +106,7 @@ function DesktopApp() {
       <div className={`ag-shell${collapsed ? ' right-collapsed' : ''}`}>
         <Sidebar />
         <main className="ag-center">
+          <TaskTabsBar />
           <div className="ag-center-scroll" key={`${route.page}:${route.taskId ?? ''}`}>
             {renderPage(route)}
           </div>

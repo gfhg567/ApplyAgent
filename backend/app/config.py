@@ -106,6 +106,9 @@ class AppConfig(BaseModel):
         """Exact browser-session whitelist used only while the real-site pilot is enabled."""
         return frozenset(self.real_site_allowed_origins) | frozenset(self.real_site_resource_origins)
 
+    # Step 2 task pool: concurrent tasks sharing one visible browser window (tabs).
+    max_concurrent_tasks: int = Field(default=2, ge=1, le=8)
+
     # Action budgets (06_TDD §4 / 08_Agent §10)
     max_actions_per_page: int = Field(default=30, ge=1, le=200)
     max_same_failure_retries: int = Field(default=2, ge=0, le=10)

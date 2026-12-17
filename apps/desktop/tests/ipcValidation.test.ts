@@ -90,7 +90,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(45);
+    expect(channels).toHaveLength(46);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -579,6 +579,12 @@ describe('IPC valid request mapping and envelope hygiene', () => {
       method: 'GET',
       path: '/api/v1/tasks',
       opts: { query: { state: 'review', limit: 10 } },
+    });
+
+    await h.invoke(IPC.tasksHumanInbox);
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/human-inbox',
     });
 
     const garbageUnsubscribe = await h.invoke(IPC.eventsUnsubscribe, { subscriptionId: 123 });
