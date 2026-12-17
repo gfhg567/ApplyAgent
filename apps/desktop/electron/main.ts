@@ -95,6 +95,12 @@ if (realSitePilot) {
 // The workbench is DOM/CSS only; software rendering is stable on headless/RDP Windows sessions.
 app.disableHardwareAcceleration();
 
+// Test runs can isolate Chromium user data so they never collide with a running desktop app.
+const isolatedUserData = process.env.APPLYAGENT_USER_DATA_DIR;
+if (isolatedUserData) {
+  app.setPath('userData', isolatedUserData);
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {

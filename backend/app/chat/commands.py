@@ -450,11 +450,21 @@ def execute_task_command(
             except ApplyAgentError as exc:
                 return _finish(False, _friendly_error(exc, command))
             current = updated if updated is not None else store.get_task(task_id)
-            return _finish(
-                True,
-                "已恢复任务，正在重新排队，稍后会继续填写。",
-                current=current,
+            if getattr(worker, "is_running", False):
+                try:
+                    started = worker.request_start(
+                        task_id, expected_revision=current.revision
+                    )
+                    if started is not None:
+                        current = started
+                except ApplyAgentError:
+                    current = store.get_task(task_id)
+            message = (
+                "已恢复任务，正在继续执行。"
+                if current.state == TaskState.RUNNING
+                else "已恢复任务，已重新排队，稍后会继续执行。"
             )
+            return _finish(True, message, current=current)
         message, ok = _resume_message_for_state(task, pending)
         return _finish(ok, message)
 

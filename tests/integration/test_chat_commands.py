@@ -336,9 +336,12 @@ def test_chat_commands_pause_resume_and_retry_state_flows(tmp_path: Path) -> Non
         resume_result = resume_resp.json()["command_result"]
         assert resume_result["command"] == "resume"
         assert resume_result["ok"] is True
-        assert resume_result["state"] == "queued"
-        assert resume_result["revision"] == store_paused.revision + 1
-        assert runtime.store.get_task(task.id).state == TaskState.QUEUED
+        assert resume_result["state"] == "running"
+        assert resume_result["revision"] == store_paused.revision + 2
+        assert runtime.store.get_task(task.id).state in (
+            TaskState.RUNNING,
+            TaskState.FAILED,
+        )
 
         # Failed task -> retry re-queues it.
         failed_task = _create_task(runtime, key="chat-cmd-failed")

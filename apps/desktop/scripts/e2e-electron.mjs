@@ -284,6 +284,7 @@ for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) {
 }
 env.APPLYAGENT_MOCK_ATS = '1';
 env.APPLYAGENT_APP_DATA_DIR = appDataDir;
+env.APPLYAGENT_USER_DATA_DIR = path.join(tmpDir, 'user-data');
 env.APPLYAGENT_RUNTIME_INFO_FILE = runtimeInfoFile;
 env.APPLYAGENT_PYTHON = pythonExe;
 // Gate B: isolated persistent browser profile under temp app-data for takeover flow.
@@ -385,7 +386,15 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 54 &&
+    security.bridgeKeys.length === 62 &&
+      security.bridgeKeys.includes('listApplicationLists') &&
+      security.bridgeKeys.includes('getApplicationList') &&
+      security.bridgeKeys.includes('createApplicationList') &&
+      security.bridgeKeys.includes('startApplicationList') &&
+      security.bridgeKeys.includes('pauseApplicationList') &&
+      security.bridgeKeys.includes('skipApplicationListItem') &&
+      security.bridgeKeys.includes('retryApplicationListItem') &&
+      security.bridgeKeys.includes('reorderApplicationListItems') &&
       security.bridgeKeys.includes('getLlmSettings') &&
       security.bridgeKeys.includes('updateLlmSettings') &&
       security.bridgeKeys.includes('testLlmConnection') &&

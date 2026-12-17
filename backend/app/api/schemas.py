@@ -163,7 +163,7 @@ class ApplicationListItemCreateRequest(StrictModel):
 
 
 class ApplicationListCreateRequest(StrictModel):
-    name: str = Field(default="投递清单", min_length=1, max_length=120)
+    name: str | None = Field(default=None, max_length=120)
     site_authorized: bool = False
     auto_start: bool = False
     items: list[ApplicationListItemCreateRequest] = Field(min_length=1, max_length=100)

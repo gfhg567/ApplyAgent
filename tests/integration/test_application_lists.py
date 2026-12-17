@@ -231,6 +231,18 @@ def test_create_list_keeps_invalid_and_duplicate_items(tmp_path: Path) -> None:
         assert default_name.status_code == 201, default_name.text
         assert default_name.json()["name"] == "投递清单"
 
+        # Desktop client sends name=null when the user leaves the name blank.
+        null_name = client.post(
+            "/api/v1/application-lists",
+            headers=headers,
+            json={
+                "name": None,
+                "items": [{"apply_url": f"{_BASE}/apply/10"}],
+            },
+        )
+        assert null_name.status_code == 201, null_name.text
+        assert null_name.json()["name"] == "投递清单"
+
         # Summary list omits items and matches detail fields.
         listed = client.get("/api/v1/application-lists", headers=headers)
         assert listed.status_code == 200

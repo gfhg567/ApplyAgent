@@ -116,11 +116,12 @@ class ApplicationListService:
     def create_list(
         self,
         *,
-        name: str,
+        name: str | None,
         items: list[dict[str, Any]],
         site_authorized: bool = False,
         auto_start: bool = False,
     ) -> dict[str, Any]:
+        safe_name = (name or "").strip()[:120] or "投递清单"
         if not items:
             raise ApplyAgentError(
                 code="INVALID_INPUT", safe_message="投递清单至少需要一条岗位链接"
@@ -146,7 +147,7 @@ class ApplicationListService:
                 self._enforce_site_policy(origin, site_authorized=site_authorized)
 
             payloads = [self._process_item(raw) for raw in items]
-            record, _ = self._list_store.create_list(name=name, items=payloads)
+            record, _ = self._list_store.create_list(name=safe_name, items=payloads)
             if auto_start:
                 return self.start_list(record.id, expected_revision=record.revision)
             return self._build_detail(record)
