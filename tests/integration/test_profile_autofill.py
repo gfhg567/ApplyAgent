@@ -11,9 +11,9 @@ from backend.app.agent.graph import HybridLangGraphAgent
 from backend.app.api.runtime import AppRuntime
 from backend.app.browser.observer import PageObserver
 from backend.app.browser.session import BrowserSession
-from backend.app.browser.tools import pick_choice_label, values_compatible
+from backend.app.browser.tools import BrowserTools, pick_choice_label, values_compatible
 from backend.app.config import AppConfig
-from backend.app.domain.models import ObservedElement, SensitivityLevel
+from backend.app.domain.models import FillArgs, NavigateArgs, ObservedElement, SensitivityLevel
 from backend.app.memory.profile_entries import (
     attachment_category_for,
     build_profile_fill_context,
@@ -267,3 +267,161 @@ def test_profile_entries_and_attachments_bind_to_form_elements(tmp_path: Path) -
         "edu_2.university",
         "profile:edu_2:university",
     )
+
+    # Repeated tool-level failures on a required field must fall back to a human request.
+    native_el = ObservedElement(
+        element_id="e3",
+        label="籍贯",
+        role="combobox",
+        tag="input",
+        input_type="custom_select",
+        required=True,
+        filled=False,
+        dom_uid="aa_3",
+    )
+    native_obs = obs.model_copy(update={"observation_id": "obs_native", "elements": [native_el]})
+    retry_plan, _, missing = agent._deterministic_plan(
+        task.id,
+        native_obs,
+        failure_counts={"fill:native_place:VALIDATION_FAILED": 1},
+    )
+    assert retry_plan is None
+    assert missing == ("native_place", "籍贯")
+
+
+REGION_FORM_HTML = """<!doctype html><html><head><title>地区选择</title></head><body>
+<form>
+  <div class="form-item">
+    <div class="form-item__title"><span class="form-item__text">籍贯</span></div>
+    <div class="phoenix-select">
+      <ul class="phoenix-select__content">
+        <li class="phoenix-select__inputWrapper"><input class="phoenix-select__input" name="native_place" /></li>
+      </ul>
+    </div>
+    <div class="common-unmodeled-layer" id="region-layer" style="display:none;position:absolute;left:20px;top:80px;width:560px;height:240px;">
+      <div class="area-selector-container"></div>
+    </div>
+  </div>
+</form>
+<script>
+  const provinces = [
+    { label: '福建省', children: [
+      { label: '福州市' },
+      { label: '漳州市', children: [{ label: '芗城区' }, { label: '平和县' }] },
+    ] },
+    { label: '广东省', children: [{ label: '深圳市' }] },
+  ];
+  let stack = [];
+  const input = document.querySelector('input[name="native_place"]');
+  const layer = document.getElementById('region-layer');
+  const container = layer.querySelector('.area-selector-container');
+  function currentItems() {
+    let list = provinces;
+    for (const entry of stack) list = (entry.children || []);
+    return list;
+  }
+  function selectItem(item) {
+    input.value = [...stack.map(x => x.label), item.label].join('/');
+    layer.style.display = 'none';
+  }
+  function render() {
+    container.innerHTML = '';
+    for (const item of currentItems()) {
+      const div = document.createElement('div');
+      div.className = 'area-item-container';
+      div.innerHTML = `<div class="area-item-name"><span class="icon-container"><svg class="area-icon-RadioUnchecked"></svg></span><span class="area-text-label">${item.label}</span>${item.children ? '<svg class="area-icon-right"></svg>' : ''}</div>`;
+      div.querySelector('.area-item-name').addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (event.target.closest('.icon-container')) {
+          selectItem(item);
+          return;
+        }
+        if (item.children) {
+          stack.push(item);
+          render();
+        } else {
+          selectItem(item);
+        }
+      });
+      container.appendChild(div);
+    }
+  }
+  document.querySelector('.phoenix-select').addEventListener('click', () => {
+    stack = [];
+    render();
+    layer.style.display = 'block';
+  });
+</script>
+</body></html>"""
+
+
+def test_region_cascader_selects_province_and_city(tmp_path: Path) -> None:
+    """Empty region cascader fills province/city from a compact profile value like '福建漳州'."""
+    runtime = AppRuntime(
+        config=AppConfig(app_data_dir=tmp_path / "app-data"),
+        keyring_store=InMemoryKeyringStore(),
+        allow_explicit_loopback=False,
+    )
+    runtime.profile.upsert_confirmed_field(
+        field_key="native_place", value="福建漳州", entity_key="self"
+    )
+
+    class _RegionHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            data = REGION_FORM_HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RegionHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "browser",
+        headless=True,
+        bypass_proxy_for_loopback=True,
+    )
+    runtime.resolver.register_url("url:region", f"{base_url}/form")
+    policy = PolicyGateway(
+        allowed_origins={base_url},
+        resolver=runtime.resolver,
+        config=cfg,
+        allow_explicit_loopback=True,
+    )
+    session = BrowserSession(policy=policy, config=cfg)
+    session.start()
+    observer = PageObserver(session=session, redaction=runtime.redaction)
+    tools = BrowserTools(
+        session=session,
+        observer=observer,
+        policy=policy,
+        resolver=runtime.resolver,
+        redaction=runtime.redaction,
+    )
+    try:
+        assert tools.navigate(NavigateArgs(approved_url_ref="url:region")).status == "ok"
+        obs = tools.observe()
+        element = next(el for el in obs.elements if el.label == "籍贯")
+        result = tools.fill(
+            FillArgs(
+                observation_id=obs.observation_id,
+                element_id=element.element_id,
+                value_ref="live:native_place",
+            )
+        )
+        assert result.status == "ok", result.safe_message
+        assert session.page.locator('input[name="native_place"]').input_value() == "福建省/漳州市"
+    finally:
+        session.close()
+        server.shutdown()
+        server.server_close()
+        try:
+            runtime.checkpoints.close()
+        except Exception:
+            pass

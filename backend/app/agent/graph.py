@@ -323,11 +323,23 @@ class HybridLangGraphAgent:
                 return el, SafeClickIntent.NEXT_STEP
         return None
 
+    @staticmethod
+    def _field_automation_failed(
+        failure_counts: dict[str, int] | None, field_key: str
+    ) -> bool:
+        if not failure_counts:
+            return False
+        return any(
+            key.startswith((f"fill:{field_key}:", f"select:{field_key}:", f"upload:{field_key}:"))
+            for key in failure_counts
+        )
+
     def _deterministic_plan(
         self,
         task_id: str,
         obs: PageObservation,
         field_progress: dict[str, str] | None = None,
+        failure_counts: dict[str, int] | None = None,
     ) -> tuple[ActionPlan | None, bool, tuple[str, str] | None]:
         """Attempt deterministic next-action selection.
 
@@ -370,6 +382,15 @@ class HybridLangGraphAgent:
             # Duplicate labels in complex ATS forms (姓名/学历/开始时间/...) must not be
             # auto-filled from a single profile fact; ask the human for each occurrence.
             field_key, default_ref = self._semantic_field_key(obs, el)
+
+            if self._field_automation_failed(failure_counts, field_key):
+                # Repeated tool-level failure (e.g. dropdown has no matching option): never
+                # overwrite/guess; hand the field to the human instead of failing the task.
+                if el.required and missing_known_required is None:
+                    missing_known_required = (field_key, label or el.element_id)
+                if not self._config.real_site_pilot:
+                    has_unmapped_unfilled = True
+                continue
 
             if el.role == "file_input" and el.filled:
                 continue
@@ -608,7 +629,7 @@ class HybridLangGraphAgent:
 
         # 1. Deterministic-first planning
         det_plan, has_unmapped, missing_req = self._deterministic_plan(
-            task.id, obs, state["field_progress"]
+            task.id, obs, state["field_progress"], state["failure_counts"]
         )
         if det_plan is not None:
             return {

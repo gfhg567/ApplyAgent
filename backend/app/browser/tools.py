@@ -162,6 +162,87 @@ class BrowserTools:
     def _pick_choice(self, target: str, labels: list[str]) -> str | None:
         return pick_choice_label(target, labels)
 
+    def _choose_region_picker(self, target_value: str) -> str | None:
+        """Select 省/市/区 from the Phoenix unmodeled area cascader (籍贯/出生地)."""
+        page = self._session.page
+        layer = page.locator(".common-unmodeled-layer .area-selector-container")
+        try:
+            if layer.count() == 0 or not layer.first.is_visible():
+                return None
+        except PlaywrightError:
+            return None
+        remaining_region = _region_form(re.sub(r"[/\\\-_·,，、|\s]+", "", target_value or ""))
+        if not remaining_region:
+            return None
+        chosen: str | None = None
+        for _ in range(4):
+            items = layer.locator(".area-item-container")
+            try:
+                count = items.count()
+            except PlaywrightError:
+                break
+            match_index = -1
+            match_label = ""
+            match_has_children = False
+            best_len = 0
+            for idx in range(min(count, 120)):
+                item = items.nth(idx)
+                try:
+                    label_loc = item.locator(".area-text-label")
+                    if label_loc.count() == 0:
+                        continue
+                    label = (label_loc.first.inner_text() or "").strip()
+                except PlaywrightError:
+                    continue
+                if not label or label == "全国":
+                    continue
+                region_label = _region_form(label)
+                if len(region_label) < 2:
+                    continue
+                if region_label in remaining_region and len(region_label) > best_len:
+                    best_len = len(region_label)
+                    match_index = idx
+                    match_label = label
+                    try:
+                        match_has_children = item.locator(".area-icon-right").count() > 0
+                    except PlaywrightError:
+                        match_has_children = False
+            if match_index < 0:
+                break
+            region_label = _region_form(match_label)
+            pos = remaining_region.find(region_label)
+            remaining_region = remaining_region[pos + len(region_label) :]
+            item = items.nth(match_index)
+            try:
+                if remaining_region and match_has_children:
+                    item.locator(".area-item-name").click()
+                    page.wait_for_timeout(350)
+                    continue
+                radio = item.locator(".icon-container")
+                if radio.count() > 0 and radio.first.is_visible():
+                    radio.first.click()
+                else:
+                    item.locator(".area-item-name").click()
+                page.wait_for_timeout(350)
+                chosen = match_label
+                break
+            except PlaywrightError as exc:
+                raise ApplyAgentError(
+                    "CUSTOM_SELECT_FAILED",
+                    f"Failed to choose region option: {type(exc).__name__}",
+                    retryable=True,
+                ) from exc
+        try:
+            still_open = (
+                page.locator(".common-unmodeled-layer").count() > 0
+                and page.locator(".common-unmodeled-layer").first.is_visible()
+            )
+            if still_open:
+                page.keyboard.press("Escape")
+        except PlaywrightError:
+            pass
+        return chosen
+
     def _choose_custom_select(self, locator: Any, target_value: str) -> str:
         """Open a Phoenix/Beisen custom dropdown and click the best matching option."""
         page = self._session.page
@@ -178,6 +259,10 @@ class BrowserTools:
                 f"Failed to open custom dropdown: {type(exc).__name__}",
                 retryable=True,
             ) from exc
+        region_choice = self._choose_region_picker(target_value)
+        if region_choice is not None:
+            return region_choice
+
         def collect_entries() -> list[tuple[str, Any]]:
             option_nodes = page.locator("[class*='phoenix-selectList__listItem'], [role='option']")
             found: list[tuple[str, Any]] = []
