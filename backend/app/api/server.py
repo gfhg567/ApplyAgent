@@ -15,8 +15,6 @@ import uuid
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import parse_qs, urlsplit
-
 import uvicorn
 from fastapi import FastAPI, File, Form, Header, Query, Request, UploadFile
 from fastapi import Path as PathParam
@@ -65,7 +63,12 @@ from backend.app.memory.memory_service import MemoryEntryRecord
 from backend.app.persistence.idempotency import compute_request_digest
 from backend.app.policy.site_authorization import canonical_https_origin
 from backend.app.persistence.repositories import TaskEventRecord, TaskRecord
-from backend.app.registry.service import CompanyRecord, JobRecord, normalize_apply_url
+from backend.app.registry.service import (
+    CompanyRecord,
+    JobRecord,
+    derive_application_key,
+    normalize_apply_url,
+)
 from backend.app.tasks.agent_activity import build_task_activity
 from backend.app.vault.service import StoredVaultAttachment
 
@@ -286,20 +289,6 @@ def _enforce_real_site_pilot_policy(
     (reviewable/revocable in settings) for subsequent tasks.
     """
     runtime.enforce_real_site_policy(origin, site_authorized=site_authorized)
-
-
-def _derive_application_key(apply_url: str, fallback_job_id: str) -> str:
-    parsed = urlsplit(apply_url)
-    qs = parse_qs(parsed.query)
-    if "draft_id" in qs and qs["draft_id"]:
-        return qs["draft_id"][0]
-    if "/forms/standard" in parsed.path:
-        return "std-default"
-    if "/forms/dynamic" in parsed.path:
-        return "dyn-default"
-    if "/forms/multistep" in parsed.path:
-        return "draft-default"
-    return fallback_job_id
 
 
 def create_app(
@@ -913,7 +902,7 @@ def create_app(
 
             task_id = f"task-{uuid.uuid4().hex[:12]}"
             url_ref = runtime.register_task_urls(task_id, imp.job.apply_url)
-            app_key = req.application_key or _derive_application_key(
+            app_key = req.application_key or derive_application_key(
                 imp.job.apply_url, imp.job.id
             )
             task = runtime.store.create_task(

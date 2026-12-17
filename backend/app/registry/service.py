@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 from backend.app.domain.exceptions import ApplyAgentError, PolicyDeniedError
 from backend.app.persistence.db import SQLiteDatabase
@@ -57,6 +57,21 @@ def normalize_apply_url(url: str, *, allow_loopback: bool = False) -> tuple[str,
     hash_part = f"#{fragment}" if fragment else ""
     normalized = f"{origin}{path}" + (f"?{query_str}" if query_str else "") + hash_part
     return origin, normalized
+
+
+def derive_application_key(apply_url: str, fallback_job_id: str) -> str:
+    """Derive the stable application key shared by task creation and application lists."""
+    parsed = urlsplit(apply_url)
+    qs = parse_qs(parsed.query)
+    if "draft_id" in qs and qs["draft_id"]:
+        return qs["draft_id"][0]
+    if "/forms/standard" in parsed.path:
+        return "std-default"
+    if "/forms/dynamic" in parsed.path:
+        return "dyn-default"
+    if "/forms/multistep" in parsed.path:
+        return "draft-default"
+    return fallback_job_id
 
 
 def build_canonical_job_key(

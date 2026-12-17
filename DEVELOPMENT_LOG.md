@@ -582,3 +582,16 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 新增/定向测试：`test_application_lists.py` 9 passed、`test_chat_commands.py` 61 passed、`test_verification_enhance.py` 5 passed、`test_application_lists + test_chat_commands` 联调复测 70 passed。
   - 桌面端：`npm run typecheck` 通过、`npm run test` **52 passed**（7 个测试文件）、`npm run build` 通过、`npm run test:e2e` 退出码 `0` → **PASS**（`bridge methods=63`，32 步全流程）。
 - **说明与下一步**：图形/滑块验证码仍必须由本人在可见网页中完成；短信验证码由用户本人提供/触发发送，仅用于本次填写，不保存；最终提交仍逐任务人工审核授权。可选后续：桌面端对话指令回执快捷操作、岗位推荐；4 个 worktree 目录暂时保留（`D:\网申助手\wt\*`），确认后可清理。
+
+### 并行开发接手前代码规整与审核（2026-12-17）
+
+- **目的**：并行四线合并完成后，先做低风险去重与模块化整理，避免后续 Agent 工具化建立在重复/耦合代码上。
+- **整理内容**：
+  - 复用 `application_key` 派生逻辑：原先 `api/server.py::_derive_application_key` 与 `tasks/application_lists.py::derive_application_key` 重复实现，现统一收敛到 `registry/service.py::derive_application_key`，创建任务与投递清单共用同一实现；同时清理两个模块的无用 URL 解析导入。
+  - 收敛右侧/浮层人工请求定位逻辑：`api/runtime.py` 新增 `_pending_takeover_target(task_id, request_id, prefer_sms)`，统一 `continue_takeover_from_panel`、`send_verification_code_from_panel`、`submit_verification_code_from_panel` 的 login/captcha 待处理请求筛选；原重复的敏感回答关键词列表提取为 `_SENSITIVE_ANSWER_HINTS`。
+  - 拆分桌面端人工请求卡片：将 `RightPanel.tsx` 中约 280 行的 `PendingRequestCard` 及敏感提示/刷新错误处理抽到独立组件 `apps/desktop/src/components/PendingRequestCard.tsx`，`RightPanel.tsx` 只保留面板编排与对话逻辑，并移除不再使用的导入。
+- **审核结论**：并行合入的投递清单（后端 service/API/迁移、桌面页面与 8 个 IPC）、对话确定性命令（`chat/commands.py`）、验证码发送增强（`send_verification_code_in_page`/浮层/右侧卡片）职责清晰、测试充分，未发现死代码、TODO/FIXME 或重复定义；保留 `wt/*` 已有分支 worktree 待确认后清理。
+- **验证**：
+  - 后端定向回归（`test_verification_enhance + test_human_panel_loop + test_chat_commands + test_application_lists`）→ **78 passed**。
+  - 桌面端：`typecheck` 通过、`vitest` **52 passed**（7 文件）、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`bridge methods=63`，32 步全流程与安全/泄漏审计通过）。
+  - 后端全量测试安排在后续 Agent 工具化改动完成后统一执行（前一并行会话记录为 193 passed, 1 failed，唯一失败为既有 `test_sprint03_eval.py` 历史 `.invalid` 用例）。

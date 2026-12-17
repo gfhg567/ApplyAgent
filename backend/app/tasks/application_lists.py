@@ -17,7 +17,6 @@ from __future__ import annotations
 import threading
 import uuid
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlsplit
 
 from backend.app.domain.exceptions import (
     ApplyAgentError,
@@ -33,27 +32,16 @@ from backend.app.persistence.repositories import (
     TaskRecord,
     TaskStore,
 )
-from backend.app.registry.service import CompanyRegistryService, normalize_apply_url
+from backend.app.registry.service import (
+    CompanyRegistryService,
+    derive_application_key,
+    normalize_apply_url,
+)
 from backend.app.tasks.worker import TaskPoolWorker
 
 _TERMINAL_TASK_STATES = frozenset(
     {TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED}
 )
-
-
-def derive_application_key(apply_url: str, fallback_job_id: str) -> str:
-    """Derive the same application_key used by POST /api/v1/tasks."""
-    parsed = urlsplit(apply_url)
-    qs = parse_qs(parsed.query)
-    if "draft_id" in qs and qs["draft_id"]:
-        return qs["draft_id"][0]
-    if "/forms/standard" in parsed.path:
-        return "std-default"
-    if "/forms/dynamic" in parsed.path:
-        return "dyn-default"
-    if "/forms/multistep" in parsed.path:
-        return "draft-default"
-    return fallback_job_id
 
 
 def _invalid_url_code(exc: ApplyAgentError) -> str:

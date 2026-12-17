@@ -13,7 +13,6 @@ from backend.app.chat.commands import detect_task_command, execute_task_command
 from backend.app.chat.context import build_chat_context_summary
 from backend.app.chat.service import CHAT_SYSTEM_PROMPT, ChatService
 from backend.app.config import AppConfig
-from backend.app.tasks.agent_activity import STATE_LABELS_ZH, build_task_activity
 from backend.app.domain.exceptions import (
     ApplyAgentError,
     InvalidStateTransitionError,
@@ -40,10 +39,28 @@ from backend.app.policy.site_authorization import SiteAuthorizationService
 from backend.app.providers.base import BasePlannerProvider
 from backend.app.providers.settings import LLMSettingsService, LLMTarget
 from backend.app.registry.service import CompanyRegistryService
+from backend.app.tasks.agent_activity import STATE_LABELS_ZH, build_task_activity
 from backend.app.tasks.application_lists import ApplicationListService
 from backend.app.tasks.worker import RunnerFn, TaskPoolWorker
 from backend.app.vault.keyring_store import KeyringStore, VaultKeyManager
 from backend.app.vault.service import PrivateVaultService
+
+
+_SENSITIVE_ANSWER_HINTS = (
+    "password",
+    "密码",
+    "验证码",
+    "captcha",
+    "身份证",
+    "id_number",
+    "手机",
+    "电话",
+    "phone",
+    "银行",
+    "证件",
+    "passport",
+    "ssn",
+)
 
 
 def sms_controls_meta(question_schema: dict[str, Any] | None) -> dict[str, object] | None:
@@ -475,6 +492,31 @@ class AppRuntime:
             retryable=False,
         )
 
+    def _pending_takeover_target(
+        self,
+        task_id: str,
+        *,
+        request_id: str | None = None,
+        prefer_sms: bool = False,
+    ) -> tuple[list[Any], Any | None]:
+        """Return pending login/captcha requests and the one targeted by a panel action."""
+        pending = self.store.list_human_requests(task_id, status="pending")
+        takeover_reqs = [req for req in pending if req.kind in ("login", "captcha")]
+        if request_id is not None:
+            target = next((req for req in takeover_reqs if req.id == request_id), None)
+        elif prefer_sms:
+            target = next(
+                (
+                    req
+                    for req in takeover_reqs
+                    if str((req.question_schema or {}).get("interaction") or "") == "sms_code"
+                ),
+                None,
+            )
+        else:
+            target = takeover_reqs[0] if takeover_reqs else None
+        return takeover_reqs, target
+
     def continue_takeover_from_panel(self, task_id: str) -> dict[str, object]:
         """Confirm manual login/captcha completion from the right chat dock or page overlay."""
         task = self.store.get_task(task_id)
@@ -482,10 +524,7 @@ class AppRuntime:
             raise InvalidStateTransitionError(
                 f"Only 'waiting_human' tasks can continue takeover (actual={task.state.value})"
             )
-        pending = self.store.list_human_requests(task_id, status="pending")
-        takeover_req = next(
-            (req for req in pending if req.kind in ("login", "captcha")), None
-        )
+        _, takeover_req = self._pending_takeover_target(task_id)
         if takeover_req is None:
             raise InvalidStateTransitionError("当前没有待确认的登录或验证码请求")
         resolved, queued = self.store.resolve_human_request(
@@ -547,24 +586,7 @@ class AppRuntime:
                 f"Human request '{request_id}' is not pending (status={target.status})"
             )
         meta = f"{target.field_key} {target.field_label}".lower()
-        sensitive = any(
-            keyword in meta
-            for keyword in (
-                "password",
-                "密码",
-                "验证码",
-                "captcha",
-                "身份证",
-                "id_number",
-                "手机",
-                "电话",
-                "phone",
-                "银行",
-                "证件",
-                "passport",
-                "ssn",
-            )
-        )
+        sensitive = any(keyword in meta for keyword in _SENSITIVE_ANSWER_HINTS)
         sensitivity = SensitivityLevel.PRIVATE if sensitive else SensitivityLevel.PUBLIC
         scope_id = (
             "global"
@@ -625,19 +647,9 @@ class AppRuntime:
             raise InvalidStateTransitionError(
                 "当前任务不在等待你处理的状态，暂时不能发送验证码"
             )
-        pending = self.store.list_human_requests(task_id, status="pending")
-        takeover_reqs = [req for req in pending if req.kind in ("captcha", "login")]
-        if request_id is not None:
-            target = next((req for req in takeover_reqs if req.id == request_id), None)
-        else:
-            target = next(
-                (
-                    req
-                    for req in takeover_reqs
-                    if str((req.question_schema or {}).get("interaction") or "") == "sms_code"
-                ),
-                None,
-            )
+        takeover_reqs, target = self._pending_takeover_target(
+            task_id, request_id=request_id, prefer_sms=True
+        )
         if target is None:
             if request_id is not None or not takeover_reqs:
                 raise InvalidStateTransitionError("当前没有待发送验证码的请求")
@@ -695,16 +707,7 @@ class AppRuntime:
             raise InvalidStateTransitionError(
                 f"Only 'waiting_human' tasks can submit verification codes (actual={task.state.value})"
             )
-        pending = self.store.list_human_requests(task_id, status="pending")
-        target = next(
-            (
-                req
-                for req in pending
-                if (request_id is None or req.id == request_id)
-                and req.kind in ("captcha", "login")
-            ),
-            None,
-        )
+        _, target = self._pending_takeover_target(task_id, request_id=request_id)
         if target is None:
             raise InvalidStateTransitionError("当前没有待提交的验证码请求")
         interaction = str((target.question_schema or {}).get("interaction") or "")
