@@ -186,12 +186,12 @@ function parseProfilePatch(raw: unknown): Record<string, unknown> {
 
 const PROFILE_KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const PROFILE_ENTITY_RE = /^[a-z][a-z0-9_]{0,31}$/;
-const FAMILY_ENTITY_RE = /^family_[0-9]{1,3}$/;
+const DELETABLE_ENTITY_RE = /^(?:family|edu|work|proj|award)_[0-9]{1,3}$/;
 
-function parseFamilyEntityKey(raw: unknown): string {
+function parseDeletableEntityKey(raw: unknown): string {
   const value = V.assertString(raw, 'entityKey', { min: 1, max: 32 });
-  if (!FAMILY_ENTITY_RE.test(value)) {
-    throw new V.BridgeValidationError('entityKey must be a family member key');
+  if (!DELETABLE_ENTITY_RE.test(value)) {
+    throw new V.BridgeValidationError('entityKey must be a deletable profile entry key');
   }
   return value;
 }
@@ -511,10 +511,10 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
     }),
   );
 
-  handle(IPC.profileDeleteFamilyMember, (_e, rawEntityKey) =>
+  handle(IPC.profileDeleteEntity, (_e, rawEntityKey) =>
     wrap(() => {
-      const entityKey = parseFamilyEntityKey(rawEntityKey);
-      return client.request('DELETE', `/api/v1/profile/family/${pathId(entityKey)}`);
+      const entityKey = parseDeletableEntityKey(rawEntityKey);
+      return client.request('DELETE', `/api/v1/profile/entities/${pathId(entityKey)}`);
     }),
   );
 

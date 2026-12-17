@@ -143,10 +143,12 @@ def test_profile_family_member_fields_masked_and_deleted(tmp_path: Path) -> None
         assert "13800001234" not in listed.text
         assert "张建国" not in listed.text
 
-        bad = client.delete("/api/v1/profile/family/bad-entity", headers=headers)
+        bad = client.delete("/api/v1/profile/entities/bad-entity", headers=headers)
         assert bad.status_code == 422
+        bad_self = client.delete("/api/v1/profile/entities/self", headers=headers)
+        assert bad_self.status_code == 422
 
-        deleted = client.delete("/api/v1/profile/family/family_1", headers=headers)
+        deleted = client.delete("/api/v1/profile/entities/family_1", headers=headers)
         assert deleted.status_code == 200
         assert deleted.json() == {"entity_key": "family_1", "deleted": 4}
 

@@ -526,7 +526,7 @@ export function MemoriesPage() {
     <>
       <PageHeader
         title="AI 记忆"
-        subtitle="管理已保存的个人信息、求职偏好和任务中补充的回答；可以搜索、修改、处理重复内容和删除。"
+        subtitle="每次投递中你补充回答的信息会自动记录在这里，后续投递会继续使用，平台会越来越了解你；也可以搜索、修改或删除。"
         actions={
           <>
             <Button
@@ -536,8 +536,8 @@ export function MemoriesPage() {
             >
               刷新
             </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>
-              新建记忆
+            <Button icon={<PlusOutlined />} onClick={() => setCreating(true)}>
+              手动添加
             </Button>
           </>
         }
@@ -623,7 +623,7 @@ export function MemoriesPage() {
                   description={
                     usingSearch
                       ? '没有匹配该关键词的信息'
-                      : '暂无保存的信息。人工回答时选择「长期保存」，或点右上角手动添加。'
+                      : '暂无保存的信息。每次投递中你补充回答后，会自动记录在这里；也可以点右上角手动添加。'
                   }
                 />
               ),

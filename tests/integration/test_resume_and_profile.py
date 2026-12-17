@@ -197,3 +197,69 @@ def test_p02_scanned_pdf_flags_manual_input_without_fabricating_facts(tmp_path: 
     assert rep.created_pending_ids == []
     assert len(rep.parse_result.warnings) >= 1
     assert svc.list_revisions() == []
+
+
+def test_resume_parser_extracts_more_profile_fields_and_multi_entries(tmp_path: Path) -> None:
+    """Common resumes should yield extra personal fields plus multiple project/work/award entries."""
+    _, _, _, _, svc = _make_profile_stack(tmp_path)
+    pdf = _build_synthetic_text_pdf(
+        [
+            "姓名: 林知夏",
+            "性别: 女",
+            "出生日期: 2003-08-11",
+            "政治面貌: 共青团员",
+            "民族: 汉族",
+            "籍贯: 广东汕头",
+            "手机号: 13900001234",
+            "邮箱: lin.zhixia@example.invalid",
+            "求职意向: 后端开发工程师",
+            "期望城市: 深圳",
+            "期望薪资: 15-20K",
+            "可到岗时间: 2027-07",
+            "教育背景",
+            "2021.09-2025.06  星海理工大学  计算机科学与技术  本科（全日制）",
+            "2025.09-2028.06  南湾科技大学  软件工程  硕士",
+            "实习经历",
+            "2024.06-2024.09  某科技公司  后端开发实习生",
+            "负责接口开发与测试自动化。",
+            "项目经历",
+            "2023.03-2024.05  智能问答系统  核心开发者",
+            "负责检索与编排模块。",
+            "2022.09-2022.12  分布式任务调度引擎  后端开发",
+            "实现任务分片与失败重试。",
+            "获奖情况",
+            "2023.10  国家奖学金",
+            "专业技能",
+            "Python / SQL / Git",
+            "兴趣爱好",
+            "篮球、摄影",
+        ]
+    )
+    rep = svc.import_resume_pdf(pdf_bytes=pdf, display_name="rich_resume.pdf")
+    res = rep.parse_result
+    by_key: dict[tuple[str, str], str] = {}
+    for c in res.candidates:
+        by_key.setdefault((c.entity_key, c.field_key), c.value)
+
+    assert by_key[("self", "full_name")] == "林知夏"
+    assert by_key[("self", "gender")] == "女"
+    assert by_key[("self", "birth_date")] == "2003-08-11"
+    assert by_key[("self", "political_status")] == "共青团员"
+    assert by_key[("self", "ethnicity")] == "汉族"
+    assert by_key[("self", "native_place")] == "广东汕头"
+    assert by_key[("self", "expected_salary")] == "15-20K"
+    assert by_key[("self", "available_date")] == "2027-07"
+    assert by_key[("self", "hobbies")] == "篮球、摄影"
+    assert by_key[("self", "skills")] == "Python / SQL / Git"
+    assert by_key[("edu_1", "university")] == "星海理工大学"
+    assert by_key[("edu_1", "major")] == "计算机科学与技术"
+    assert by_key[("edu_1", "degree")] == "本科"
+    assert by_key[("edu_1", "study_form")] == "全日制"
+    assert by_key[("edu_1", "graduation_date")] == "2025-06"
+    assert by_key[("edu_2", "university")] == "南湾科技大学"
+    assert by_key[("edu_2", "degree")] == "硕士"
+    assert "某科技公司" in by_key[("work_1", "work_experience")]
+    assert "智能问答系统" in by_key[("proj_1", "project_experience")]
+    assert "分布式任务调度引擎" in by_key[("proj_2", "project_experience")]
+    assert "国家奖学金" in by_key[("award_1", "award")]
+    assert svc.get_confirmed_value("phone") is None

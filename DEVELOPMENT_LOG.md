@@ -410,3 +410,12 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
 - **桌面端**：`ProfilePage.tsx` 新增「家庭成员」分区：可添加多位、每张卡片填写关系（可下拉选择也可手填）/姓名/工作单位/联系电话，支持删除与修改，全部先暂存、点「保存全部修改」批量生效；公开字段预填，私密字段显示已加密保存且留空表示不修改；保存前校验新成员必须填写关系和姓名（电话、工作单位选填）。新增白名单 IPC `ag:profile.deleteFamilyMember`（通道 41→42，仅允许 `family_<1-3位数字>`）；`display.ts` 新增家庭成员中文标签与分组名，AI 记忆新建下拉过滤家庭成员字段以免重复出现。
 - **验证**：后端 `test_profile_center.py` 新增家庭成员保存/脱敏/删除/明文零泄漏用例；`tests/integration/test_profile_center.py tests/integration/test_vault_profile_memory_e2e.py tests/integration/test_api_rest_and_sse.py` → **7 passed**。桌面 `typecheck` 通过、`vitest` **36 passed**、`build` 通过、Electron E2E 退出码 `0` → **PASS**（新增家庭成员添加→批量保存→界面与接口均脱敏→修改工作单位→删除→确认字段失效流程；`bridge methods=42`；新增截图 `gate-c-02b-family.png`）。
 - **下一步**：继续完整版个人资料中心第二步（多段教育/实习/项目经历按条增删改），再进行面试可用时段与附件上传。
+
+### 简历解析增强 + 个人资料多段经历卡片 + AI 记忆自动积累（2026-12-17）
+
+- **依据**：负责人要求「项目经历和教育经历可以直接从简历中解析出来，其他信息也最好直接从简历解析」，以及「AI 记忆要自动记录每次投递中用户和 AI 对话给的信息，越来越了解用户，而不是都让用户手动增加」。
+- **简历解析增强**（`backend/app/memory/resume_parser.py`）：新增常见个人信息标签解析（性别、出生日期、民族、政治面貌、婚姻状况、籍贯、出生地、国籍、紧急联系人及电话、微信号、通讯地址、期望薪资、可到岗时间、兴趣爱好）；教育字段补充「学校名称/学位/学习形式」别名并支持从教育行提取「全日制/非全日制」；新增「兴趣爱好」分节；多段教育/实习工作/项目/获奖继续按 `edu_N`/`work_N`/`proj_N`/`award_N` 分开解析。仍保持保守策略：不编造缺失日期、不自动确认（上传后点一次「全部确认」写入档案）。
+- **个人档案页重构**（`ProfilePage.tsx`）：单值基本资料保持内联分组（基本信息/联系方式/求职偏好）；新增通用多段卡片 `ENTRY_SECTIONS`（教育经历：学校/专业/学历/学位/学习形式/毕业时间；实习/工作经历；项目/科研经历；获奖情况；家庭成员），简历解析确认后的多段内容自动出现在对应卡片，可直接编辑、新增、删除并随「保存全部修改」批量生效；旧版 self 教育字段自动并入首张教育卡片；私密字段（家庭成员姓名/电话）继续加密且不回显。删除接口由家庭成员专用通用化为 `DELETE /api/v1/profile/entities/{entity_key}`（仅允许 `family|edu|work|proj|award` + 1-3 位数字），IPC 白名单方法相应改为 `deleteProfileEntity`（通道数仍为 42）。
+- **AI 记忆自动积累**（`HumanReviewPage.tsx`、`MemoriesPage.tsx`、`WorkbenchPage.tsx`）：人工补充回答默认 `remember_scope=profile`，自动记入 AI 记忆并在后续投递自动复用；界面改为「这条回答会自动记入 AI 记忆，后续投递遇到同类问题会直接复用」并提供「仅用于本次投递，不要记住」勾选项（不再要求用户手动选择长期保存）；AI 记忆页文案说明自动积累，手动入口改为次按钮「手动添加」；README 同步更新。
+- **验证**：后端 `tests/integration/test_resume_and_profile.py tests/integration/test_profile_center.py tests/integration/test_vault_profile_memory_e2e.py tests/integration/test_api_rest_and_sse.py` → **11 passed**（新增 `test_resume_parser_extracts_more_profile_fields_and_multi_entries` 覆盖性别/政治面貌/期望薪资/可到岗时间/学习形式/兴趣爱好及多段教育、多段项目、实习、获奖解析；删除接口同时校验非法实体与 `self` 被拒绝）；桌面 `typecheck` 通过、`vitest` **36 passed**、`build` 通过、Electron E2E 退出码 `0` → **PASS**（新增断言：确认简历后个人档案教育经历卡片出现 `edu_1`/`edu_2` 且学校解析正确；人工补充默认自动记忆且文案含「自动记入 AI 记忆」；`bridge methods=42`；家庭成员增删改查与记忆 CRUD/复用全流程保持通过）。
+- **说明与下一步**：已上传过简历的用户重新上传同一份简历并点「全部确认」即可补齐新增解析字段（不覆盖已有确认值）；后续继续做面试可用时段、其他附件上传与多任务并发。

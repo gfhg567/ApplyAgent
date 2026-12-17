@@ -101,7 +101,7 @@ export function WorkbenchPage() {
       desc:
         memories.length > 0
           ? `已保存 ${memories.length} 条常用信息，可在后续任务中复用`
-          : '暂无保存的信息，人工补充时选择「长期保存」即可自动记住',
+          : '暂无保存的信息，投递中补充回答后会自动记住',
       link: 'memories',
       linkText: '管理已保存信息',
     },

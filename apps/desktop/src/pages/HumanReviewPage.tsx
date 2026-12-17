@@ -6,7 +6,6 @@ import {
   Checkbox,
   Empty,
   Input,
-  Radio,
   Select,
   Skeleton,
   Table,
@@ -48,12 +47,6 @@ import {
 } from '../utils/format';
 import { displayValue, fieldLabel } from '../utils/display';
 
-const SCOPE_HINTS: Record<RememberScope, string> = {
-  task_only: '仅用于当前任务，不保存到长期信息。',
-  job_scope: '仅当前岗位后续沿用，不影响其他岗位。',
-  profile: '保存到个人资料，后续任务会自动复用这条信息。',
-};
-
 function text(value: unknown, fallback = '—'): string {
   if (typeof value === 'string') return value || fallback;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
@@ -70,7 +63,7 @@ function RequestAnswerCard({
   const { message } = App.useApp();
   const qc = useQueryClient();
   const [answer, setAnswer] = useState('');
-  const [scope, setScope] = useState<RememberScope>('task_only');
+  const [onlyThisTask, setOnlyThisTask] = useState(false);
   const [sensitivity, setSensitivity] = useState<SensitivityLevel>('public');
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -84,10 +77,11 @@ function RequestAnswerCard({
     setSubmitting(true);
     setErrorText(null);
     try {
+      const rememberScope: RememberScope = onlyThisTask ? 'task_only' : 'profile';
       const payload = {
         request_id: request.request_id,
         answer: trimmed,
-        remember_scope: scope,
+        remember_scope: rememberScope,
         sensitivity,
         expected_revision: task.revision,
       };
@@ -172,19 +166,17 @@ function RequestAnswerCard({
 
       <div className="ag-inline-fields" style={{ marginBottom: 12 }}>
         <div className="ag-field-block">
-          <label>以后是否复用</label>
-          <Radio.Group
-            value={scope}
-            onChange={(event) => setScope(event.target.value as RememberScope)}
-            optionType="button"
-            buttonStyle="solid"
-            size="small"
+          <label>自动记忆</label>
+          <div className="ag-hint">
+            这条回答会自动记入 AI 记忆，后续投递遇到同类问题会直接复用，可在「AI 记忆」里查看或修改。
+          </div>
+          <Checkbox
+            checked={onlyThisTask}
+            onChange={(event) => setOnlyThisTask(event.target.checked)}
+            style={{ marginTop: 6 }}
           >
-            <Radio.Button value="task_only">仅本次任务</Radio.Button>
-            <Radio.Button value="job_scope">仅当前岗位</Radio.Button>
-            <Radio.Button value="profile">长期保存</Radio.Button>
-          </Radio.Group>
-          <div className="ag-hint">{SCOPE_HINTS[scope]}</div>
+            仅用于本次投递，不要记住
+          </Checkbox>
         </div>
         <div className="ag-field-block" style={{ maxWidth: 230 }}>
           <label>保存方式</label>

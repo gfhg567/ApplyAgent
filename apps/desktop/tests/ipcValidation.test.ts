@@ -307,8 +307,8 @@ describe('IPC malicious / out-of-range / oversized input rejection', () => {
       mimeType: 'image/png',
       bytes: new Uint8Array(0),
     });
-    for (const bad of ['../evil', 'family_x', 'family_', 'family_1234', 'FAMILY_1', 'self', '', 123, null, ['family_1'], {}]) {
-      await expectInvalid(h, IPC.profileDeleteFamilyMember, bad);
+    for (const bad of ['../evil', 'family_x', 'family_', 'family_1234', 'FAMILY_1', 'self', 'other_1', '', 123, null, ['family_1'], {}]) {
+      await expectInvalid(h, IPC.profileDeleteEntity, bad);
     }
 
     // registry
@@ -520,10 +520,15 @@ describe('IPC valid request mapping and envelope hygiene', () => {
       opts: { body: { expected_revision: 2, value: '云原生后端' } },
     });
 
-    await h.invoke(IPC.profileDeleteFamilyMember, 'family_12');
+    await h.invoke(IPC.profileDeleteEntity, 'family_12');
     expect(h.calls.at(-1)).toMatchObject({
       method: 'DELETE',
-      path: '/api/v1/profile/family/family_12',
+      path: '/api/v1/profile/entities/family_12',
+    });
+    await h.invoke(IPC.profileDeleteEntity, 'proj_2');
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'DELETE',
+      path: '/api/v1/profile/entities/proj_2',
     });
 
     await h.invoke(IPC.tasksList, { state: 'review', limit: 10, cursor: null });

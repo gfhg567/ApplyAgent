@@ -389,7 +389,7 @@ try {
       security.bridgeKeys.includes('testLlmConnection') &&
       security.bridgeKeys.includes('upsertProfileField') &&
       security.bridgeKeys.includes('uploadProfilePhoto') &&
-      security.bridgeKeys.includes('deleteFamilyMember') &&
+      security.bridgeKeys.includes('deleteProfileEntity') &&
       security.bridgeKeys.includes('startTaskEvents') &&
       security.bridgeKeys.includes('continueTakeover') &&
       security.bridgeKeys.includes('openTakeoverWindow') &&
@@ -627,6 +627,16 @@ try {
   await prefInput.waitFor({ timeout: 15000 });
   const profileText = await window.locator('.ag-center-scroll').innerText();
   assert(profileText.includes('已加密保存'), 'private/secret profile fields must be hidden');
+  await window
+    .locator('[data-testid="profile-education-section"] [data-entry-key="edu_1"]')
+    .waitFor({ timeout: 10000 });
+  await window
+    .locator('[data-testid="profile-education-section"] [data-entry-key="edu_2"]')
+    .waitFor({ timeout: 10000 });
+  const edu1School = await window
+    .locator('[data-entry-key="edu_1"] [data-entry-field="university"] input')
+    .inputValue();
+  assert(edu1School.includes('星海理工大学'), `resume education not parsed into profile: ${edu1School}`);
   await assertNoCanary(window, 'profile page');
 
   const externalPatch = await window.evaluate(async () => {
@@ -835,7 +845,8 @@ try {
     `unexpected pending request: ${cardText.slice(0, 120)}`,
   );
   await answerCard.locator('textarea').fill('2027-03-01');
-  await answerCard.getByText('长期保存', { exact: true }).click();
+  const answerText = await answerCard.innerText();
+  assert(answerText.includes('自动记入 AI 记忆'), 'answer card should explain automatic memory');
   await assertNoCanary(window, 'human answer page');
   await capture(window, 'gate-c-03-human-answer.png');
   await answerCard.getByRole('button', { name: '提交回答并继续' }).click();
@@ -1014,7 +1025,7 @@ try {
   logStep('FTS5 memory search worked', '可到岗时间 memory found by value');
 
   // Create memory
-  await window.getByRole('button', { name: '新建记忆' }).click();
+  await window.getByRole('button', { name: '手动添加' }).click();
   const newMemModal = window.locator('.ant-modal-content');
   await newMemModal.waitFor({ timeout: 10000 });
   await pickMemoryName(window, newMemModal, '兴趣爱好');
@@ -1056,7 +1067,7 @@ try {
   logStep('memory CRUD worked via GUI', 'created, FTS-searched, edited and deleted');
 
   // Conflict creation + keep-old resolution
-  await window.getByRole('button', { name: '新建记忆' }).click();
+  await window.getByRole('button', { name: '手动添加' }).click();
   const conflictModal1 = window.locator('.ant-modal-content');
   await conflictModal1.waitFor({ timeout: 10000 });
   await pickMemoryName(window, conflictModal1, '意向城市');
@@ -1065,7 +1076,7 @@ try {
   await conflictModal1.waitFor({ state: 'detached', timeout: 10000 });
   await window.locator('.ant-table-row').filter({ hasText: '意向城市' }).first().waitFor({ timeout: 10000 });
 
-  await window.getByRole('button', { name: '新建记忆' }).click();
+  await window.getByRole('button', { name: '手动添加' }).click();
   const conflictModal2 = window.locator('.ant-modal-content');
   await conflictModal2.waitFor({ timeout: 10000 });
   await pickMemoryName(window, conflictModal2, '意向城市');

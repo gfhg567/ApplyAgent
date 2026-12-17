@@ -616,9 +616,9 @@ def create_app(
             "sensitivity": rev.sensitivity.value,
         }
 
-    @app.delete("/api/v1/profile/family/{entity_key}")
-    def delete_profile_family_member(
-        entity_key: str = PathParam(pattern=r"^family_[0-9]{1,3}$"),
+    @app.delete("/api/v1/profile/entities/{entity_key}")
+    def delete_profile_entity(
+        entity_key: str = PathParam(pattern=r"^(?:family|edu|work|proj|award)_[0-9]{1,3}$"),
     ):
         deleted = runtime.profile.delete_entity(entity_key)
         return {"entity_key": entity_key, "deleted": deleted}

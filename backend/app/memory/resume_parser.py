@@ -51,12 +51,53 @@ _SIMPLE_LINE_PATTERNS: list[tuple[str, re.Pattern[str], SensitivityLevel]] = [
         _label_pattern(r"自我评价|个人简介|个人总结|自我介绍|Summary"),
         SensitivityLevel.PUBLIC,
     ),
+    ("gender", _label_pattern(r"性别|Gender"), SensitivityLevel.PUBLIC),
+    (
+        "birth_date",
+        _label_pattern(r"出生日期|出生年月|出生年份|生日|Date\s*of\s*Birth"),
+        SensitivityLevel.PUBLIC,
+    ),
+    ("ethnicity", _label_pattern(r"民族|Ethnicity"), SensitivityLevel.PUBLIC),
+    ("political_status", _label_pattern(r"政治面貌|Political\s*Status"), SensitivityLevel.PUBLIC),
+    ("marital_status", _label_pattern(r"婚姻状况|婚姻状态|婚否|Marital\s*Status"), SensitivityLevel.PUBLIC),
+    ("native_place", _label_pattern(r"籍贯|Native\s*Place"), SensitivityLevel.PUBLIC),
+    ("birth_place", _label_pattern(r"出生地|Birth\s*Place"), SensitivityLevel.PUBLIC),
+    ("nationality", _label_pattern(r"国籍|Nationality"), SensitivityLevel.PUBLIC),
+    (
+        "emergency_contact_phone",
+        _label_pattern(r"紧急联系电话|紧急联系人电话|紧急联系人手机"),
+        SensitivityLevel.PRIVATE,
+    ),
+    (
+        "emergency_contact_name",
+        _label_pattern(r"紧急联系人|Emergency\s*Contact"),
+        SensitivityLevel.PRIVATE,
+    ),
+    ("wechat", _label_pattern(r"微信号|微信|WeChat"), SensitivityLevel.PRIVATE),
+    (
+        "address",
+        _label_pattern(r"通讯地址|联系地址|现居住地|居住地址|家庭住址|地址|Address"),
+        SensitivityLevel.PUBLIC,
+    ),
+    (
+        "expected_salary",
+        _label_pattern(r"期望薪资|期望薪酬|期望月薪|期望年薪|薪资要求"),
+        SensitivityLevel.PUBLIC,
+    ),
+    (
+        "available_date",
+        _label_pattern(r"可到岗时间|到岗时间|预计到岗时间|最快到岗时间|可实习时间"),
+        SensitivityLevel.PUBLIC,
+    ),
+    ("hobbies", _label_pattern(r"兴趣爱好|爱好|Hobbies|Interests"), SensitivityLevel.PUBLIC),
 ]
 
 _EDU_FIELD_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("university", _label_pattern(r"毕业院校|学校|院校|University")),
-    ("major", _label_pattern(r"专业|Major")),
+    ("university", _label_pattern(r"毕业院校|学校名称|学校|院校|就读学校|就读院校|University")),
+    ("major", _label_pattern(r"专业名称|专业|Major")),
     ("degree", _label_pattern(r"最高学历|学历|Degree")),
+    ("academic_degree", _label_pattern(r"所获学位|最高学位|学位|Academic\s*Degree")),
+    ("study_form", _label_pattern(r"学习形式|培养方式|Study\s*Form")),
     ("graduation_date", _label_pattern(r"毕业时间|毕业年月|Graduation\s*Date")),
 ]
 
@@ -108,13 +149,13 @@ _HEADING_ALIASES: dict[str, tuple[str, ...]] = {
     "award": ("获奖情况", "获奖经历", "奖项荣誉", "荣誉奖项", "awards", "honors"),
     "summary": ("自我评价", "个人总结", "个人简介", "自我介绍", "summary", "aboutme"),
     "skills": ("专业技能", "技能特长", "技能清单", "个人技能", "技能", "skills"),
+    "hobbies": ("兴趣爱好", "爱好", "hobbies", "interests"),
     "other": (
         "校园经历",
         "社会实践",
         "证书",
         "资格证书",
         "语言能力",
-        "兴趣爱好",
         "其他信息",
         "其他",
         "basicinfo",
@@ -306,6 +347,11 @@ def _parse_education_line(line: str) -> dict[str, str]:
         parsed["degree"] = degree_match.group(1)
         remainder = remainder.replace(degree_match.group(0), " ", 1)
 
+    study_form_match = re.search(r"(全日制|非全日制|自考|成人教育|网络教育)", remainder)
+    if study_form_match:
+        parsed["study_form"] = study_form_match.group(1)
+        remainder = remainder.replace(study_form_match.group(0), " ", 1)
+
     cleaned = _GPA_RE.sub(" ", remainder)
     tokens = [tok.strip(" ,，;；:：()（）[]【】-–—") for tok in re.split(r"\s+", cleaned)]
     tokens = [tok for tok in tokens if len(tok) >= 2 and not re.fullmatch(r"[\d.\-]+", tok)]
@@ -337,6 +383,16 @@ def _flush_section(state: _ParseState) -> None:
             entity_key="self",
             field_key="skills",
             value="；".join(lines)[:1000],
+            sensitivity=SensitivityLevel.PUBLIC,
+            page_number=page,
+            evidence_snippet=lines[0],
+        )
+        return
+    if section == "hobbies":
+        state.add(
+            entity_key="self",
+            field_key="hobbies",
+            value="；".join(lines)[:500],
             sensitivity=SensitivityLevel.PUBLIC,
             page_number=page,
             evidence_snippet=lines[0],
@@ -634,7 +690,7 @@ def parse_pdf_resume(pdf_bytes: bytes) -> ResumeParseResult:
                 continue
 
             # 7. Buffer narrative sections until the next heading
-            if state.section in ("work", "project", "award", "summary", "skills"):
+            if state.section in ("work", "project", "award", "summary", "skills", "hobbies"):
                 state.section_lines.append(line)
                 continue
 
