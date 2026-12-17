@@ -34,7 +34,7 @@ const DEFAULT_FORM: FormState = {
 const MODE_OPTIONS: Array<{ value: LLMMode; label: string; desc: string }> = [
   { value: 'off', label: '未启用', desc: '只使用固定规则填表，不调用任何大模型' },
   { value: 'local', label: '本地模型', desc: 'Ollama / LM Studio，免费离线，资料不出本机' },
-  { value: 'cloud', label: '云端 API', desc: '千问等 OpenAI 兼容服务，推理更强' },
+  { value: 'cloud', label: '云端 API', desc: '千问等云端大模型服务，推理更强' },
   { value: 'hybrid', label: '本地优先 + 云端兜底', desc: '日常走本地；本地失败或不确定时再调云端' },
 ];
 
@@ -292,7 +292,7 @@ export function SettingsPage() {
 
             <div className="ag-panel" style={{ flex: 1 }}>
               <div className="ag-panel-head">
-                <h2 className="ag-panel-title">云端 API（OpenAI 兼容）</h2>
+                <h2 className="ag-panel-title">云端大模型服务</h2>
                 <Tag bordered={false} color={hasCloudKey ? 'blue' : undefined}>
                   {hasCloudKey ? '已保存 API Key' : '未配置 Key'}
                 </Tag>
@@ -350,7 +350,7 @@ export function SettingsPage() {
                   </Checkbox>
                 ) : null}
                 <div className="ag-hint" style={{ marginTop: 10 }}>
-                  千问 AI 平台新用户通常有免费额度（需实名，具体以平台当前规则为准）；也可以换成其他 OpenAI 兼容服务。只有脱敏后的页面和资料引用会发送给模型。
+                  千问 AI 平台新用户通常有免费额度（需实名，具体以平台当前规则为准）；也可以换成其他兼容的大模型服务。只有去除隐私信息后的页面和资料内容会发送给模型。
                 </div>
                 <Button
                   icon={<ApiOutlined />}
@@ -367,7 +367,7 @@ export function SettingsPage() {
           </div>
 
           <div className="ag-hint" style={{ marginTop: 14 }}>
-            安全说明：API Key 使用本机加密存储，不写入任务记录、日志或页面；模型输出仍受严格动作白名单约束，不能直接提交申请或读取私密信息。
+            安全说明：API Key 使用本机加密存储，不写入任务记录、日志或页面；模型只能在允许范围内协助填表，不能直接提交申请或读取私密信息。
           </div>
         </>
       )}

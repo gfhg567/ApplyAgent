@@ -214,6 +214,35 @@ async function pickResumeInDialog(window, dialog) {
   await option.click();
 }
 
+async function pickMemoryName(window, modal, label) {
+  const input = modal.locator('#memory-new-key');
+  await input.click();
+  await input.fill(label);
+  await window.waitForFunction(
+    (target) => {
+      const dropdown = document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden)');
+      if (!dropdown) return false;
+      const options = [...dropdown.querySelectorAll('.ant-select-item-option')];
+      return options.length === 1 && options[0].textContent?.trim() === target;
+    },
+    label,
+    { timeout: 10000 },
+  );
+  await window
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+    .filter({ hasText: label })
+    .first()
+    .click();
+  await modal
+    .locator('.ant-select-selection-item')
+    .filter({ hasText: label })
+    .waitFor({ timeout: 10000 });
+  await window
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden)')
+    .waitFor({ state: 'hidden', timeout: 10000 })
+    .catch(() => {});
+}
+
 async function fillMultistepDemo(window, dialog, applyUrl) {
   await dialog.getByRole('button', { name: '多步草稿表单' }).click();
   await dialog.locator('#apply_url').fill(applyUrl);
@@ -285,7 +314,7 @@ try {
   await window.waitForFunction(
     () => {
       const el = document.querySelector('[data-testid="runtime-status"]');
-      return Boolean(el && el.textContent && el.textContent.includes('Worker 运行中'));
+      return Boolean(el && el.textContent && el.textContent.includes('自动执行服务运行中'));
     },
     null,
     { timeout: 45000 },
@@ -601,7 +630,7 @@ try {
 
   await prefInput.fill('杭州');
   await window.getByRole('button', { name: /保存全部修改/ }).click();
-  await window.locator('.ant-alert-message', { hasText: '版本冲突' }).waitFor({ timeout: 10000 });
+  await window.locator('.ant-alert-message', { hasText: '刚在别处被更新' }).waitFor({ timeout: 10000 });
   await window.waitForFunction(
     () => {
       const input = document.querySelector('[data-field-key="preferred_city"] input');
@@ -858,9 +887,10 @@ try {
 
   // --- 8) Memories page: saved answer, FTS search, CRUD, conflict resolution ---
   await navTo(window, 'memories', 'AI 记忆');
-  await window.getByText('available_date').first().waitFor({ timeout: 15000 });
+  await window.getByText('可到岗时间').first().waitFor({ timeout: 15000 });
   const memText = await window.locator('.ag-center-scroll').innerText();
   assert(memText.includes('2027-03-01'), 'remembered human answer not visible in memories');
+  assert(!memText.includes('available_date'), 'raw memory key leaked to memories page');
   await assertNoCanary(window, 'memories page');
   await capture(window, 'gate-c-07-memories.png');
 
@@ -868,36 +898,36 @@ try {
   await searchInput.fill('2027-03-01');
   await searchInput.press('Enter');
   await window.getByText(/搜索「2027-03-01」命中/).first().waitFor({ timeout: 10000 });
-  await window.locator('.ant-table-row').filter({ hasText: 'available_date' }).waitFor({ timeout: 10000 });
+  await window.locator('.ant-table-row').filter({ hasText: '可到岗时间' }).waitFor({ timeout: 10000 });
   await searchInput.fill('');
   await window.waitForFunction(() => document.body.innerText.includes('第 1 页'), null, {
     timeout: 10000,
   });
-  logStep('FTS5 memory search worked', 'available_date memory found by value');
+  logStep('FTS5 memory search worked', '可到岗时间 memory found by value');
 
   // Create memory
   await window.getByRole('button', { name: '新建记忆' }).click();
   const newMemModal = window.locator('.ant-modal-content');
   await newMemModal.waitFor({ timeout: 10000 });
-  await newMemModal.locator('#memory-new-key').fill('self_intro');
+  await pickMemoryName(window, newMemModal, '兴趣爱好');
   await newMemModal.locator('#memory-new-value').fill('熟悉分布式系统与高并发后端');
   await newMemModal.getByRole('button', { name: '保存记忆' }).click();
   await newMemModal.waitFor({ state: 'detached', timeout: 10000 });
-  const selfIntroRow = window.locator('.ant-table-row').filter({ hasText: 'self_intro' });
-  await selfIntroRow.waitFor({ timeout: 10000 });
+  const hobbyRow = window.locator('.ant-table-row').filter({ hasText: '兴趣爱好' });
+  await hobbyRow.waitFor({ timeout: 10000 });
 
   // Search (FTS) then clear
   await searchInput.fill('分布式');
   await searchInput.press('Enter');
   await window.getByText(/搜索「分布式」命中/).first().waitFor({ timeout: 10000 });
-  await window.locator('.ant-table-row').filter({ hasText: 'self_intro' }).waitFor({ timeout: 10000 });
+  await window.locator('.ant-table-row').filter({ hasText: '兴趣爱好' }).waitFor({ timeout: 10000 });
   await searchInput.fill('');
   await window.waitForFunction(() => document.body.innerText.includes('第 1 页'), null, {
     timeout: 10000,
   });
 
   // Edit memory
-  await window.locator('.ant-table-row').filter({ hasText: 'self_intro' }).getByRole('button', { name: /编\s*辑/ }).click();
+  await window.locator('.ant-table-row').filter({ hasText: '兴趣爱好' }).getByRole('button', { name: /编\s*辑/ }).click();
   const editMemModal = window.locator('.ant-modal-content');
   await editMemModal.waitFor({ timeout: 10000 });
   await editMemModal.locator('#memory-edit-value').fill('熟悉分布式系统与云原生后端');
@@ -905,14 +935,14 @@ try {
   await editMemModal.waitFor({ state: 'detached', timeout: 10000 });
   await window
     .locator('.ant-table-row')
-    .filter({ hasText: 'self_intro' })
+    .filter({ hasText: '兴趣爱好' })
     .filter({ hasText: '云原生后端' })
     .waitFor({ timeout: 10000 });
 
   // Delete memory
-  await window.locator('.ant-table-row').filter({ hasText: 'self_intro' }).getByRole('button', { name: /删\s*除/ }).click();
+  await window.locator('.ant-table-row').filter({ hasText: '兴趣爱好' }).getByRole('button', { name: /删\s*除/ }).click();
   await window.getByRole('button', { name: '确认删除' }).click();
-  await window.waitForFunction(() => !document.body.innerText.includes('self_intro'), null, {
+  await window.waitForFunction(() => !document.body.innerText.includes('兴趣爱好'), null, {
     timeout: 10000,
   });
   logStep('memory CRUD worked via GUI', 'created, FTS-searched, edited and deleted');
@@ -921,16 +951,16 @@ try {
   await window.getByRole('button', { name: '新建记忆' }).click();
   const conflictModal1 = window.locator('.ant-modal-content');
   await conflictModal1.waitFor({ timeout: 10000 });
-  await conflictModal1.locator('#memory-new-key').fill('preferred_city');
+  await pickMemoryName(window, conflictModal1, '意向城市');
   await conflictModal1.locator('#memory-new-value').fill('上海');
   await conflictModal1.getByRole('button', { name: '保存记忆' }).click();
   await conflictModal1.waitFor({ state: 'detached', timeout: 10000 });
-  await window.locator('.ant-table-row').filter({ hasText: 'preferred_city' }).first().waitFor({ timeout: 10000 });
+  await window.locator('.ant-table-row').filter({ hasText: '意向城市' }).first().waitFor({ timeout: 10000 });
 
   await window.getByRole('button', { name: '新建记忆' }).click();
   const conflictModal2 = window.locator('.ant-modal-content');
   await conflictModal2.waitFor({ timeout: 10000 });
-  await conflictModal2.locator('#memory-new-key').fill('preferred_city');
+  await pickMemoryName(window, conflictModal2, '意向城市');
   await conflictModal2.locator('#memory-new-value').fill('北京');
   await conflictModal2.getByRole('button', { name: '保存记忆' }).click();
   await conflictModal2.waitFor({ state: 'detached', timeout: 10000 });

@@ -101,12 +101,59 @@ export const EVENT_TYPE_LABELS: Record<string, string> = {
   'action.failed': '动作失败',
   'human.requested': '请求人工补充',
   'human.resolved': '人工请求已处理',
+  'memory.updated': '已保存的信息有更新',
   'review.ready': '提交前确认清单已生成',
   'review.invalidated': '提交前确认已失效',
-  'submission.intent': '提交意图已持久化',
+  'submission.intent': '提交意图已保存',
   'submission.verified': '提交结果已核验',
-  'submission.unknown': '提交结果未知（待核验）',
+  'submission.unknown': '提交结果待确认',
 };
+
+const OPERATION_LABELS: Record<string, string> = {
+  navigate: '打开页面',
+  fill: '填写内容',
+  select: '选择选项',
+  click: '点击操作',
+  upload: '上传附件',
+  scroll: '滚动页面',
+  observe: '查看页面',
+};
+
+const ACTION_STATUS_LABELS: Record<string, string> = {
+  verified: '已完成',
+  failed: '未成功',
+  denied: '被安全策略拦截',
+  ok: '已完成',
+  intent: '进行中',
+};
+
+const REVIEW_STATUS_LABELS: Record<string, string> = {
+  pending: '待你确认',
+  approved: '已确认',
+  invalid: '已失效',
+  consumed: '已提交',
+};
+
+const REVIEW_REASON_LABELS: Record<string, string> = {
+  superseded_by_new_review: '页面内容有更新，需要重新确认',
+  expired: '确认已超时，需要重新确认',
+  requeued_for_review: '任务返回后需要重新确认',
+  digest_changed: '页面内容发生变化，需要重新确认',
+};
+
+const SUBMISSION_STATUS_LABELS: Record<string, string> = {
+  verified_success: '提交成功',
+  verified_failure: '未提交成功',
+  unknown: '提交结果待确认',
+  verified: '已确认',
+  intent: '提交中',
+  failed: '未成功',
+};
+
+export function reviewStatusLabel(status: string | null | undefined): string {
+  if (!status) return '暂无';
+  return REVIEW_STATUS_LABELS[status] ?? '已更新';
+}
 
 export function eventLabel(type: string): string {
   return EVENT_TYPE_LABELS[type] ?? type;
@@ -147,41 +194,38 @@ export function describeEvent(frame: TaskEventFrame): string {
     const rawKey = readStr(p, 'field_key');
     const label = readStr(p, 'field_label') ?? (rawKey ? displayFieldLabel(rawKey) : null);
     const required = p.required === true ? '必填' : null;
-    if (label) return [label, required, readStr(p, 'remember_scope')].filter(Boolean).join(' · ');
+    const scope = readStr(p, 'remember_scope');
+    const scopeLabel = scope ? REMEMBER_SCOPE_LABELS[scope] ?? null : null;
+    const parts = [label, required, scopeLabel].filter(Boolean);
+    return parts.length > 0 ? parts.join(' · ') : '请求人工协助';
   }
   if (event === 'submission.unknown') {
-    return `状态 ${readStr(p, 'status') ?? 'unknown'} · 已进入待核验，不会自动重提`;
+    return '提交结果暂时无法确认，已进入待核验，不会自动重复提交';
   }
   if (event === 'submission.verified') {
     const receipt = readStr(p, 'receipt_id');
-    return receipt ? `回执 ${receipt}` : `状态 ${readStr(p, 'status') ?? 'verified'}`;
+    return receipt ? `提交回执 ${receipt}` : '已确认提交结果';
   }
   if (event.startsWith('action.')) {
-    const action = readStr(p, 'action_type') ?? readStr(p, 'tool') ?? readStr(p, 'field_key');
+    const key = readStr(p, 'field_key');
+    const op = readStr(p, 'operation') ?? readStr(p, 'action_type') ?? readStr(p, 'tool');
+    const action = op ? OPERATION_LABELS[op] ?? '执行操作' : key ? displayFieldLabel(key) : null;
     const status = readStr(p, 'status');
-    const parts = [action, status].filter(Boolean);
-    if (parts.length) return parts.join(' · ');
+    const statusLabel = status ? ACTION_STATUS_LABELS[status] ?? null : null;
+    const parts = [action, statusLabel].filter(Boolean);
+    if (parts.length > 0) return parts.join(' · ');
+    return event === 'action.started' ? '开始执行' : '操作已记录';
   }
   if (event.startsWith('review.')) {
-    const status = readStr(p, 'status');
     const reason = readStr(p, 'reason');
-    if (status || reason) return [status, reason].filter(Boolean).join(' · ');
+    if (reason) return REVIEW_REASON_LABELS[reason] ?? '提交前确认已更新，请重新确认';
+    return event === 'review.ready' ? '提交前确认清单已生成' : '提交前确认状态已更新';
   }
   if (event.startsWith('submission.')) {
     const status = readStr(p, 'status');
-    if (status) return `状态 ${status}`;
+    return status ? SUBMISSION_STATUS_LABELS[status] ?? '提交状态已更新' : '提交状态已更新';
   }
-  const keys = Object.keys(p);
-  if (keys.length === 0) return '—';
-  const preview = keys
-    .slice(0, 3)
-    .map((k) => {
-      const v = p[k];
-      const s = typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : '';
-      return s ? `${k}=${s}` : k;
-    })
-    .join(' · ');
-  return preview;
+  return '—';
 }
 
 export function taskAttentionReason(state: TaskState): string | null {

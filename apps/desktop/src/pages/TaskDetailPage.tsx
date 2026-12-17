@@ -25,6 +25,7 @@ import {
   FORM_TYPE_LABELS,
   formatDateTime,
   REMEMBER_SCOPE_LABELS,
+  reviewStatusLabel,
   shortId,
 } from '../utils/format';
 import { fieldLabel } from '../utils/display';
@@ -231,8 +232,8 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
           type="error"
           showIcon
           style={{ marginBottom: 14 }}
-          message={`任务错误码：${task.error_code}`}
-          description="请查看下方事件时间线定位失败原因；若涉及提交结果未知，系统禁止自动重提，请使用只读核验确认结果。"
+          message="任务执行遇到问题"
+          description="请查看下方执行记录了解具体原因；如果提交结果暂时无法确认，系统不会自动重复提交，请使用只读核验确认结果。"
         />
       ) : null}
 
@@ -241,7 +242,6 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
           <h2 className="ag-panel-title">任务概览</h2>
           <span className="ag-panel-meta">
             <StateTag state={task.state} />
-            <span className="ag-mono">rev {task.revision}</span>
           </span>
         </div>
         <div className="ag-panel-body">
@@ -260,46 +260,19 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
               }
             />
             <DetailItem
-              label="任务版本"
-              value={<span className="ag-mono">r{task.revision}</span>}
+              label="表单类型"
+              value={FORM_TYPE_LABELS[task.form_type] ?? '网页表单'}
+            />
+            <DetailItem label="目标网站" value={task.allowed_origin} />
+            <DetailItem label="待处理事项" value={`${task.pending_request_count} 项`} />
+            <DetailItem
+              label="最新确认"
+              value={reviewStatusLabel(task.latest_review_status)}
             />
             <DetailItem
-              label="表单形态"
-              value={FORM_TYPE_LABELS[task.form_type] ?? task.form_type}
-            />
-            <DetailItem
-              label="允许域名"
-              value={<span className="ag-mono">{task.allowed_origin}</span>}
-            />
-            <DetailItem
-              label="最近事件"
-              value={<span className="ag-mono">#{task.last_event_id}</span>}
-            />
-            <DetailItem label="待处理请求" value={`${task.pending_request_count} 项`} />
-            <DetailItem
-              label="最新审核"
-              value={
-                task.latest_review_status
-                  ? `${task.latest_review_status} · ${shortId(task.latest_review_id ?? '')}`
-                  : '暂无'
-              }
-            />
-            <DetailItem
-              label="简历版本"
-              value={<span className="ag-mono">{task.resume_version_id}</span>}
-            />
-            <DetailItem
-              label="任务 ID"
+              label="任务编号"
               wide
               value={<span className="ag-mono">{task.task_id}</span>}
-            />
-            <DetailItem
-              label="Checkpoint"
-              value={
-                <span className="ag-mono">
-                  {task.checkpoint_ref ? shortId(task.checkpoint_ref, 10) : '—'}
-                </span>
-              }
             />
             <DetailItem label="创建时间" value={formatDateTime(task.created_at)} />
             <DetailItem label="最近更新" value={formatDateTime(task.updated_at)} />
@@ -310,22 +283,20 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
       <div className="ag-section-stack">
         <div className="ag-panel">
           <div className="ag-panel-head">
-            <h2 className="ag-panel-title">实时事件</h2>
+            <h2 className="ag-panel-title">执行记录</h2>
             <span className="ag-panel-meta">
               <StreamStatusPill status={stream.status} reconnects={stream.reconnects} />
-              <span className="ag-mono">
-                游标 #{stream.lastEventId || '—'} · {stream.events.length} 条
-              </span>
+              <span className="ag-mono">{stream.events.length} 条</span>
             </span>
           </div>
           {stream.errorMessage && stream.status !== 'connected' && stream.status !== 'connecting' ? (
-            <div className="ag-panel-note">事件流：{stream.errorMessage}</div>
+            <div className="ag-panel-note">执行记录：{stream.errorMessage}</div>
           ) : null}
           <div className="ag-panel-body flush ag-timeline-scroll">
             <TaskEventTimeline
               events={stream.events}
               autoScroll
-              emptyText="连接建立后将实时显示 Agent 执行事件"
+              emptyText="连接建立后将实时显示执行进度"
             />
           </div>
         </div>
@@ -344,7 +315,7 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
                   <div className="ag-request-row" key={req.request_id}>
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div className="ag-request-title">
-                        {req.field_label || req.field_key}{' '}
+                        {req.field_label || fieldLabel(req.field_key)}{' '}
                         {req.required ? (
                           <Tag bordered={false} color="warning" style={{ marginLeft: 4 }}>
                             必填
@@ -361,7 +332,7 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
                           ? `等待回答 · 创建于 ${formatDateTime(req.created_at)}`
                           : `已回答 · 处理于 ${formatDateTime(req.resolved_at)}`}
                         {req.remember_scope
-                          ? ` · 记忆范围 ${
+                          ? ` · 保存范围 ${
                               REMEMBER_SCOPE_LABELS[req.remember_scope] ?? req.remember_scope
                             }`
                           : ''}
@@ -385,7 +356,7 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
                   message={
                     requests.some((req) => req.kind === 'login' || req.kind === 'captcha')
                       ? '任务正在等待你在可见浏览器窗口完成登录/安全验证；完成后在人工介入页点击「我已完成，请继续」。'
-                      : '任务正在人工介入点等待信息补充；提交回答后 Agent 会自动继续执行。'
+                      : '任务正在人工介入点等待信息补充；提交回答后会自动继续执行。'
                   }
                   action={
                     <Button size="small" onClick={() => navigate('human')}>
@@ -408,25 +379,25 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
                   color={review.status === 'approved' ? 'success' : 'geekblue'}
                   style={{ marginInlineEnd: 0 }}
                 >
-                  {review.status}
+                  {reviewStatusLabel(review.status)}
                 </Tag>
               </span>
             </div>
             <div className="ag-panel-body">
               <div className="ag-detail-grid" style={{ marginBottom: 12 }}>
                 <DetailItem
-                  label="审核版本"
+                  label="确认编号"
                   value={<span className="ag-mono">{review.review_id}</span>}
                 />
-                <DetailItem label="目标域名" value={review.target_origin} />
+                <DetailItem label="提交网址" value={review.target_origin} />
                 <DetailItem
-                  label="内容摘要"
-                  value={<span className="ag-mono">{review.digest}</span>}
+                  label="内容校验值"
+                  value={<span className="ag-mono">{shortId(review.digest, 16)}</span>}
                 />
                 <DetailItem label="过期时间" value={formatDateTime(review.expires_at)} />
               </div>
               <details className="ag-event-raw">
-                <summary>查看提交前确认清单</summary>
+                <summary>查看完整确认清单</summary>
                 <pre>{JSON.stringify(review.manifest, null, 2)}</pre>
               </details>
               <Alert

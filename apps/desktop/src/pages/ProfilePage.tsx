@@ -353,7 +353,7 @@ export function ProfilePage() {
         if (!res.ok) {
           if (res.error.code === 'VERSION_CONFLICT') {
             setErrorText(
-              `保存「${row.title}」时发现这条信息刚被其他窗口更新（版本冲突），已刷新最新内容，本次修改没有覆盖。`,
+              `保存「${row.title}」时发现这条信息刚在别处被更新，已刷新为最新内容，本次修改没有覆盖。`,
             );
             invalidateResumeQueries(qc);
             await fieldsQuery.refetch();

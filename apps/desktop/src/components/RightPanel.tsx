@@ -70,7 +70,7 @@ export function RightPanel({
       <div className="ag-right-head">
         <div className="ag-right-head-main">
           <h2 className="ag-right-title">任务协作</h2>
-          <div className="ag-right-subtitle">AI 执行状态 · 人工协作与实时事件</div>
+          <div className="ag-right-subtitle">自动执行状态 · 人工协作与执行记录</div>
         </div>
         <Button
           type="text"
@@ -95,7 +95,7 @@ export function RightPanel({
                   </span>
                 </div>
                 <div className="ag-kv">
-                  <span className="k">执行 Worker</span>
+                  <span className="k">执行服务</span>
                   <span className="v">
                     {health.data ? (health.data.worker_running ? '运行中' : '未运行') : '—'}
                   </span>
@@ -103,7 +103,7 @@ export function RightPanel({
                 <div className="ag-kv">
                   <span className="k">运行模式</span>
                   <span className="v">
-                    {env.data?.mode === 'local-mock' ? '本地演示（Mock ATS）' : '标准本地模式'}
+                    {env.data?.mode === 'local-mock' ? '本地演示' : '标准本地模式'}
                   </span>
                 </div>
                 {env.data?.mockAtsBaseUrl ? (
@@ -114,14 +114,14 @@ export function RightPanel({
                 ) : null}
               </div>
               <p className="ag-right-hint">
-                所有数据保存在本机；会话令牌仅由主进程持有，界面不直接访问本地网络。
+                所有数据都保存在本机；登录信息由应用在后台安全保存，页面不会直接暴露。
               </p>
             </section>
 
             <section>
               <h3 className="ag-right-section-title">协作面板</h3>
               <p className="ag-right-tip">
-                打开或创建一个投递任务后，这里会持续显示 <strong>Agent 实时事件</strong>、
+                打开或创建一个投递任务后，这里会持续显示 <strong>执行进度</strong>、
                 <strong>待你处理的请求</strong>与审核状态提示。
               </p>
               <div style={{ marginTop: 10, display: 'flex', gap: 8 }}>
@@ -220,7 +220,7 @@ export function RightPanel({
               <p className="ag-right-tip">
                 {task.state === 'waiting_human' ? (
                   <>
-                    <strong>等待你补充信息</strong>：Agent 已在人工介入点暂停，待处理{' '}
+                    <strong>等待你补充信息</strong>：任务已在人工介入点暂停，待处理{' '}
                     {pendingList.length || task.pending_request_count} 项。补充完成后任务才会继续执行。
                   </>
                 ) : task.state === 'review' ? (
@@ -252,8 +252,8 @@ export function RightPanel({
                   </>
                 ) : (
                   <>
-                    <strong>Agent 正在执行</strong>：系统会自动查看页面、填写信息并核对填写结果，
-                    下方事件流会实时同步进度。
+                    <strong>任务正在自动执行</strong>：系统会自动查看页面、填写信息并核对填写结果，
+                    下方会实时同步进度。
                   </>
                 )}
               </p>
@@ -271,7 +271,7 @@ export function RightPanel({
                   {pendingList.map((req) => (
                     <div className="ag-request-row" key={req.request_id}>
                       <div style={{ minWidth: 0, flex: 1 }}>
-                        <div className="ag-request-title">{req.field_label || req.field_key}</div>
+                        <div className="ag-request-title">{req.field_label || fieldLabel(req.field_key)}</div>
                         <div className="ag-request-meta">
                           {req.field_label || fieldLabel(req.field_key)}
                           {req.remember_scope
@@ -289,7 +289,7 @@ export function RightPanel({
             ) : null}
 
             <section>
-              <h3 className="ag-right-section-title">实时事件</h3>
+              <h3 className="ag-right-section-title">执行记录</h3>
               <div
                 style={{
                   display: 'flex',
@@ -299,18 +299,16 @@ export function RightPanel({
                 }}
               >
                 <StreamStatusPill status={stream.status} reconnects={stream.reconnects} />
-                <span className="ag-mono ag-muted">
-                  游标 #{stream.lastEventId || '—'} · {stream.events.length} 条
-                </span>
+                <span className="ag-mono ag-muted">{stream.events.length} 条</span>
               </div>
               <TaskEventTimeline
                 events={recentEvents}
                 compact
-                emptyText="事件流连接后，这里会显示最新执行事件"
+                emptyText="连接建立后会显示最新执行进度"
               />
               {stream.errorMessage && stream.status !== 'connected' ? (
                 <p className="ag-right-hint" style={{ color: '#92400e' }}>
-                  事件流：{stream.errorMessage}
+                  执行记录：{stream.errorMessage}
                 </p>
               ) : null}
             </section>
@@ -319,7 +317,7 @@ export function RightPanel({
       </div>
 
       <div className="ag-right-footer">
-        最终提交必须经你针对当前审核版本明确确认；结果未知时不会自动重提。
+        最终提交必须经你针对当前确认内容明确同意；结果未知时不会自动重提。
       </div>
     </aside>
   );

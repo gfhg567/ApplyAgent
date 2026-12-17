@@ -64,8 +64,8 @@ export function Sidebar() {
     ? '本地服务未连接'
     : health.data
       ? health.data.worker_running
-        ? '本地服务已连接 · Worker 运行中'
-        : '本地服务已连接 · Worker 未运行'
+        ? '本地服务已连接 · 自动执行服务运行中'
+        : '本地服务已连接 · 自动执行服务未运行'
       : '正在检查本地服务…';
 
   return (
@@ -114,10 +114,10 @@ export function Sidebar() {
           <span className="ag-demo-badge">真实站点试验 · 浏览器窗口可见</span>
         ) : env.data?.mode === 'local-mock' ? (
           <span className="ag-demo-badge">
-            {env.data.visibleBrowser ? '本地演示 · 浏览器窗口可见' : '本地演示环境 · Mock ATS'}
+            {env.data.visibleBrowser ? '本地演示 · 浏览器窗口可见' : '本地演示模式'}
           </span>
         ) : null}
-        <div className="ag-privacy-note">本地优先 · 数据仅保存在本机 · 渲染层不直接访问网络</div>
+        <div className="ag-privacy-note">本地优先 · 数据仅保存在本机 · 页面不直接访问网络</div>
       </div>
     </aside>
   );

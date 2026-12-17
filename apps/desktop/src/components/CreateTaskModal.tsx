@@ -203,7 +203,7 @@ export function CreateTaskModal({
 
       {demoBase ? (
         <div className="ag-demo-box">
-          <div className="ag-demo-box-title">本地演示环境 · Mock ATS</div>
+          <div className="ag-demo-box-title">本地演示模式</div>
           <div className="ag-demo-box-desc">
             本地模拟招聘站点已启动：{demoBase}。以下链接仅用于本地模拟流程，不访问真实招聘网站。
           </div>
@@ -295,7 +295,7 @@ export function CreateTaskModal({
             <Select
               allowClear
               loading={resumesQuery.isLoading}
-              placeholder="默认使用实时档案与记忆"
+              placeholder="默认使用个人资料中已保存的信息"
               options={resumeOptions}
               notFoundContent="尚未上传简历"
             />

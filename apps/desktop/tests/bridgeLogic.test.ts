@@ -57,7 +57,7 @@ describe('error mapping & task actions', () => {
       retryable: false,
       trace_id: 'tr-1',
     });
-    expect(describeApiError(err)).toContain('版本冲突');
+    expect(describeApiError(err)).toContain('刚在别处被更新');
     expect(describeApiError(new Error('boom'))).toBe('boom');
   });
 

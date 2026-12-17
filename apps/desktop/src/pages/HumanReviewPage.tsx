@@ -49,9 +49,9 @@ import {
 import { displayValue, fieldLabel } from '../utils/display';
 
 const SCOPE_HINTS: Record<RememberScope, string> = {
-  task_only: '仅用于当前任务，不写入长期记忆。',
-  job_scope: '仅当前岗位（同一 job_ref）复用，不影响其他岗位。',
-  profile: '写入长期记忆/档案，后续任务会自动复用这条信息。',
+  task_only: '仅用于当前任务，不保存到长期信息。',
+  job_scope: '仅当前岗位后续沿用，不影响其他岗位。',
+  profile: '保存到个人资料，后续任务会自动复用这条信息。',
 };
 
 function text(value: unknown, fallback = '—'): string {
@@ -114,7 +114,7 @@ function RequestAnswerCard({
           expected_revision: res.data.revision,
         });
         if (startRes.ok) {
-          message.success('回答已提交，Agent 已继续执行');
+          message.success('回答已提交，任务已继续执行');
           restartTaskStream(task.task_id);
         } else {
           message.warning(
@@ -140,7 +140,7 @@ function RequestAnswerCard({
       <div className="ag-answer-head">
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="ag-answer-title">
-            {request.field_label || request.field_key}{' '}
+            {request.field_label || fieldLabel(request.field_key)}{' '}
             {request.required ? (
               <Tag bordered={false} color="warning" style={{ marginLeft: 4 }}>
                 必填
@@ -714,7 +714,7 @@ function ReviewPanel({
         ) : null}
 
         <details className="ag-event-raw" style={{ marginTop: 12 }}>
-          <summary>查看确认清单详情（JSON）</summary>
+          <summary>查看完整确认清单</summary>
           <pre className="ag-pre">{JSON.stringify(manifest, null, 2)}</pre>
         </details>
 
@@ -1032,12 +1032,12 @@ export function HumanReviewPage() {
                             <div className="ag-request-row" key={req.request_id}>
                               <div style={{ minWidth: 0, flex: 1 }}>
                                 <div className="ag-request-title">
-                                  {req.field_label || req.field_key}
+                                  {req.field_label || fieldLabel(req.field_key)}
                                 </div>
                                 <div className="ag-request-meta">
                                   {req.field_label || fieldLabel(req.field_key)} · 处理于 {formatDateTime(req.resolved_at)}
                                   {req.remember_scope
-                                    ? ` · 记忆范围 ${
+                                    ? ` · 保存范围 ${
                                         REMEMBER_SCOPE_LABELS[req.remember_scope] ??
                                         req.remember_scope
                                       }`
@@ -1137,12 +1137,12 @@ export function HumanReviewPage() {
                         showIcon
                         message={
                           task.state === 'running'
-                            ? 'Agent 正在执行，可在下方或右侧查看最近事件'
+                            ? '任务正在自动执行，可在下方或右侧查看执行进度'
                             : task.state === 'paused'
                               ? '任务已暂停，请前往任务详情继续执行或取消'
                               : '任务已取消，历史记录仍会保留'
                         }
-                        description="完整事件时间线与任务控制按钮位于任务详情。"
+                        description="完整执行记录与任务控制按钮位于任务详情。"
                       />
                     </div>
                   </div>
@@ -1150,17 +1150,15 @@ export function HumanReviewPage() {
 
                 <div className="ag-panel">
                   <div className="ag-panel-head">
-                    <h2 className="ag-panel-title">最近事件</h2>
-                    <span className="ag-panel-meta">
-                      {stream.events.length} 条 · 游标 #{stream.lastEventId || '—'}
-                    </span>
+                    <h2 className="ag-panel-title">执行记录</h2>
+                    <span className="ag-panel-meta">{stream.events.length} 条</span>
                   </div>
                   <div className="ag-panel-body flush" style={{ padding: '4px 14px 8px' }}>
                     <TaskEventTimeline
                       events={stream.events.slice(-8)}
                       compact
                       autoScroll
-                      emptyText="暂无事件，连接建立后会显示任务进展"
+                      emptyText="暂无记录，连接建立后会显示任务进展"
                     />
                   </div>
                 </div>

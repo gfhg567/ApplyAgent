@@ -96,14 +96,14 @@ export function WorkbenchPage() {
       linkText: '查看档案',
     },
     {
-      title: '积累 AI 记忆',
+      title: '保存常用信息',
       done: memories.length > 0,
       desc:
         memories.length > 0
-          ? `已保存 ${memories.length} 条持续记忆，可在后续任务中复用`
-          : '暂无记忆，人工补充时选择「长期保存」即可沉淀',
+          ? `已保存 ${memories.length} 条常用信息，可在后续任务中复用`
+          : '暂无保存的信息，人工补充时选择「长期保存」即可自动记住',
       link: 'memories',
-      linkText: '查看记忆',
+      linkText: '管理已保存信息',
     },
   ];
 
@@ -181,7 +181,7 @@ export function WorkbenchPage() {
               <div className="ag-empty-inline">
                 当前没有需要你处理的事项。
                 <br />
-                创建任务后，Agent 的执行进度与人工介入请求会实时出现在这里。
+                创建任务后，自动执行进度与人工介入请求会实时出现在这里。
               </div>
             ) : (
               <div className="ag-list">
@@ -237,7 +237,7 @@ export function WorkbenchPage() {
             ))}
           </div>
           <div className="ag-setup-footer">
-            <span className="ag-setup-footer-text">Agent 自动填表并在审核前停下等待你确认</span>
+            <span className="ag-setup-footer-text">自动填表并在提交前停下等待你确认</span>
             <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
               新建投递任务
             </Button>

@@ -33,7 +33,6 @@ export function ApplicationsPage() {
           <div>
             <div className="ag-task-cell-title">{headline.title}</div>
             <div className="ag-task-cell-sub">{headline.company}</div>
-            <div className="ag-task-cell-id">{row.job_ref}</div>
           </div>
         );
       },
