@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from backend.app.agent.graph import make_langgraph_worker_runner
 from backend.app.api.security import generate_session_token
+from backend.app.chat.commands import detect_task_command, execute_task_command
 from backend.app.chat.context import build_chat_context_summary
 from backend.app.chat.service import CHAT_SYSTEM_PROMPT, ChatService
 from backend.app.config import AppConfig
@@ -164,6 +165,16 @@ class AppRuntime:
 
     # --- AI assistant chat (sanitized local context; uses configured local/cloud model) ---
 
+    @staticmethod
+    def _conversation_title_for_task(task: TaskRecord | None, job: Any | None) -> str:
+        title = "新对话"
+        if task is not None:
+            parts = []
+            if job is not None:
+                parts = [job.company_name, job.title]
+            title = " ".join(part for part in parts if part).strip() or "投递任务对话"
+        return title
+
     def chat_with_ai(
         self,
         *,
@@ -173,17 +184,7 @@ class AppRuntime:
     ) -> dict[str, object]:
         provider = self.get_planner_provider()
         chat_method = getattr(provider, "chat_completion", None) if provider is not None else None
-        if not callable(chat_method):
-            raise ApplyAgentError(
-                code="MODEL_NOT_CONFIGURED",
-                safe_message="尚未启用 AI 模型，请先在「模型设置」中启用云端 API 并填写 API Key。",
-                retryable=False,
-            )
-        safe_content = self.redaction.sanitize_text((content or "").strip())[:4000]
-        if not safe_content:
-            raise ApplyAgentError(
-                code="INVALID_INPUT", safe_message="请输入要发送给 AI 的内容", retryable=False
-            )
+        raw_content = (content or "").strip()
         conversation: dict[str, Any] | None = None
         history: list[Any] = []
         if conversation_id:
@@ -197,6 +198,67 @@ class AppRuntime:
             if existing is not None:
                 conversation = existing
                 history = self.chat.list_messages(existing["id"], limit=30)
+
+        command_key = detect_task_command(raw_content)
+        if command_key is not None:
+            result = execute_task_command(
+                command_key,
+                store=self.store,
+                worker=self.worker,
+                redaction=self.redaction,
+                task_id=task_id,
+            )
+            command_task: TaskRecord | None = None
+            command_job: Any | None = None
+            if task_id:
+                try:
+                    command_task = self.store.get_task(task_id)
+                except ApplyAgentError:
+                    command_task = None
+                if command_task is not None:
+                    try:
+                        command_job = self.registry.get_job(command_task.job_ref)
+                    except Exception:
+                        command_job = None
+            if conversation is None:
+                conversation = self.chat.create_conversation(
+                    title=self._conversation_title_for_task(command_task, command_job),
+                    task_id=task_id if command_task is not None else None,
+                )
+            user_msg, assistant_msg, updated = self.chat.append_exchange(
+                conversation["id"],
+                user_content=raw_content,
+                assistant_content=str(result["message"]),
+            )
+            command_result: dict[str, Any] = {
+                "command": result["command"],
+                "ok": result["ok"],
+                "message": result["message"],
+                "task_id": result["task_id"],
+                "state": result["state"],
+                "revision": result["revision"],
+            }
+            if result.get("blocked"):
+                command_result["blocked"] = True
+            return {
+                "conversation": updated,
+                "user_message": user_msg.as_dict(),
+                "assistant_message": assistant_msg.as_dict(),
+                "provider_name": "command",
+                "command_result": self.redaction.sanitize_payload(command_result),
+            }
+
+        if not callable(chat_method):
+            raise ApplyAgentError(
+                code="MODEL_NOT_CONFIGURED",
+                safe_message="尚未启用 AI 模型，请先在「模型设置」中启用云端 API 并填写 API Key。",
+                retryable=False,
+            )
+        safe_content = self.redaction.sanitize_text(raw_content)[:4000]
+        if not safe_content:
+            raise ApplyAgentError(
+                code="INVALID_INPUT", safe_message="请输入要发送给 AI 的内容", retryable=False
+            )
         task = None
         job = None
         if task_id:
@@ -230,13 +292,9 @@ class AppRuntime:
         )
         reply = chat_method(system_prompt=system_prompt, messages=messages)
         if conversation is None:
-            title = "新对话"
-            if task is not None:
-                parts = []
-                if job is not None:
-                    parts = [job.company_name, job.title]
-                title = " ".join(part for part in parts if part).strip() or "投递任务对话"
-            conversation = self.chat.create_conversation(title=title, task_id=task_id)
+            conversation = self.chat.create_conversation(
+                title=self._conversation_title_for_task(task, job), task_id=task_id
+            )
         user_msg, assistant_msg, updated = self.chat.append_exchange(
             conversation["id"],
             user_content=safe_content,
@@ -247,6 +305,7 @@ class AppRuntime:
             "user_message": user_msg.as_dict(),
             "assistant_message": assistant_msg.as_dict(),
             "provider_name": getattr(provider, "provider_name", "ai"),
+            "command_result": None,
         }
 
     def build_task_agent_panel(self, task_id: str) -> dict[str, Any]:
