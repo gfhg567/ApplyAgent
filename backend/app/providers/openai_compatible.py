@@ -1,11 +1,15 @@
 """OpenAI-compatible planner provider adapter with strict schema & privacy guardrails (S02-07).
 
-NOTE: In Sprint 02 this adapter is contract-verified against local mock HTTP / replay
-fixtures only. Real cloud LLM accuracy is NOT claimed until separately evaluated with
-user-approved provider credentials and budget (AGENTS.md §5).
+Supports both user-configured local runtimes (Ollama / LM Studio at loopback) and cloud
+OpenAI-compatible endpoints. Requires HTTPS for non-loopback endpoints, never logs API
+keys, and keeps the strict ActionPlan schema + outbound canary firewall.
 """
 
 from __future__ import annotations
+
+import ipaddress
+import re
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import ValidationError
@@ -15,6 +19,37 @@ from backend.app.policy.redaction import RedactionGuard
 from backend.app.providers.context_builder import PlannerContext
 from backend.app.providers.schemas import ActionPlan, parse_action_plan
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_JSON_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
+
+
+def validate_provider_base_url(base_url: str) -> str:
+    """Allow loopback HTTP or remote HTTPS only; reject credentials/query/fragment."""
+    cleaned = base_url.strip()
+    parsed = urlsplit(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise PolicyDeniedError("Provider base_url must be a valid http(s) URL")
+    if parsed.username or parsed.password:
+        raise PolicyDeniedError("Provider base_url must not embed credentials")
+    if parsed.query or parsed.fragment:
+        raise PolicyDeniedError("Provider base_url must not include query or fragment")
+    if parsed.scheme == "http":
+        host = parsed.hostname.lower()
+        is_loopback = host in _LOOPBACK_HOSTS
+        if not is_loopback:
+            try:
+                is_loopback = ipaddress.ip_address(host).is_loopback
+            except ValueError:
+                is_loopback = False
+        if not is_loopback:
+            raise PolicyDeniedError("Only HTTPS is allowed for non-loopback model providers")
+    return cleaned.rstrip("/")
+
+
+def _extract_json_text(content: str) -> str:
+    match = _JSON_FENCE_RE.match(content)
+    return match.group(1) if match else content.strip()
+
 
 class OpenAICompatibleProvider:
     """Adapter for OpenAI-compatible chat/completions endpoints returning strict ActionPlan JSON."""
@@ -23,20 +58,18 @@ class OpenAICompatibleProvider:
         self,
         *,
         base_url: str,
-        api_key: str,
+        api_key: str | None = None,
         model: str,
         redaction: RedactionGuard,
-        timeout_s: float = 20.0,
+        timeout_s: float = 30.0,
         max_schema_retries: int = 1,
         http_client: httpx.Client | None = None,
     ) -> None:
-        if not base_url.startswith(("http://", "https://")):
-            raise PolicyDeniedError("Provider base_url must use http or https")
-        if not api_key or not model:
-            raise PolicyDeniedError("Provider api_key and model must be configured")
-        self._base_url = base_url.rstrip("/")
-        self._api_key = api_key
-        self._model = model
+        self._base_url = validate_provider_base_url(base_url)
+        if not model or not model.strip():
+            raise PolicyDeniedError("Provider model must be configured")
+        self._api_key = (api_key or "").strip()
+        self._model = model.strip()
         self._redaction = redaction
         self._timeout_s = timeout_s
         self._max_schema_retries = max_schema_retries
@@ -45,6 +78,34 @@ class OpenAICompatibleProvider:
     @property
     def provider_name(self) -> str:
         return f"openai_compatible:{self._model}"
+
+    def _post_chat(
+        self,
+        client: httpx.Client,
+        messages: list[dict[str, str]],
+        *,
+        json_mode: bool,
+    ) -> dict[str, object]:
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        payload: dict[str, object] = {
+            "model": self._model,
+            "temperature": 0,
+            "messages": messages,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        resp = client.post(
+            f"{self._base_url}/chat/completions",
+            headers=headers,
+            json=payload,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("response is not a JSON object")
+        return data
 
     def plan_next_action(self, context: PlannerContext) -> ActionPlan:
         # Outbound firewall: refuse transmission if any canary leaked into context
@@ -60,26 +121,30 @@ class OpenAICompatibleProvider:
 
         client = self._http_client or httpx.Client(timeout=self._timeout_s)
         close_client = self._http_client is None
+        json_mode = True
+        schema_attempts = 0
         try:
-            for attempt in range(self._max_schema_retries + 1):
+            while True:
                 try:
-                    resp = client.post(
-                        f"{self._base_url}/chat/completions",
-                        headers={
-                            "Authorization": f"Bearer {self._api_key}",
-                            "Content-Type": "application/json",
-                        },
-                        json={
-                            "model": self._model,
-                            "temperature": 0,
-                            "response_format": {"type": "json_object"},
-                            "messages": messages,
-                        },
-                    )
-                    resp.raise_for_status()
-                    data = resp.json()
-                    content = data["choices"][0]["message"]["content"]
-                except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+                    data = self._post_chat(client, messages, json_mode=json_mode)
+                    choices = data.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        raise ValueError("missing choices")
+                    message = choices[0].get("message") if isinstance(choices[0], dict) else None
+                    content = message.get("content") if isinstance(message, dict) else None
+                    if not isinstance(content, str):
+                        raise ValueError("missing message content")
+                except httpx.HTTPStatusError as exc:
+                    # Some local runtimes don't support OpenAI response_format=json_object.
+                    if json_mode and exc.response.status_code in (400, 422):
+                        json_mode = False
+                        continue
+                    raise ApplyAgentError(
+                        code="MODEL_REQUEST_FAILED",
+                        safe_message=f"Provider HTTP error: {exc.response.status_code}",
+                        retryable=exc.response.status_code >= 500 or exc.response.status_code == 429,
+                    ) from exc
+                except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
                     raise ApplyAgentError(
                         code="MODEL_REQUEST_FAILED",
                         safe_message=f"Provider request failed: {type(exc).__name__}",
@@ -87,12 +152,13 @@ class OpenAICompatibleProvider:
                     ) from exc
 
                 try:
-                    plan = parse_action_plan(content)
+                    plan = parse_action_plan(_extract_json_text(content))
                     if self._redaction.find_leaks(plan.model_dump_json()):
                         raise PolicyDeniedError("Model response leaked sensitive canary")
                     return plan
                 except ValidationError:
-                    if attempt >= self._max_schema_retries:
+                    schema_attempts += 1
+                    if schema_attempts > self._max_schema_retries:
                         raise ApplyAgentError(
                             code="MODEL_INVALID_OUTPUT",
                             safe_message="Provider returned invalid ActionPlan schema after retry",
@@ -107,9 +173,3 @@ class OpenAICompatibleProvider:
         finally:
             if close_client:
                 client.close()
-
-        raise ApplyAgentError(
-            code="MODEL_INVALID_OUTPUT",
-            safe_message="Provider failed to return valid ActionPlan",
-            retryable=False,
-        )

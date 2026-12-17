@@ -962,6 +962,7 @@ def make_langgraph_worker_runner(
     redaction: RedactionGuard,
     config: AppConfig | None = None,
     provider: BasePlannerProvider | None = None,
+    provider_resolver: Callable[[], BasePlannerProvider | None] | None = None,
     field_map_provider: Callable[[TaskRecord], dict[str, tuple[str, str]] | None] | None = None,
     lease_owner: str = "worker-langgraph",
 ):
@@ -969,6 +970,14 @@ def make_langgraph_worker_runner(
     # Cache is keyed by live browser context identity: the Worker closes sessions on terminal
     # states and creates a fresh `ctx` on retry, so a stale cached agent must never be reused.
     agents_by_task: dict[str, tuple[object, HybridLangGraphAgent]] = {}
+
+    def _resolve_provider() -> BasePlannerProvider | None:
+        if provider_resolver is not None:
+            try:
+                return provider_resolver()
+            except Exception:
+                return provider
+        return provider
 
     def _runner(task: TaskRecord, ctx, navigate_on_start: bool) -> ExecutionOutcome:
         cached = agents_by_task.get(task.id)
@@ -984,7 +993,7 @@ def make_langgraph_worker_runner(
                 checkpoint_manager=checkpoint_manager,
                 redaction=redaction,
                 config=config,
-                provider=provider,
+                provider=_resolve_provider(),
                 field_map=fmap,
             )
             agents_by_task[task.id] = (ctx, agent)

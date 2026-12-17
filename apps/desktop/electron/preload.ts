@@ -18,6 +18,9 @@ import type {
 const CH = {
   env: 'ag:env',
   health: 'ag:health',
+  settingsGetLlm: 'ag:settings.getLlm',
+  settingsUpdateLlm: 'ag:settings.updateLlm',
+  settingsTestLlm: 'ag:settings.testLlm',
   companiesList: 'ag:companies.list',
   companiesCreate: 'ag:companies.create',
   jobsList: 'ag:jobs.list',
@@ -83,6 +86,10 @@ const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
 const api: ApplyAgentBridge = {
   getEnvironment: () => invoke(CH.env),
   health: () => invoke(CH.health),
+
+  getLlmSettings: () => invoke(CH.settingsGetLlm),
+  updateLlmSettings: (input) => invoke(CH.settingsUpdateLlm, input),
+  testLlmConnection: (input) => invoke(CH.settingsTestLlm, input),
 
   listCompanies: (params) => invoke(CH.companiesList, params ?? {}),
   createCompany: (input) => invoke(CH.companiesCreate, input),

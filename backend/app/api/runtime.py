@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+from typing import Any
 from urllib.parse import urlsplit
 
 from backend.app.agent.graph import make_langgraph_worker_runner
@@ -17,6 +19,8 @@ from backend.app.persistence.idempotency import IdempotencyStore
 from backend.app.persistence.migrator import run_migrations
 from backend.app.persistence.repositories import TaskRecord, TaskStore
 from backend.app.policy.redaction import RedactionGuard
+from backend.app.providers.base import BasePlannerProvider
+from backend.app.providers.settings import LLMSettingsService, LLMTarget
 from backend.app.registry.service import CompanyRegistryService
 from backend.app.tasks.worker import RunnerFn, SingleTaskWorker
 from backend.app.vault.keyring_store import KeyringStore, VaultKeyManager
@@ -72,6 +76,12 @@ class AppRuntime:
         )
         self._applications_url_by_origin = dict(applications_url_by_origin or {})
 
+        # Local/cloud LLM settings (cloud API key encrypted in PrivateVaultService).
+        self.llm_settings = LLMSettingsService(vault=self.vault, config=self.config)
+        self._provider_lock = threading.Lock()
+        self._planner_provider: BasePlannerProvider | None = None
+        self.refresh_planner_provider()
+
         # Gate D: the local API server executes tasks through the LangGraph Hybrid Agent
         # (deterministic-first + optional sanitized planner provider) on the isolated worker thread.
         self.worker_runner: RunnerFn = custom_runner or make_langgraph_worker_runner(
@@ -80,6 +90,7 @@ class AppRuntime:
             checkpoint_manager=self.checkpoints,
             redaction=self.redaction,
             config=self.config,
+            provider_resolver=self.get_planner_provider,
             field_map_provider=self._build_field_map_for_task,
         )
         self.worker = SingleTaskWorker(
@@ -92,6 +103,36 @@ class AppRuntime:
             field_map_provider=self._build_field_map_for_task,
             custom_runner=self.worker_runner,
             allow_explicit_loopback=allow_explicit_loopback,
+        )
+
+    def get_planner_provider(self) -> BasePlannerProvider | None:
+        with self._provider_lock:
+            return self._planner_provider
+
+    def refresh_planner_provider(self) -> BasePlannerProvider | None:
+        provider = self.llm_settings.build_provider(self.redaction)
+        with self._provider_lock:
+            self._planner_provider = provider
+        return provider
+
+    def update_llm_settings(self, payload: dict[str, Any]) -> dict[str, object]:
+        updated = self.llm_settings.update(payload)
+        self.refresh_planner_provider()
+        return updated
+
+    def test_llm_connection(
+        self,
+        *,
+        target: LLMTarget,
+        base_url: str,
+        model: str,
+        api_key: str | None = None,
+    ) -> dict[str, object]:
+        return self.llm_settings.test_connection(
+            target=target,
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
         )
 
     def _build_field_map_for_task(self, task: TaskRecord) -> dict[str, tuple[str, str]] | None:

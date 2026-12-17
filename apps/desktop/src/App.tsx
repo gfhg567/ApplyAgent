@@ -10,6 +10,7 @@ import { ProfilePage } from './pages/ProfilePage';
 import { MemoriesPage } from './pages/MemoriesPage';
 import { CompaniesJobsPage } from './pages/CompaniesJobsPage';
 import { ApplicationsPage } from './pages/ApplicationsPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { isBridgeAvailable } from './api/bridge';
 import { FocusTaskContext } from './state/focusTask';
 import { useAppRoute, type AppRoute } from './state/route';
@@ -72,6 +73,8 @@ function renderPage(route: AppRoute) {
       return <CompaniesJobsPage />;
     case 'applications':
       return <ApplicationsPage />;
+    case 'settings':
+      return <SettingsPage />;
     default:
       return <WorkbenchPage />;
   }

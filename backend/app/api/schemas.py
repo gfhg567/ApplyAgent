@@ -106,3 +106,20 @@ class BrowserProfileClearRequest(StrictModel):
     profile: str | None = Field(
         default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,31}$", max_length=32
     )
+
+
+class LLMSettingsUpdateRequest(StrictModel):
+    mode: Literal["off", "local", "cloud", "hybrid"] = "hybrid"
+    local_base_url: str = Field(min_length=8, max_length=512)
+    local_model: str = Field(min_length=1, max_length=128)
+    cloud_base_url: str = Field(min_length=8, max_length=512)
+    cloud_model: str = Field(min_length=1, max_length=128)
+    cloud_api_key: str | None = Field(default=None, max_length=512)
+    clear_cloud_api_key: bool = False
+
+
+class LLMConnectionTestRequest(StrictModel):
+    target: Literal["local", "cloud"]
+    base_url: str = Field(min_length=8, max_length=512)
+    model: str = Field(min_length=1, max_length=128)
+    api_key: str | None = Field(default=None, max_length=512)

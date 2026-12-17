@@ -7,6 +7,7 @@ import {
   IdcardOutlined,
   MessageOutlined,
   ProjectOutlined,
+  SettingOutlined,
 } from '@ant-design/icons';
 import type { ReactNode } from 'react';
 import type { PageKey } from '../state/route';
@@ -41,6 +42,10 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
       { key: 'companies', label: '企业岗位', icon: <BankOutlined /> },
       { key: 'applications', label: '投递记录', icon: <AuditOutlined /> },
     ],
+  },
+  {
+    label: '设置',
+    items: [{ key: 'settings', label: '模型设置', icon: <SettingOutlined /> }],
   },
 ];
 
@@ -106,7 +111,9 @@ export function Sidebar() {
           <span>{healthText}</span>
         </div>
         {env.data?.mode === 'local-mock' ? (
-          <span className="ag-demo-badge">本地演示环境 · Mock ATS</span>
+          <span className="ag-demo-badge">
+            {env.data.visibleBrowser ? '本地演示 · 浏览器窗口可见' : '本地演示环境 · Mock ATS'}
+          </span>
         ) : null}
         <div className="ag-privacy-note">本地优先 · 数据仅保存在本机 · 渲染层不直接访问网络</div>
       </div>

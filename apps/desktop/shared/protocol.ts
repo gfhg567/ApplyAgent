@@ -44,10 +44,54 @@ export interface HealthInfo {
   worker_id: string;
 }
 
+// --- Model Settings ---
+
+export type LLMMode = 'off' | 'local' | 'cloud' | 'hybrid';
+export type LLMTarget = 'local' | 'cloud';
+
+export interface LLMSettings {
+  mode: LLMMode;
+  local_base_url: string;
+  local_model: string;
+  cloud_base_url: string;
+  cloud_model: string;
+  has_cloud_api_key: boolean;
+  updated_at: string | null;
+  local_ready: boolean;
+  cloud_ready: boolean;
+}
+
+export interface LLMSettingsUpdateInput {
+  mode: LLMMode;
+  local_base_url: string;
+  local_model: string;
+  cloud_base_url: string;
+  cloud_model: string;
+  cloud_api_key?: string | null;
+  clear_cloud_api_key?: boolean;
+}
+
+export interface LLMConnectionTestInput {
+  target: LLMTarget;
+  base_url: string;
+  model: string;
+  api_key?: string | null;
+}
+
+export interface LLMConnectionTestResult {
+  ok: boolean;
+  target: LLMTarget;
+  provider_name: string;
+  model: string;
+  message: string;
+  latency_ms: number;
+}
+
 export interface AppEnvironment {
   appVersion: string;
   mode: 'production' | 'local-mock';
   mockAtsBaseUrl: string | null;
+  visibleBrowser?: boolean;
 }
 
 // --- Companies & Jobs ---
@@ -452,6 +496,10 @@ export interface ApplyAgentBridge {
   getEnvironment(): Promise<AppEnvironment>;
   health(): Promise<ApiResult<HealthInfo>>;
 
+  getLlmSettings(): Promise<ApiResult<LLMSettings>>;
+  updateLlmSettings(input: LLMSettingsUpdateInput): Promise<ApiResult<LLMSettings>>;
+  testLlmConnection(input: LLMConnectionTestInput): Promise<ApiResult<LLMConnectionTestResult>>;
+
   listCompanies(params?: CompanyListParams): Promise<ApiResult<Paginated<Company>>>;
   createCompany(input: CompanyCreateInput): Promise<ApiResult<Company>>;
   listJobs(params?: JobListParams): Promise<ApiResult<Paginated<Job>>>;
@@ -519,6 +567,9 @@ export interface ApplyAgentBridge {
 export const IPC = {
   env: 'ag:env',
   health: 'ag:health',
+  settingsGetLlm: 'ag:settings.getLlm',
+  settingsUpdateLlm: 'ag:settings.updateLlm',
+  settingsTestLlm: 'ag:settings.testLlm',
   companiesList: 'ag:companies.list',
   companiesCreate: 'ag:companies.create',
   jobsList: 'ag:jobs.list',

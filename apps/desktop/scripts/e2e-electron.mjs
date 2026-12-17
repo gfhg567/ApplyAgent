@@ -340,7 +340,10 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 36 &&
+    security.bridgeKeys.length === 39 &&
+      security.bridgeKeys.includes('getLlmSettings') &&
+      security.bridgeKeys.includes('updateLlmSettings') &&
+      security.bridgeKeys.includes('testLlmConnection') &&
       security.bridgeKeys.includes('startTaskEvents') &&
       security.bridgeKeys.includes('continueTakeover') &&
       security.bridgeKeys.includes('openTakeoverWindow') &&
@@ -1140,6 +1143,19 @@ try {
   await window.getByRole('tab', { name: '岗位列表' }).click();
   await window.getByText('算法工程师（校招）').first().waitFor({ timeout: 10000 });
   logStep('companies and jobs visible', 'imported company and job present in registry UI');
+
+  // --- 10b) Model settings page ---
+  await navTo(window, 'settings', '模型设置');
+  await window.locator('#llm-local-url').waitFor({ timeout: 10000 });
+  const localUrl = await window.locator('#llm-local-url').inputValue();
+  assert(
+    localUrl === 'http://127.0.0.1:11434/v1',
+    `unexpected local base url: ${localUrl}`,
+  );
+  await window.getByText('未配置 Key').first().waitFor({ timeout: 10000 });
+  await window.getByRole('button', { name: '保存设置' }).click();
+  await window.getByText('模型设置已保存').waitFor({ timeout: 10000 });
+  logStep('model settings page', 'local defaults loaded and saved through IPC whitelist');
 
   // --- 11) Duplicate application guard through GUI ---
   await navTo(window, 'tasks', '投递任务中心');

@@ -152,7 +152,9 @@ npm --prefix apps\desktop run desktop
 npm --prefix apps\desktop run desktop:demo
 ```
 
-> 说明：桌面端通过 Electron 主进程代理桥访问本地后端，渲染层不持有令牌、不直接访问网络；在 `desktop:demo` 模式下，创建任务弹窗会显示本地 Mock ATS 地址与「标准表单 / 动态联动表单 / 多步草稿表单」快捷填充按钮（仍写入真实后端并走真实 Agent 执行）。完整体验路径：我的简历上传并确认 → 个人档案修订 → 创建多步任务并开始执行 → 人工介入与审核补充信息（选择长期保存）→ 核对脱敏审核清单并勾选确认授权 → 查看提交结果与投递记录 → 在 AI 记忆查看复用记录并创建第二个任务验证不再重复询问。**桌面端依赖已锁定在 `apps/desktop/package-lock.json`；如本机 `HTTP_PROXY/HTTPS_PROXY` 指向未运行的代理，安装依赖时请仅在命令级清空代理变量（不要改全局配置）。**
+> 说明：桌面端通过 Electron 主进程代理桥访问本地后端，渲染层不持有令牌、不直接访问网络；在 `desktop:demo` 模式下，创建任务弹窗会显示本地 Mock ATS 地址与「标准表单 / 动态联动表单 / 多步草稿表单」快捷填充按钮（仍写入真实后端并走真实 Agent 执行），且默认以**浏览器窗口可见**方式运行（`--visible-browser`，侧边栏显示「本地演示 · 浏览器窗口可见」），可直接看到 Agent 操作页面。完整体验路径：我的简历上传并确认 → 个人档案修订 → 创建多步任务并开始执行 → 人工介入与审核补充信息（选择长期保存）→ 核对脱敏审核清单并勾选确认授权 → 查看提交结果与投递记录 → 在 AI 记忆查看复用记录并创建第二个任务验证不再重复询问。**桌面端依赖已锁定在 `apps/desktop/package-lock.json`；如本机 `HTTP_PROXY/HTTPS_PROXY` 指向未运行的代理，安装依赖时请仅在命令级清空代理变量（不要改全局配置）。**
+>
+> **模型设置（本地 / 云端 / 混合）**：侧边栏「设置 → 模型设置」可选择未启用、本地模型（Ollama / LM Studio，默认 `http://127.0.0.1:11434/v1`、模型 `qwen3.5:9b`）、云端 API（OpenAI 兼容，默认千问 `https://dashscope.aliyuncs.com/compatible-mode/v1`、模型 `qwen-plus`）或本地优先 + 云端兜底；支持一键测试连接。云端 API Key 通过设置页输入（不进入日志/任务记录/页面回显），使用本机 AES-256-GCM 私密库加密保存；非回环地址强制 HTTPS，出站仅发送脱敏后的页面观察与资料引用。未启用或模型不可用时，任务仍走既有固定规则与人工补充路径。
 >
 > **安全边界（Gate D 加固）**：renderer 由 `app://applyagent` 协议加载并带严格 CSP（`script-src 'self'`、`connect-src 'none'`、`frame-src 'none'`、`frame-ancestors 'none'`），主进程拒绝新窗口、外部/文件导航、权限请求与非 `app://` 请求；devTools 默认关闭（仅未打包构建设置 `APPLYAGENT_DEVTOOLS=1` 时才开启）。演示故障注入仅用于本地 E2E：`APPLYAGENT_MOCK_ATS_DROP_RESPONSE_KEYS=<draft_id>` 会让 Mock ATS 在提交落库后丢弃响应，用于验证 `verifying` 只读核验且绝不自动重提。
 >
@@ -166,7 +168,7 @@ npm --prefix apps\desktop run desktop:demo
 > 7. 新建第二个同类型任务并开始执行 → 直接进入待审核且无人工请求，验证记忆跨任务复用。
 > 8. （可选）在待审核时修改记忆或档案 → 审核快照失效、授权按钮隐藏；或对同一链接再次创建任务验证重复投递提示。
 >
-> 复现 Gate D / Gate B 自动化验证：`npm --prefix apps/desktop run typecheck` → `build` → `test`（35 项）→ `test:e2e`（真实 Electron + 本地后端 + Mock ATS，摘要写入 `apps/desktop/artifacts/gate-d-e2e-summary.json`，含 Gate B 登录接管闭环）。Gate B 仅人工登录 smoke（不会自动操作页面，不访问自动化测试）：`.\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss`（默认打开 BOSS 官方登录页，扫码登录后关闭浏览器窗口自动退出；若受环境残留 `HTTP_PROXY` 影响页面空白，追加 `--no-proxy`）。
+> 复现 Gate D / Gate B 自动化验证：`npm --prefix apps/desktop run typecheck` → `build` → `test`（36 项）→ `test:e2e`（真实 Electron + 本地后端 + Mock ATS，摘要写入 `apps/desktop/artifacts/gate-d-e2e-summary.json`，含 Gate B 登录接管闭环与模型设置页保存链路）。Gate B 仅人工登录 smoke（不会自动操作页面，不访问自动化测试）：`.\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss`（默认打开 BOSS 官方登录页，扫码登录后关闭浏览器窗口自动退出；若受环境残留 `HTTP_PROXY` 影响页面空白，追加 `--no-proxy`）。
 
 ### 方式零：启动本地 REST/SSE API 服务（Sprint 03）
 
@@ -242,7 +244,7 @@ npm --prefix apps\desktop run test:e2e   # 产出 apps/desktop/artifacts/screens
 ## 6. 已知问题与演进约束
 
 1. **ADR-004 同步 Playwright 隔离（已于 Sprint 03 由 ADR-007 解决）**：Playwright Sync API 仍绑定创建线程，但现已全部收敛到线程隔离的 `SingleTaskWorker` 后台线程执行，FastAPI 异步路由不直接调用 Sync API；P1 多任务并发需另行扩展为多 Worker/进程池或迁移 Async API 并重新验证。
-2. **离线模型契约边界**：`OpenAICompatibleProvider` 当前仅通过本地 `FakeReplayProvider` 与 `httpx.MockTransport` 完成 schema、预算与出站防火墙验证；真实云端模型调用需待用户明确选型、配置 API Key 与预算后另行评测。
+2. **模型接入边界**：`OpenAICompatibleProvider` 已接入桌面「模型设置」（本地 Ollama/LM Studio、云端 OpenAI 兼容、本地优先 + 云端兜底、连接测试与加密 Key），配置后会在确定性规则未覆盖的未映射字段上调用模型，错误时回退固定规则/人工补充；协议、schema、出站防火墙、回退与零密钥泄漏通过 `httpx.MockTransport` 与本地测试验证。真实模型在真实招聘网站上的准确率与真实 BOSS 页面适配尚未验证（真实站点仍受 Gate C/D 约束），默认模式为「未启用」，需用户自行在本机设置页配置并测试连接。
 3. **本地明文边界提示**：AES-256-GCM Private Vault 保护私密字段（如身份证、手机号）与加密附件，但浏览器运行时缓存、非私密公开档案与 SQLite 普通字段仍属本地磁盘文件，需遵循操作系统的本机账户权限保护。
 4. **模拟站与真实 ATS 差异**：Mock ATS 用于稳定回归验证底座与记忆闭环，真实企业招聘门户（北森、Moka、大易、飞书招聘、央国企自建站等）的适配、登录接管与验证码暂停将在后续迭代逐站实测。
 5. **SSE 客户端约束**：SSE 服务端支持 `Last-Event-ID` 断线补齐与心跳；每个事件 `data` 帧包含事件时刻任务 `revision`（`0004` 迁移为 `task_events` 增加 `revision` 列，与状态迁移同事务记录）；`follow=false` 会排空全部历史批次（不受单批 200 条限制），非数字 `Last-Event-ID` 返回 `400 INVALID_INPUT`；默认空闲超时（30s）会主动断开无事件连接，客户端应按 `Last-Event-ID` 自动重连去重。浏览器原生 `EventSource` 无法自定义 Authorization 头，桌面端接入时需使用 fetch 流式读取并附加会话令牌（或后续评审后调整鉴权通道）。

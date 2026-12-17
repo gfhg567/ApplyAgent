@@ -122,6 +122,40 @@ function parseHumanAnswer(raw: unknown): Record<string, unknown> {
   return out;
 }
 
+function parseLlmSettingsUpdate(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'llm settings');
+  const out: Record<string, unknown> = {
+    mode: V.assertEnum(r.mode, 'mode', V.LLM_MODES),
+    local_base_url: V.assertString(r.local_base_url, 'local_base_url', { min: 8, max: 512 }),
+    local_model: V.assertString(r.local_model, 'local_model', { min: 1, max: 128 }),
+    cloud_base_url: V.assertString(r.cloud_base_url, 'cloud_base_url', { min: 8, max: 512 }),
+    cloud_model: V.assertString(r.cloud_model, 'cloud_model', { min: 1, max: 128 }),
+    clear_cloud_api_key:
+      r.clear_cloud_api_key === undefined
+        ? false
+        : V.assertBoolean(r.clear_cloud_api_key, 'clear_cloud_api_key'),
+  };
+  if (r.cloud_api_key !== undefined && r.cloud_api_key !== null) {
+    const key = V.assertString(r.cloud_api_key, 'cloud_api_key', { max: 512 }).trim();
+    if (key) out.cloud_api_key = key;
+  }
+  return out;
+}
+
+function parseLlmTestInput(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'llm test input');
+  const out: Record<string, unknown> = {
+    target: V.assertEnum(r.target, 'target', V.LLM_TARGETS),
+    base_url: V.assertString(r.base_url, 'base_url', { min: 8, max: 512 }),
+    model: V.assertString(r.model, 'model', { min: 1, max: 128 }),
+  };
+  if (r.api_key !== undefined && r.api_key !== null) {
+    const key = V.assertString(r.api_key, 'api_key', { max: 512 }).trim();
+    if (key) out.api_key = key;
+  }
+  return out;
+}
+
 function parseApproveInput(raw: unknown): Record<string, unknown> {
   const r = V.assertRecord(raw, 'approve input');
   return {
@@ -248,6 +282,29 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
 
   handle(IPC.env, () => deps.env);
   handle(IPC.health, () => wrap(() => client.request('GET', '/api/v1/health')));
+
+  // --- Model settings ---
+
+  handle(IPC.settingsGetLlm, () =>
+    wrap(() => client.request('GET', '/api/v1/settings/llm')),
+  );
+
+  handle(IPC.settingsUpdateLlm, (_e, raw) =>
+    wrap(() =>
+      client.request('PUT', '/api/v1/settings/llm', {
+        body: parseLlmSettingsUpdate(raw),
+      }),
+    ),
+  );
+
+  handle(IPC.settingsTestLlm, (_e, raw) =>
+    wrap(() =>
+      client.request('POST', '/api/v1/settings/llm/test', {
+        body: parseLlmTestInput(raw),
+        timeoutMs: 20000,
+      }),
+    ),
+  );
 
   // --- Companies & jobs ---
 

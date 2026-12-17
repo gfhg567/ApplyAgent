@@ -1,9 +1,9 @@
 {
   "suite": "sprint02",
-  "generated_at": "2026-12-16T18:09:14.716763+00:00",
+  "generated_at": "2026-12-17T02:58:30.847240+00:00",
   "environment": {
-    "git_commit": "e7b2a68",
-    "git_branch": "feat/s05-gate-b",
+    "git_commit": "378c1f8",
+    "git_branch": "feat/s05-gate-c",
     "os": "Windows-10-10.0.26200-SP0",
     "python": "3.11.14",
     "sqlite": "3.51.1",
@@ -28,7 +28,7 @@
       "title": "AES-GCM 独立 nonce、AAD 防篡改、OS Keyring 与零明文落盘",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.47,
+      "duration_s": 0.45,
       "notes": "OK"
     },
     {
@@ -46,7 +46,7 @@
       "title": "PyMuPDF 文本简历解析含页码证据、多段教育与未知日期不编造",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.5,
+      "duration_s": 0.48,
       "notes": "OK"
     },
     {
@@ -64,7 +64,7 @@
       "title": "重复导入幂等且产出差异预览，不覆盖用户已确认字段",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.47,
+      "duration_s": 0.48,
       "notes": "OK"
     },
     {
@@ -82,7 +82,7 @@
       "title": "动态事实超过 expires_at 后失效不再误复用",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.03,
+      "duration_s": 0.02,
       "notes": "OK"
     },
     {
@@ -91,7 +91,7 @@
       "title": "岗位作用域隔离（不同岗位薪资互不污染）",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.03,
+      "duration_s": 0.05,
       "notes": "OK"
     },
     {
@@ -100,7 +100,7 @@
       "title": "冲突不静默覆盖且拒绝网页注入与密码/验证码写入",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.05,
+      "duration_s": 0.03,
       "notes": "OK"
     },
     {
@@ -118,7 +118,7 @@
       "title": "企业官网目录筛选、追踪参数清理、失效标记与内网链接拦截",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.03,
+      "duration_s": 0.05,
       "notes": "OK"
     },
     {
@@ -127,7 +127,7 @@
       "title": "岗位去重预警（DUPLICATE_APPLICATION）且同企不同岗不误合并",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.03,
+      "duration_s": 0.02,
       "notes": "OK"
     },
     {
@@ -145,7 +145,7 @@
       "title": "ActionPlan 禁 submit、schema 重试与独立 ready_for_review 门禁（离线）",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.0,
+      "duration_s": 0.02,
       "notes": "OK"
     },
     {
@@ -154,7 +154,7 @@
       "title": "真实浏览器双岗闭环（PDF→Vault→跨岗记忆复用→岗位隔离→全盘 canary 零泄漏）",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 11.52,
+      "duration_s": 11.33,
       "notes": "OK"
     }
   ]

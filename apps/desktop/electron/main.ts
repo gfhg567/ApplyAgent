@@ -78,6 +78,11 @@ function registerAppProtocol(rendererDir: string, realRoot: string): void {
 }
 
 const localMock = process.argv.includes('--local-mock') || process.env.APPLYAGENT_MOCK_ATS === '1';
+const visibleBrowser =
+  process.argv.includes('--visible-browser') || process.env.APPLYAGENT_HEADED === '1';
+if (visibleBrowser) {
+  process.env.APPLYAGENT_HEADED = '1';
+}
 
 // The workbench is DOM/CSS only; software rendering is stable on headless/RDP Windows sessions.
 app.disableHardwareAcceleration();
@@ -175,6 +180,7 @@ if (!app.requestSingleInstanceLock()) {
         appVersion: app.getVersion(),
         mode: localMock ? 'local-mock' : 'production',
         mockAtsBaseUrl: null,
+        visibleBrowser,
       };
 
       runtimeManager = new LocalRuntimeManager({ repoRoot, dataDir });

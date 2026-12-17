@@ -39,6 +39,14 @@
 | S05-04 | 安全与隐私审计：专用 profile 隔离与清除、日志/DB/事件/SSE/检查点零验证码/密码/cookie 泄漏、真实站点开关默认关闭与风险确认、限频/紧急停止、Electron IPC 新通道校验单测 | 01-03 | 安全测试与审计脚本全绿；新增 IPC 通道通过恶意/越界入参单测与构建产物零泄漏检查 | Planned |
 | S05-05 | 真实账号人工验收脚本、全量回归、README/DEVELOPMENT_LOG/SPRINT_05 验收与评审材料 | 04 | 用户在真实账号完成登录接管与只读岗位查看/人工停点验收；pytest、三套评测、typecheck/vitest/E2E 全部通过 | Planned |
 
+### Gate C 前置体验升级（2026-12-17，已完成待验收）
+
+按负责人「对齐面灵体验（投递页面完全可见、AI 自动持续操作、遇到问题停下来问用户）」与「代码也全部规整一下」要求，在 BOSS 真实站点适配前先完成本地体验升级（不访问真实 BOSS、不改 Electron 安全边界、不削弱 ADR-010 约束）：
+- **模型设置与接入（本地优先 + 云端兜底）**：`backend/app/providers/settings.py` / `router.py` / `openai_compatible.py` 支持 `off / local / cloud / hybrid` 四种模式；非敏感设置保存在 `app-data/llm-settings.json`，云端 API Key 仅以 AES-256-GCM 私密库存放（`llm:cloud_api_key`），不回显、不写日志/文件/响应；支持本地 Ollama/LM Studio 与云端 OpenAI 兼容端点、连接测试（中文错误提示、不泄漏 Key/原始响应）、`FallbackPlannerProvider`（仅对 `ApplyAgentError` 回退，`PolicyDeniedError` 永不吞掉）；`AppRuntime` 通过 `provider_resolver` 将配置后的 provider 注入 LangGraph Agent，并在保存设置后刷新。
+- **桌面端**：新增「设置 → 模型设置」页面与 3 个白名单 IPC（`ag:settings.getLlm/updateLlm/testLlm`，通道总数 36→39，严格入参校验、测试超时 20s）；`desktop:demo` 默认传 `--visible-browser` 以可见浏览器窗口运行（侧边栏提示「本地演示 · 浏览器窗口可见」）；原有 E2E 保持 headless 不受影响。
+- **代码规整**：`SettingsPage` 合并重复失败结果构造、改用 AntD `Checkbox`；`LLMSettingsService.update` 先完成全部校验再做 Key 轮换/清除（避免校验失败破坏已保存 Key）；模型设置默认值集中定义。
+- **验证**：新增 `tests/integration/test_llm_settings.py`（6 项：密钥加密与轮换/清除/零明文落盘、URL/模型/无 Key 校验、JSON 模式兼容回退与本地无 Authorization、连接测试与错误脱敏、混合回退边界、API 权限/校验/连接测试）；后端定向回归 18 passed；桌面 typecheck、vitest 36 passed、build、Electron E2E（含模型设置页保存）通过；后端全量回归见 `DEVELOPMENT_LOG.md`。真实 BOSS 最小适配（S05-03）与安全审计（S05-04）仍待实施。
+
 ## 4. 验收矩阵
 | Case | 验证 | 通过条件 |
 |---|---|---|

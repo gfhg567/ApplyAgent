@@ -8,7 +8,8 @@ export type PageKey =
   | 'profile'
   | 'memories'
   | 'companies'
-  | 'applications';
+  | 'applications'
+  | 'settings';
 
 export interface AppRoute {
   page: PageKey;
@@ -24,6 +25,7 @@ const PAGE_KEYS: PageKey[] = [
   'memories',
   'companies',
   'applications',
+  'settings',
 ];
 
 export function parseHash(hash: string): AppRoute {

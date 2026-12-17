@@ -356,3 +356,22 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 桌面文案去术语：新增 `utils/display.ts` 中文信息项/分组名称与敏感内容显示（如 `full_name→姓名`、`edu_1→教育经历 1`、`[SENSITIVE_MASKED]→已加密保存（不显示）`）；个人档案、简历识别、人工介入/提交前确认清单、记忆、投递记录、任务详情与时间线移除「实体/字段」「脱敏」「快照」「FTS5」等开发术语，改为用户可理解的文案；同步更新 Electron E2E 选择器，E2E 全通过（35 vitest passed，后端相关测试 8 passed）。
 - **验证**：`test_manual_login_smoke_is_opt_in_and_never_automates_or_reads_page` 通过（静态禁止自动化/读取/Playwright 页面控制 API + 断言 `subprocess.Popen` + 默认参数/窗口大小/--no-proxy 校验）；`python -m backend.app.browser.manual_login_smoke --help` 退出码 0。Agent 未读取或保存真实页面上的账号/验证码/密码/cookie；待用户本人在场扫码验证。
 - **遗留问题与边界**：Gate B 不包含 BOSS 站点识别/岗位读取/真实域名白名单/真实站点开关（Gate C）；桌面系统通知与提示音的真实弹窗/声音需用户在桌面演示时确认（自动化环境已验证主进程回调与调用链）；接管期间 Worker 仅在 `waiting_human(login/captcha)` 以 80ms 泵送 Playwright 事件（为了避免人工页面请求被同步 route-guard 阻塞）；`eval/mock_ats` 的 `/api/mock/*` 与 grant 端点仅本地测试夹具；工作区两个 fixture 历史 EOL 脏标记未提交。
+
+### Sprint 05 Gate C 前置体验升级：模型设置 + LLM 接入 + 可见浏览器演示（2026-12-17，In Review）
+
+- **依据**：负责人希望对齐「投递页面完全可见、AI 自动持续操作、遇到问题停下来问用户」的面灵体验，并选择「本地 Qwen + 免费/低成本云 API 混合」（本机 RTX 5070 Ti 16GB），同时要求「按你说的推进，另外代码也全部规整一下，不要越写越多，变成屎山代码」。在进入 BOSS 真实站点适配前，先把模型配置、Agent 接入与可见浏览器演示落通到本地 Mock ATS；不访问真实 BOSS、不改变 Electron 安全边界与 ADR-010 约束。
+- **实现**：
+  - **后端模型设置**（`backend/app/providers/settings.py`、`router.py`、`openai_compatible.py`）：支持 `off/local/cloud/hybrid` 四种模式；默认未启用，默认本地 `http://127.0.0.1:11434/v1` + `qwen3.5:9b`，云端 `https://dashscope.aliyuncs.com/compatible-mode/v1` + `qwen-plus`。非敏感配置原子写入 `app-data/llm-settings.json`；云端 API Key 通过 `PrivateVaultService.store_secret(record_key="llm:cloud_api_key")` 以 AES-256-GCM 加密，设置/接口响应不回显 Key 或 vault ref；Key 轮换时删除旧密文，清除 Key 时在 `mode=cloud` 下先校验拒绝避免破坏已存配置。非回环模型地址强制 HTTPS，拒绝 URL 内嵌凭据/query/fragment；无 Key 的本地请求不发送 `Authorization`。
+  - **连接测试与混合回退**：`probe_openai_compatible()` 发送短 ping，返回中文成功/失败说明（认证、404、429、超时、连接失败、响应格式），不返回 Key 或原始响应体；`FallbackPlannerProvider` 仅在 `ApplyAgentError` 时从本地切到云端兜底，`PolicyDeniedError`（如出站 canary 泄漏）永不吞掉。`OpenAICompatibleProvider` 遇 `response_format=json_object` 不被本地端点支持（400/422）时自动关闭该选项重试一次，并兼容 ```json 代码围栏。
+  - **Runtime/Agent 接入与 API**（`backend/app/api/runtime.py`、`server.py`、`schemas.py`、`backend/app/agent/graph.py`）：`AppRuntime` 创建 `LLMSettingsService` 并以 `provider_resolver` 向 `make_langgraph_worker_runner` 注入当前 provider（异常回退固定 provider），保存设置后刷新；新增 `GET/PUT /api/v1/settings/llm`、`POST /api/v1/settings/llm/test`（受既有本机会话令牌/Host/Origin 校验保护，请求严格 schema）。未启用或模型失败时仍走确定性规则/人工补充。
+  - **桌面端**（`apps/desktop`）：新增「设置 → 模型设置」页面（模式单选、本地/云端接口与模型、Key 输入留空不改/清除选项、测试连接、保存提示、安全说明）；新增 3 个白名单 IPC（`ag:settings.getLlm/updateLlm/testLlm`，通道数 36→39，严格入参校验、过滤未知字段、测试 20s 超时）；`desktop:demo` 改为 `electron . --local-mock --visible-browser`，main 透出 `visibleBrowser` 并令 `backend.ts` 传 `--headed`，侧边栏显示「本地演示 · 浏览器窗口可见」。
+  - **代码规整**：`SettingsPage` 抽取统一失败结果构造、改用 AntD `Checkbox`；`LLMSettingsService.update()` 调整为全部校验通过后再做 Vault 写入/删除；集中默认值与 URL 校验，移除冗余条件。
+- **测试命令、退出码、通过/失败/跳过**：
+  - 桌面类型检查：`npm --prefix apps/desktop run typecheck` → 退出码 `0` → 通过。
+  - 桌面单测：`npm --prefix apps/desktop run test` → 退出码 `0` → **36 passed / 6 files**（IPC 校验新增模型设置严格入参、路由映射与脱敏）。
+  - 桌面构建：`npm --prefix apps/desktop run build` → 退出码 `0` → 通过。
+  - Electron E2E：`npm --prefix apps/desktop run test:e2e` → 退出码 `0` → **PASS**（`bridge methods=39`；新增步骤打开「模型设置」验证默认本地地址并点击保存显示「模型设置已保存」；既有 Gate B/C/D 闭环与零泄漏审计全部通过）。
+  - 后端定向测试：`.venv\Scripts\python.exe -m pytest -q tests\unit\test_providers_and_context.py tests\integration\test_llm_settings.py tests\integration\test_api_rest_and_sse.py tests\integration\test_langgraph_hybrid_agent.py` → 退出码 `0` → **18 passed**（新增 `test_llm_settings.py` 6 项：密钥加密/轮换/清除与全文件零明文、URL/模型/无 Key 校验、JSON 模式回退与本地无 Authorization、连接测试错误脱敏、混合回退仅吞 `ApplyAgentError`、API 权限/校验/连接测试）。
+  - 后端全量回归：`.venv\Scripts\python.exe -m pytest -q` → 退出码 `0` → **91 passed**（273.02s）。
+  - 独立评测回归：Sprint 01 **12/12**、Sprint 02 **15/15**、Sprint 03 **14/14**（退出码均 `0`，报告已刷新，敏感泄漏 0）。
+- **遗留问题与边界**：本轮仅本地 Mock ATS 验证模型配置/调用/回退链路，真实模型在真实招聘网站上的效果尚未验证；本机未安装 Ollama，用户需自行安装并拉取本地模型，或在本机「模型设置」页填写云端 API Key 并测试连接（不在对话中提供密钥）；`desktop:demo` 现在默认可见浏览器，但真实 BOSS 仍使用独立 Edge 手动登录 smoke，Playwright 控制浏览器被 BOSS 置空的问题留待 Gate C/扩展架构评估；S05-03（BOSS 最小适配器）与 S05-04（安全隐私审计）仍为 Planned；工作区两个 fixture 历史 EOL 脏标记仍未提交。

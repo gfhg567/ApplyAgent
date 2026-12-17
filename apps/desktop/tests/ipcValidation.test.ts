@@ -90,7 +90,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(36);
+    expect(channels).toHaveLength(39);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -549,6 +549,68 @@ describe('IPC valid request mapping and envelope hygiene', () => {
       ['task-1', 'login'],
       ['task-1', 'captcha'],
     ]);
+    h.registration.dispose();
+  });
+
+  it('validates model settings and connection-test inputs strictly', async () => {
+    const h = createHarness();
+    const validSettings = {
+      mode: 'hybrid',
+      local_base_url: 'http://127.0.0.1:11434/v1',
+      local_model: 'qwen3.5:9b',
+      cloud_base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      cloud_model: 'qwen-plus',
+    };
+    await expectInvalid(h, IPC.settingsUpdateLlm, null);
+    await expectInvalid(h, IPC.settingsUpdateLlm, []);
+    await expectInvalid(h, IPC.settingsUpdateLlm, { ...validSettings, mode: 'evil' });
+    await expectInvalid(h, IPC.settingsUpdateLlm, { ...validSettings, local_model: '' });
+    await expectInvalid(h, IPC.settingsUpdateLlm, { ...validSettings, local_base_url: 'x'.repeat(513) });
+    await expectInvalid(h, IPC.settingsUpdateLlm, { ...validSettings, cloud_api_key: 123 });
+    await expectInvalid(h, IPC.settingsUpdateLlm, { ...validSettings, cloud_api_key: 'k'.repeat(513) });
+    await expectInvalid(h, IPC.settingsUpdateLlm, { ...validSettings, clear_cloud_api_key: 'yes' });
+
+    await expectInvalid(h, IPC.settingsTestLlm, null);
+    await expectInvalid(h, IPC.settingsTestLlm, { target: 'evil', base_url: validSettings.local_base_url, model: 'm' });
+    await expectInvalid(h, IPC.settingsTestLlm, { target: 'local', base_url: 'short', model: 'm' });
+    await expectInvalid(h, IPC.settingsTestLlm, { target: 'local', base_url: validSettings.local_base_url, model: '' });
+    await expectInvalid(h, IPC.settingsTestLlm, {
+      target: 'cloud',
+      base_url: validSettings.cloud_base_url,
+      model: 'm',
+      api_key: 'k'.repeat(513),
+    });
+    expect(h.calls).toHaveLength(0);
+
+    await h.invoke(IPC.settingsGetLlm);
+    expect(h.calls.at(-1)).toMatchObject({ method: 'GET', path: '/api/v1/settings/llm' });
+
+    await h.invoke(IPC.settingsUpdateLlm, {
+      ...validSettings,
+      cloud_api_key: '  synthetic-key  ',
+      clear_cloud_api_key: false,
+      evil_extra: 'ignored',
+    });
+    const updateCall = h.calls.at(-1);
+    expect(updateCall).toMatchObject({ method: 'PUT', path: '/api/v1/settings/llm' });
+    const body = updateCall?.opts.body as Record<string, unknown>;
+    expect(body).toEqual({
+      ...validSettings,
+      clear_cloud_api_key: false,
+      cloud_api_key: 'synthetic-key',
+    });
+    expect(body).not.toHaveProperty('evil_extra');
+
+    await h.invoke(IPC.settingsTestLlm, {
+      target: 'local',
+      base_url: validSettings.local_base_url,
+      model: validSettings.local_model,
+    });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/settings/llm/test',
+      opts: { timeoutMs: 20000, body: { target: 'local', base_url: validSettings.local_base_url, model: validSettings.local_model } },
+    });
     h.registration.dispose();
   });
 

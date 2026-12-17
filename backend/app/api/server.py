@@ -29,6 +29,8 @@ from backend.app.api.schemas import (
     ExpectedRevisionRequest,
     HumanAnswerRequest,
     JobImportRequest,
+    LLMConnectionTestRequest,
+    LLMSettingsUpdateRequest,
     MemoryCreateRequest,
     MemoryPatchRequest,
     ProfileFieldPatchRequest,
@@ -323,6 +325,25 @@ def create_app(
             "worker_running": runtime.worker.is_running,
             "worker_id": runtime.worker.worker_id,
         }
+
+    # --- Local / Cloud LLM Settings ---
+
+    @app.get("/api/v1/settings/llm")
+    def get_llm_settings():
+        return runtime.llm_settings.get_public()
+
+    @app.put("/api/v1/settings/llm")
+    def update_llm_settings(req: LLMSettingsUpdateRequest):
+        return runtime.update_llm_settings(req.model_dump())
+
+    @app.post("/api/v1/settings/llm/test")
+    def test_llm_settings(req: LLMConnectionTestRequest):
+        return runtime.test_llm_connection(
+            target=req.target,
+            base_url=req.base_url,
+            model=req.model,
+            api_key=req.api_key,
+        )
 
     # --- Companies & Jobs (FR-04 / FR-05) ---
 
