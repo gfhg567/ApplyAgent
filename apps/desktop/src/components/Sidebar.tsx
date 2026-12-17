@@ -6,6 +6,7 @@ import {
   FileTextOutlined,
   IdcardOutlined,
   MessageOutlined,
+  OrderedListOutlined,
   ProjectOutlined,
   RobotOutlined,
   SettingOutlined,
@@ -34,6 +35,7 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
     label: '求职执行',
     items: [
       { key: 'tasks', label: '投递任务中心', icon: <ProjectOutlined /> },
+      { key: 'lists', label: '投递清单', icon: <OrderedListOutlined /> },
       { key: 'human', label: '人工介入与审核', icon: <MessageOutlined />, badge: 'attention' },
       { key: 'resumes', label: '我的简历', icon: <FileTextOutlined /> },
       { key: 'profile', label: '个人档案', icon: <IdcardOutlined /> },

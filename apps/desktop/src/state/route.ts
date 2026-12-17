@@ -4,6 +4,7 @@ export type PageKey =
   | 'workbench'
   | 'chat'
   | 'tasks'
+  | 'lists'
   | 'human'
   | 'resumes'
   | 'profile'
@@ -21,6 +22,7 @@ const PAGE_KEYS: PageKey[] = [
   'workbench',
   'chat',
   'tasks',
+  'lists',
   'human',
   'resumes',
   'profile',

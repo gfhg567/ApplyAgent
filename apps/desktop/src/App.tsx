@@ -11,6 +11,7 @@ import { ProfilePage } from './pages/ProfilePage';
 import { MemoriesPage } from './pages/MemoriesPage';
 import { CompaniesJobsPage } from './pages/CompaniesJobsPage';
 import { ApplicationsPage } from './pages/ApplicationsPage';
+import { ApplicationListsPage } from './pages/ApplicationListsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ChatPage } from './pages/ChatPage';
 import { isBridgeAvailable } from './api/bridge';
@@ -65,6 +66,8 @@ function renderPage(route: AppRoute) {
       return <ChatPage />;
     case 'tasks':
       return route.taskId ? <TaskDetailPage taskId={route.taskId} /> : <TasksPage />;
+    case 'lists':
+      return <ApplicationListsPage />;
     case 'human':
       return <HumanReviewPage />;
     case 'resumes':
