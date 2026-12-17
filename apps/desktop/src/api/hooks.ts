@@ -31,6 +31,9 @@ export const queryKeys = {
   authorizedSites: ['authorized-sites'] as const,
   tasksList: (state: string, cursor: string | null) =>
     ['tasks', 'list', state || 'all', cursor ?? 'first'] as const,
+  applicationLists: ['application-lists', 'list'] as const,
+  applicationList: (listId: string | null) =>
+    ['application-lists', 'detail', listId] as const,
 };
 
 export function useEnvironment() {
@@ -284,6 +287,28 @@ export function useApplicationsList(params: { limit?: number; cursor?: string | 
     queryFn: () => call((b) => b.listApplications(params)),
     placeholderData: keepPreviousData,
   });
+}
+
+export function useApplicationLists() {
+  return useQuery({
+    queryKey: queryKeys.applicationLists,
+    queryFn: () => call((b) => b.listApplicationLists({ limit: 30 })),
+    refetchInterval: (query) =>
+      (query.state.data?.items ?? []).some((item) => item.status === 'running') ? 3000 : false,
+  });
+}
+
+export function useApplicationList(listId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.applicationList(listId),
+    queryFn: () => call((b) => b.getApplicationList(listId as string)),
+    enabled: Boolean(listId),
+    refetchInterval: (query) => (query.state.data?.status === 'running' ? 2500 : false),
+  });
+}
+
+export function invalidateApplicationListQueries(qc: QueryClient): void {
+  void qc.invalidateQueries({ queryKey: ['application-lists'] });
 }
 
 export function invalidateTaskQueries(qc: QueryClient, taskId?: string | null): void {

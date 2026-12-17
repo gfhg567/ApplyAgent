@@ -68,6 +68,14 @@ const CH = {
   tasksGetReview: 'ag:tasks.getReview',
   tasksApprove: 'ag:tasks.approve',
   applicationsList: 'ag:applications.list',
+  applicationListsList: 'ag:applicationLists.list',
+  applicationListsGet: 'ag:applicationLists.get',
+  applicationListsCreate: 'ag:applicationLists.create',
+  applicationListsStart: 'ag:applicationLists.start',
+  applicationListsPause: 'ag:applicationLists.pause',
+  applicationListsSkipItem: 'ag:applicationLists.skipItem',
+  applicationListsRetryItem: 'ag:applicationLists.retryItem',
+  applicationListsReorder: 'ag:applicationLists.reorder',
   eventsSubscribe: 'ag:events.subscribe',
   eventsUnsubscribe: 'ag:events.unsubscribe',
   eventsFrame: 'ag:events.frame',
@@ -161,6 +169,17 @@ const api: ApplyAgentBridge = {
   approveTask: (taskId, input, idempotencyKey) =>
     invoke(CH.tasksApprove, taskId, input, idempotencyKey),
   listApplications: (params) => invoke(CH.applicationsList, params ?? {}),
+
+  listApplicationLists: (params) => invoke(CH.applicationListsList, params ?? {}),
+  getApplicationList: (listId) => invoke(CH.applicationListsGet, listId),
+  createApplicationList: (input) => invoke(CH.applicationListsCreate, input),
+  startApplicationList: (listId, input) => invoke(CH.applicationListsStart, listId, input),
+  pauseApplicationList: (listId, input) => invoke(CH.applicationListsPause, listId, input),
+  skipApplicationListItem: (listId, itemId, input) =>
+    invoke(CH.applicationListsSkipItem, listId, itemId, input),
+  retryApplicationListItem: (listId, itemId, input) =>
+    invoke(CH.applicationListsRetryItem, listId, itemId, input),
+  reorderApplicationListItems: (listId, input) => invoke(CH.applicationListsReorder, listId, input),
 
   startTaskEvents: (taskId, subscriptionId, lastEventId, onFrame, onStatus) => {
     subscriptions.set(subscriptionId, { onFrame, onStatus });

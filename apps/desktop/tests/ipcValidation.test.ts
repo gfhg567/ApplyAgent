@@ -90,7 +90,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(54);
+    expect(channels).toHaveLength(62);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -121,6 +121,12 @@ describe('IPC malicious / out-of-range / oversized input rejection', () => {
       IPC.tasksTakeoverOpen,
       IPC.tasksGetReview,
       IPC.tasksApprove,
+      IPC.applicationListsGet,
+      IPC.applicationListsStart,
+      IPC.applicationListsPause,
+      IPC.applicationListsSkipItem,
+      IPC.applicationListsRetryItem,
+      IPC.applicationListsReorder,
     ];
     for (const channel of channels) {
       for (const bad of badIds) {
@@ -428,6 +434,130 @@ describe('IPC malicious / out-of-range / oversized input rejection', () => {
     h.registration.dispose();
   });
 
+  it('validates application list creation, control and reorder inputs strictly', async () => {
+    const h = createHarness();
+    const validItem = { apply_url: 'https://careers.example.com/apply/1' };
+    const validCreate = { site_authorized: true, auto_start: false, items: [validItem] };
+
+    await expectInvalid(h, IPC.applicationListsList, { limit: 0 });
+    await expectInvalid(h, IPC.applicationListsList, { limit: 101 });
+    await expectInvalid(h, IPC.applicationListsList, { limit: 1.5 });
+    await expectInvalid(h, IPC.applicationListsList, { limit: '10' });
+    await expectInvalid(h, IPC.applicationListsList, 'not-an-object');
+
+    for (const bad of [
+      null,
+      undefined,
+      [],
+      {},
+      'x',
+      { ...validCreate, items: [] },
+      { ...validCreate, items: 'nope' },
+    ]) {
+      await expectInvalid(h, IPC.applicationListsCreate, bad);
+    }
+    await expectInvalid(h, IPC.applicationListsCreate, {
+      ...validCreate,
+      items: Array.from({ length: 101 }, (_, index) => ({
+        apply_url: `https://example.com/apply/${index}`,
+      })),
+    });
+    await expectInvalid(h, IPC.applicationListsCreate, { ...validCreate, items: [null] });
+    await expectInvalid(h, IPC.applicationListsCreate, {
+      ...validCreate,
+      items: [{ apply_url: 'short' }],
+    });
+    await expectInvalid(h, IPC.applicationListsCreate, {
+      ...validCreate,
+      items: [{ apply_url: `https://example.com/${'a'.repeat(2100)}` }],
+    });
+    await expectInvalid(h, IPC.applicationListsCreate, {
+      ...validCreate,
+      items: [{ apply_url: 123 }],
+    });
+    await expectInvalid(h, IPC.applicationListsCreate, {
+      ...validCreate,
+      items: [{ ...validItem, resume_version_id: '../secrets' }],
+    });
+    await expectInvalid(h, IPC.applicationListsCreate, {
+      ...validCreate,
+      items: [{ ...validItem, confirm_duplicate: 'yes' }],
+    });
+    await expectInvalid(h, IPC.applicationListsCreate, {
+      ...validCreate,
+      items: [{ ...validItem, company_name: 'x'.repeat(201) }],
+    });
+    await expectInvalid(h, IPC.applicationListsCreate, {
+      ...validCreate,
+      items: [{ ...validItem, title: 'x'.repeat(201) }],
+    });
+    await expectInvalid(h, IPC.applicationListsCreate, {
+      ...validCreate,
+      items: [{ ...validItem, batch_name: 'x'.repeat(121) }],
+    });
+    await expectInvalid(h, IPC.applicationListsCreate, {
+      ...validCreate,
+      items: [{ ...validItem, external_id: 'x'.repeat(121) }],
+    });
+    await expectInvalid(h, IPC.applicationListsCreate, { ...validCreate, name: 'x'.repeat(101) });
+    await expectInvalid(h, IPC.applicationListsCreate, { ...validCreate, name: 123 });
+    await expectInvalid(h, IPC.applicationListsCreate, { ...validCreate, site_authorized: 'yes' });
+    await expectInvalid(h, IPC.applicationListsCreate, { ...validCreate, auto_start: 1 });
+    await expectInvalid(h, IPC.applicationListsCreate, {
+      auto_start: false,
+      items: [validItem],
+    });
+
+    const badRevisions: unknown[] = [
+      null,
+      undefined,
+      [],
+      {},
+      { expected_revision: -1 },
+      { expected_revision: 1.5 },
+      { expected_revision: Number.NaN },
+      { expected_revision: 1_000_000_001 },
+      { expected_revision: '0' },
+    ];
+    for (const channel of [IPC.applicationListsStart, IPC.applicationListsPause]) {
+      for (const bad of badRevisions) {
+        await expectInvalid(h, channel, 'list-abc123', bad);
+      }
+    }
+    for (const channel of [IPC.applicationListsSkipItem, IPC.applicationListsRetryItem]) {
+      for (const bad of badRevisions) {
+        await expectInvalid(h, channel, 'list-abc123', 'item-abc123', bad);
+      }
+      for (const badItemId of ['../item', 'item/1', 'item 1', '', 123, null, ['item-1']]) {
+        await expectInvalid(h, channel, 'list-abc123', badItemId, { expected_revision: 1 });
+      }
+    }
+    for (const bad of badRevisions) {
+      await expectInvalid(h, IPC.applicationListsReorder, 'list-abc123', {
+        item_ids: ['item-1'],
+        ...(bad as object),
+      });
+    }
+    for (const badIds of [
+      undefined,
+      null,
+      'item-1',
+      [],
+      Array.from({ length: 101 }, (_, index) => `item-${index}`),
+      ['../secrets'],
+      ['item-1', 'item-1'],
+      ['item-1', 123],
+    ]) {
+      await expectInvalid(h, IPC.applicationListsReorder, 'list-abc123', {
+        expected_revision: 1,
+        item_ids: badIds,
+      });
+    }
+
+    expect(h.calls).toHaveLength(0);
+    h.registration.dispose();
+  });
+
   it('validates resume uploads: MIME, filename, emptiness and byte limits', async () => {
     const h = createHarness();
     await expectInvalid(h, IPC.resumesUpload, { fileName: 'resume.pdf', mimeType: 'text/html', bytes: BYTES });
@@ -706,6 +836,125 @@ describe('IPC valid request mapping and envelope hygiene', () => {
 
     const garbageUnsubscribe = await h.invoke(IPC.eventsUnsubscribe, { subscriptionId: 123 });
     expect(garbageUnsubscribe.ok).toBe(true);
+    h.registration.dispose();
+  });
+
+  it('maps valid application list calls to fixed routes and strips unknown fields', async () => {
+    const h = createHarness();
+
+    await h.invoke(IPC.applicationListsList, { limit: 30, evil_extra: 'x' });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/application-lists',
+      opts: { query: { limit: 30 } },
+    });
+    await h.invoke(IPC.applicationListsList);
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/application-lists',
+      opts: { query: {} },
+    });
+
+    await h.invoke(IPC.applicationListsGet, 'list-abc123');
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/application-lists/list-abc123',
+    });
+
+    await h.invoke(IPC.applicationListsCreate, {
+      name: '春招第一批',
+      site_authorized: true,
+      auto_start: true,
+      token: 'should-not-forward',
+      items: [
+        {
+          apply_url: 'https://careers.example.com/apply/1',
+          company_name: '示例科技',
+          title: '后端工程师',
+          resume_version_id: 'resume-1',
+          batch_name: '2027 校招',
+          external_id: 'ext-1',
+          confirm_duplicate: true,
+          evil_extra: 'x',
+        },
+        { apply_url: 'https://careers.example.com/apply/2' },
+      ],
+      evil_extra: 'x',
+    });
+    const createCall = h.calls.at(-1);
+    expect(createCall).toMatchObject({ method: 'POST', path: '/api/v1/application-lists' });
+    expect(createCall?.opts.body).toEqual({
+      name: '春招第一批',
+      site_authorized: true,
+      auto_start: true,
+      items: [
+        {
+          apply_url: 'https://careers.example.com/apply/1',
+          company_name: '示例科技',
+          title: '后端工程师',
+          resume_version_id: 'resume-1',
+          batch_name: '2027 校招',
+          external_id: 'ext-1',
+          confirm_duplicate: true,
+        },
+        {
+          apply_url: 'https://careers.example.com/apply/2',
+          company_name: null,
+          title: null,
+          resume_version_id: null,
+          batch_name: null,
+          external_id: null,
+          confirm_duplicate: false,
+        },
+      ],
+    });
+    expect(JSON.stringify(createCall)).not.toContain('should-not-forward');
+    expect(JSON.stringify(createCall)).not.toContain('evil_extra');
+
+    await h.invoke(IPC.applicationListsStart, 'list-abc123', { expected_revision: 2 });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/application-lists/list-abc123/start',
+      opts: { body: { expected_revision: 2 } },
+    });
+
+    await h.invoke(IPC.applicationListsPause, 'list-abc123', { expected_revision: 3 });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/application-lists/list-abc123/pause',
+      opts: { body: { expected_revision: 3 } },
+    });
+
+    await h.invoke(IPC.applicationListsSkipItem, 'list-abc123', 'item-abc123', {
+      expected_revision: 4,
+    });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/application-lists/list-abc123/items/item-abc123/skip',
+      opts: { body: { expected_revision: 4 } },
+    });
+
+    await h.invoke(IPC.applicationListsRetryItem, 'list-abc123', 'item-abc123', {
+      expected_revision: 5,
+    });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/application-lists/list-abc123/items/item-abc123/retry',
+      opts: { body: { expected_revision: 5 } },
+    });
+
+    await h.invoke(IPC.applicationListsReorder, 'list-abc123', {
+      expected_revision: 6,
+      item_ids: ['item-2', 'item-1'],
+      evil_extra: 'x',
+    });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'PATCH',
+      path: '/api/v1/application-lists/list-abc123/items/reorder',
+      opts: { body: { expected_revision: 6, item_ids: ['item-2', 'item-1'] } },
+    });
+    expect(JSON.stringify(h.calls.at(-1))).not.toContain('evil_extra');
+
     h.registration.dispose();
   });
 

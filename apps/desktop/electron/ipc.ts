@@ -108,6 +108,72 @@ function parseTaskCreate(raw: unknown): Record<string, unknown> {
   return out;
 }
 
+const MAX_APPLICATION_LIST_ITEMS = 100;
+
+function parseApplicationListItemCreate(raw: unknown, index: number): Record<string, unknown> {
+  const r = V.assertRecord(raw, `items[${index}]`);
+  let confirmDuplicate = false;
+  if (r.confirm_duplicate !== undefined && r.confirm_duplicate !== null) {
+    confirmDuplicate = V.assertBoolean(r.confirm_duplicate, 'confirm_duplicate');
+  }
+  let resumeVersionId: string | null = null;
+  if (r.resume_version_id !== undefined && r.resume_version_id !== null) {
+    resumeVersionId = V.assertId(r.resume_version_id, 'resume_version_id');
+  }
+  return {
+    apply_url: V.assertString(r.apply_url, 'apply_url', { min: 8, max: 2048 }),
+    company_name: V.optionalString(r.company_name, 'company_name', { max: 200 }) ?? null,
+    title: V.optionalString(r.title, 'title', { max: 200 }) ?? null,
+    resume_version_id: resumeVersionId,
+    batch_name: V.optionalString(r.batch_name, 'batch_name', { max: 120 }) ?? null,
+    external_id: V.optionalString(r.external_id, 'external_id', { max: 120 }) ?? null,
+    confirm_duplicate: confirmDuplicate,
+  };
+}
+
+function parseApplicationListCreate(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'application list input');
+  const name = V.optionalString(r.name, 'name', { max: 100 }) ?? null;
+  const rawItems = r.items;
+  if (!Array.isArray(rawItems)) {
+    throw new V.BridgeValidationError('items must be an array');
+  }
+  if (rawItems.length < 1 || rawItems.length > MAX_APPLICATION_LIST_ITEMS) {
+    throw new V.BridgeValidationError('items length out of range');
+  }
+  return {
+    name,
+    site_authorized: V.assertBoolean(r.site_authorized, 'site_authorized'),
+    auto_start: V.assertBoolean(r.auto_start, 'auto_start'),
+    items: rawItems.map((entry, index) => parseApplicationListItemCreate(entry, index)),
+  };
+}
+
+function parseApplicationListItemIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    throw new V.BridgeValidationError('item_ids must be an array');
+  }
+  if (raw.length < 1 || raw.length > MAX_APPLICATION_LIST_ITEMS) {
+    throw new V.BridgeValidationError('item_ids length out of range');
+  }
+  const ids = raw.map((itemId) => V.assertId(itemId, 'item_id'));
+  if (new Set(ids).size !== ids.length) {
+    throw new V.BridgeValidationError('item_ids must not contain duplicates');
+  }
+  return ids;
+}
+
+function parseApplicationListReorder(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'reorder input');
+  return {
+    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', {
+      min: 0,
+      max: MAX_REVISION,
+    }),
+    item_ids: parseApplicationListItemIds(r.item_ids),
+  };
+}
+
 function parseVerificationCodeInput(raw: unknown): Record<string, unknown> {
   const r = V.assertRecord(raw, 'verification code input');
   const code = V.assertString(r.code, 'code', { min: 4, max: 8 }).trim();
@@ -862,6 +928,77 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
         if (cursor) query.cursor = cursor;
       }
       return client.request('GET', '/api/v1/applications', { query });
+    }),
+  );
+
+  // --- Application lists ---
+
+  handle(IPC.applicationListsList, (_e, raw) =>
+    wrap(() => {
+      const query: Record<string, unknown> = {};
+      if (raw !== undefined && raw !== null) {
+        const r = V.assertRecord(raw, 'params');
+        const limit = parseLimit(r.limit);
+        if (limit !== undefined) query.limit = limit;
+      }
+      return client.request('GET', '/api/v1/application-lists', { query });
+    }),
+  );
+
+  handle(IPC.applicationListsGet, (_e, rawId) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'listId');
+      return client.request('GET', `/api/v1/application-lists/${pathId(id)}`);
+    }),
+  );
+
+  handle(IPC.applicationListsCreate, (_e, raw) =>
+    wrap(() =>
+      client.request('POST', '/api/v1/application-lists', {
+        body: parseApplicationListCreate(raw),
+      }),
+    ),
+  );
+
+  for (const [channel, action] of [
+    [IPC.applicationListsStart, 'start'],
+    [IPC.applicationListsPause, 'pause'],
+  ] as const) {
+    handle(channel, (_e, rawId, rawInput) =>
+      wrap(() => {
+        const id = V.assertId(rawId, 'listId');
+        const expected = parseExpectedRevision(rawInput);
+        return client.request('POST', `/api/v1/application-lists/${pathId(id)}/${action}`, {
+          body: { expected_revision: expected },
+        });
+      }),
+    );
+  }
+
+  for (const [channel, action] of [
+    [IPC.applicationListsSkipItem, 'skip'],
+    [IPC.applicationListsRetryItem, 'retry'],
+  ] as const) {
+    handle(channel, (_e, rawId, rawItemId, rawInput) =>
+      wrap(() => {
+        const id = V.assertId(rawId, 'listId');
+        const itemId = V.assertId(rawItemId, 'itemId');
+        const expected = parseExpectedRevision(rawInput);
+        return client.request(
+          'POST',
+          `/api/v1/application-lists/${pathId(id)}/items/${pathId(itemId)}/${action}`,
+          { body: { expected_revision: expected } },
+        );
+      }),
+    );
+  }
+
+  handle(IPC.applicationListsReorder, (_e, rawId, rawInput) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'listId');
+      return client.request('PATCH', `/api/v1/application-lists/${pathId(id)}/items/reorder`, {
+        body: parseApplicationListReorder(rawInput),
+      });
     }),
   );
 

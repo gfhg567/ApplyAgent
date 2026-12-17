@@ -603,6 +603,83 @@ export interface ApplicationRecord {
   evidence: Record<string, unknown>;
 }
 
+// --- Application Lists (batch applications) ---
+
+export type ApplicationListStatus = 'draft' | 'running' | 'paused' | 'completed';
+
+export type ApplicationListItemState =
+  | 'pending'
+  | 'queued'
+  | 'running'
+  | 'waiting_human'
+  | 'paused'
+  | 'review'
+  | 'submitting'
+  | 'verifying'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'invalid';
+
+export interface ApplicationListItem {
+  item_id: string;
+  position: number;
+  apply_url: string;
+  company_name: string | null;
+  title: string | null;
+  resume_version_id: string | null;
+  job_ref: string | null;
+  task_id: string | null;
+  state: ApplicationListItemState;
+  blocked_reason: string | null;
+  error_code: string | null;
+  error_message: string | null;
+}
+
+export interface ApplicationListSummary {
+  list_id: string;
+  name: string;
+  status: ApplicationListStatus;
+  revision: number;
+  total_count: number;
+  succeeded_count: number;
+  active_count: number;
+  waiting_count: number;
+  failed_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApplicationListDetail extends ApplicationListSummary {
+  items: ApplicationListItem[];
+}
+
+export interface ApplicationListCreateItemInput {
+  apply_url: string;
+  company_name?: string | null;
+  title?: string | null;
+  resume_version_id?: string | null;
+  batch_name?: string | null;
+  external_id?: string | null;
+  confirm_duplicate?: boolean;
+}
+
+export interface CreateApplicationListInput {
+  name?: string | null;
+  site_authorized: boolean;
+  auto_start: boolean;
+  items: ApplicationListCreateItemInput[];
+}
+
+export interface ApplicationListListParams {
+  limit?: number;
+}
+
+export interface ReorderApplicationListItemsInput {
+  expected_revision: number;
+  item_ids: string[];
+}
+
 // --- SSE ---
 
 export interface TaskEventFrame {
@@ -714,6 +791,36 @@ export interface ApplyAgentBridge {
     cursor?: string | null;
   }): Promise<ApiResult<Paginated<ApplicationRecord>>>;
 
+  listApplicationLists(
+    params?: ApplicationListListParams,
+  ): Promise<ApiResult<{ items: ApplicationListSummary[] }>>;
+  getApplicationList(listId: string): Promise<ApiResult<ApplicationListDetail>>;
+  createApplicationList(
+    input: CreateApplicationListInput,
+  ): Promise<ApiResult<ApplicationListDetail>>;
+  startApplicationList(
+    listId: string,
+    input: ExpectedRevisionInput,
+  ): Promise<ApiResult<ApplicationListDetail>>;
+  pauseApplicationList(
+    listId: string,
+    input: ExpectedRevisionInput,
+  ): Promise<ApiResult<ApplicationListDetail>>;
+  skipApplicationListItem(
+    listId: string,
+    itemId: string,
+    input: ExpectedRevisionInput,
+  ): Promise<ApiResult<ApplicationListDetail>>;
+  retryApplicationListItem(
+    listId: string,
+    itemId: string,
+    input: ExpectedRevisionInput,
+  ): Promise<ApiResult<ApplicationListDetail>>;
+  reorderApplicationListItems(
+    listId: string,
+    input: ReorderApplicationListItemsInput,
+  ): Promise<ApiResult<ApplicationListDetail>>;
+
   startTaskEvents(
     taskId: string,
     subscriptionId: string,
@@ -778,6 +885,14 @@ export const IPC = {
   tasksGetReview: 'ag:tasks.getReview',
   tasksApprove: 'ag:tasks.approve',
   applicationsList: 'ag:applications.list',
+  applicationListsList: 'ag:applicationLists.list',
+  applicationListsGet: 'ag:applicationLists.get',
+  applicationListsCreate: 'ag:applicationLists.create',
+  applicationListsStart: 'ag:applicationLists.start',
+  applicationListsPause: 'ag:applicationLists.pause',
+  applicationListsSkipItem: 'ag:applicationLists.skipItem',
+  applicationListsRetryItem: 'ag:applicationLists.retryItem',
+  applicationListsReorder: 'ag:applicationLists.reorder',
   eventsSubscribe: 'ag:events.subscribe',
   eventsUnsubscribe: 'ag:events.unsubscribe',
   eventsFrame: 'ag:events.frame',
