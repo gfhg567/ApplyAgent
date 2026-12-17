@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 from urllib.parse import urlsplit
 
 from backend.app.browser.observer import PageObserver
@@ -611,6 +611,15 @@ class TaskPoolWorker:
         if hasattr(self._resolver, "bind_context"):
             self._resolver.bind_context(task_id=task.id, job_id=task.job_ref)  # type: ignore[attr-defined]
 
+    @staticmethod
+    def _has_pending_manual_takeover(pending: list[Any]) -> bool:
+        """True when a waiting task needs visible-browser human interaction."""
+        return any(
+            req.kind in ("login", "captcha")
+            or str((req.question_schema or {}).get("interaction") or "") == "manual"
+            for req in pending
+        )
+
     def _get_or_create_browser_ctx(self, task: TaskRecord) -> _LiveBrowserContext:
         with self._session_lock:
             existing = self._sessions.get(task.id)
@@ -878,11 +887,7 @@ class TaskPoolWorker:
 
             if outcome.task.state == TaskState.WAITING_HUMAN:
                 pending = self._store.list_human_requests(task.id, status="pending")
-                if any(
-                    req.kind in ("login", "captcha")
-                    or str((req.question_schema or {}).get("interaction") or "") == "manual"
-                    for req in pending
-                ):
+                if self._has_pending_manual_takeover(pending):
                     # Parked on human takeover: let the user interact with the visible tab
                     # (native submit allowed only in this state) and focus the browser window.
                     ctx.session.set_human_input_armed(True)
@@ -963,11 +968,7 @@ class TaskPoolWorker:
                 if nav.status == "ok":
                     ctx.navigated = True
             pending = self._store.list_human_requests(task.id, status="pending")
-            if any(
-                req.kind in ("login", "captcha")
-                or str((req.question_schema or {}).get("interaction") or "") == "manual"
-                for req in pending
-            ):
+            if self._has_pending_manual_takeover(pending):
                 ctx.session.set_human_input_armed(True)
             ctx.session.bring_to_front()
             self.last_open_result = {"task_id": task_id, "opened": True}

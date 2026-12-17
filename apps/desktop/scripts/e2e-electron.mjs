@@ -185,7 +185,13 @@ function scanDirectoryForStrings(rootDir, needles) {
       if (entry.isDirectory()) {
         stack.push(full);
       } else if (entry.isFile()) {
-        const text = fs.readFileSync(full, 'utf-8');
+        let text;
+        try {
+          text = fs.readFileSync(full, 'utf-8');
+        } catch {
+          // Transient SQLite WAL/SHM files may disappear while the audit scans app-data.
+          continue;
+        }
         for (const needle of needles) {
           if (text.includes(needle)) hits.push(`${path.relative(repoRoot, full)} :: ${needle}`);
         }

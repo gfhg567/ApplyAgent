@@ -27,7 +27,7 @@ from backend.app.browser.page_signals import (
 )
 from backend.app.browser.session import BrowserSession
 from backend.app.browser.tools import BrowserTools
-from backend.app.chat.agent import ChatToolKit, run_tool_chat_agent
+from backend.app.chat.agent import ChatToolKit
 from backend.app.chat.context import build_chat_context_summary
 from backend.app.config import AppConfig
 from backend.app.domain.models import (

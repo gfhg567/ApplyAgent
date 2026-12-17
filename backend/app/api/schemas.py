@@ -2,23 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import Field
 
 from backend.app.domain.models import SensitivityLevel, StrictModel
-
-
-class ErrorDetail(StrictModel):
-    code: str
-    message: str
-    retryable: bool = False
-    trace_id: str
-    details: dict[str, Any] | None = None
-
-
-class ErrorEnvelope(StrictModel):
-    error: ErrorDetail
 
 
 class CompanyCreateRequest(StrictModel):

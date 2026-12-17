@@ -13,7 +13,6 @@ from backend.app.api.server import create_app
 from backend.app.chat.agent import ChatToolKit
 from backend.app.config import AppConfig
 from backend.app.domain.models import SensitivityLevel
-from backend.app.domain.state_machine import TaskState
 from backend.app.vault.keyring_store import InMemoryKeyringStore
 
 

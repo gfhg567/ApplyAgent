@@ -17,7 +17,7 @@ from backend.app.browser.session import BrowserSession
 from backend.app.config import AppConfig
 from backend.app.domain.models import PageKind
 from backend.app.policy.gateway import PolicyGateway
-from backend.app.policy.redaction import RedactionGuard, sha256_bytes
+from backend.app.policy.redaction import RedactionGuard
 from backend.app.vault.keyring_store import InMemoryKeyringStore
 from eval.fixtures.synthetic_data import build_synthetic_resolver
 from eval.mock_ats.server import MockATSServer

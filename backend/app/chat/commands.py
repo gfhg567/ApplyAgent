@@ -160,13 +160,14 @@ _STATUS_QUESTION_MARKERS = (
 _STATUS_HOW_GUARD_RE = re.compile(r"怎么(?!样)")
 
 
-def _compact(text: str) -> str:
+def compact_text(text: str) -> str:
+    """Normalize Chinese/English punctuation and whitespace for command matching."""
     return _PUNCT_RE.sub("", (text or "").strip())
 
 
 def detect_task_command(content: str) -> str | None:
     """Return a deterministic command key, or None when the text is not a clear command."""
-    compact = _compact(content)
+    compact = compact_text(content)
     if not compact:
         return None
 

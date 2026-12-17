@@ -245,6 +245,3 @@ export function taskAttentionReason(state: TaskState): string | null {
   }
 }
 
-export function isTerminalState(state: TaskState): boolean {
-  return state === 'succeeded' || state === 'failed' || state === 'cancelled';
-}

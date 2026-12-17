@@ -67,6 +67,3 @@ export function describeApiError(error: unknown): string {
   return '操作失败，请重试。';
 }
 
-export function apiErrorCode(error: unknown): string | null {
-  return error instanceof ApiClientError ? error.detail.code : null;
-}

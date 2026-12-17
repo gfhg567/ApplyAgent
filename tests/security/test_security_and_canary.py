@@ -12,7 +12,6 @@ from backend.app.browser.session import BrowserSession
 from backend.app.browser.submitter import IsolatedSubmitter
 from backend.app.browser.tools import BrowserTools
 from backend.app.config import AppConfig
-from backend.app.domain.exceptions import PolicyDeniedError
 from backend.app.domain.models import (
     ClickArgs,
     FillArgs,

@@ -659,3 +659,19 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 后端全量 `pytest -q`：**212 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 的 12/14 `.invalid` 域名用例，与本轮无关）。
   - 桌面端：`typecheck` 通过、`vitest` **53 passed**（7 文件，新增职业分析 IPC 校验用例）、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`pass=true`，`bridge methods=66`，33 步全流程新增「求职规划页面推荐加载与 bridge 匹配/优化调用」验证、无渲染控制台错误）。
 - **说明与边界**：所有匹配/优化/推荐均为确定性、可解释的只读分析，不调用外部模型、不编造经历、不自动修改档案或提交申请；对话中由已配置模型基于工具返回数据进一步解释与润色。
+
+### 全项目代码规整、去重与文档刷新（2026-12-18）
+
+- **清理未使用代码**：
+  - 删除 `api/schemas.py` 中未被引用的 `ErrorDetail`/`ErrorEnvelope` 与随之无用的 `Any` 导入；删除 `chat/service.py` 中未使用的 `ChatConversationRecord`。
+  - 删除桌面端未被引用的导出 `api/bridge.ts::apiErrorCode`、`utils/format.ts::isTerminalState`；`browser/page_signals.py` 内部判断函数 `_is_safe_form_control` 私有化，并移除 `find_add_entry_control` 未使用的 `include` 参数；`CareerPage` 简化推荐跳转函数参数。
+  - 清理 6 个测试文件中未使用的导入（`pytest`/`TaskState`/`sha256_bytes`/`run_tool_chat_agent`/`time`/`Any`/`PolicyDeniedError`）。
+- **消除重复实现**：
+  - `chat/agent.py` 改为复用 `chat/commands.py` 新增的公共 `compact_text`，移除重复的标点归一化正则。
+  - `tasks/worker.py` 提取 `_has_pending_manual_takeover(pending)`，统一两处人工接管/页面接管判定复用。
+- **修复测试基础设施偶发问题**：`apps/desktop/scripts/e2e-electron.mjs` 的 app-data 泄漏审计扫描忽略并发消失的 SQLite WAL/SHM 瞬态文件（读取失败时跳过），消除退出清理与扫描竞争的偶发 `ENOENT`。
+- **文档清晰化**：重写 `README.md` 为当前功能总览、目录结构、环境准备、运行方式、测试验证与边界说明（去除过时的阶段流水式描述）；详细历史与验收记录保留在本文件。
+- **验证**：
+  - 后端全量 `pytest -q`：**212 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 的 `.invalid` 域名用例）。
+  - 桌面端：`typecheck` 通过、`vitest` **53 passed**（7 文件）、`build` 通过、Electron E2E **PASS**（`pass=true`，`bridge methods=66`，33 步全流程、无渲染控制台错误）。
+  - 后端编译 `compileall` 通过，未使用导入扫描无剩余告警（`annotations` 除外）。

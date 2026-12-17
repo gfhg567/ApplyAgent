@@ -14,7 +14,7 @@ import json
 import re
 from typing import Any, Callable
 
-from backend.app.chat.commands import execute_task_command
+from backend.app.chat.commands import compact_text, execute_task_command
 from backend.app.chat.context import summarize_task_review
 from backend.app.tasks.agent_activity import FIELD_LABELS_ZH, STATE_LABELS_ZH, build_task_activity
 
@@ -71,7 +71,6 @@ _NEGATION_PREFIX_RE = re.compile(r"别(?:帮我|再)?(?:暂停|继续|恢复|取
 _CANCEL_AFFIRMATIVE_PHRASES = ("不要投了", "别投了", "不投了", "不要投", "别投", "不投")
 
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
-_PUNCT_RE = re.compile(r"[\s，。！!、,.~～…：:；;“”\"'‘’()（）【】\[\]<>《》]+")
 
 _CORRECTIVE_PROMPT = (
     "上一条回复不是合法的单对象 JSON。请只输出 "
@@ -142,7 +141,7 @@ def _has_action_intent(content: str, action: str) -> bool:
     keywords = _ACTION_KEYWORDS.get(action)
     if not keywords:
         return False
-    compact = _PUNCT_RE.sub("", (content or "").strip())
+    compact = compact_text(content)
     if not compact or len(compact) > 60:
         return False
     if any(marker in compact for marker in _QUESTION_MARKERS):

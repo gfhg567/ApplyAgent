@@ -114,28 +114,24 @@ def is_safe_add_entry_label(label: str | None) -> bool:
     return bool(_ADD_ENTRY_RE.search(raw))
 
 
-def is_safe_form_control(el: ObservedElement) -> bool:
+def _is_safe_form_control(el: ObservedElement) -> bool:
     return bool(el.visible and not el.disabled and not el.is_submit_like)
 
 
 def find_expand_control(obs: PageObservation) -> ObservedElement | None:
     for el in obs.elements:
-        if el.role not in ("button", "link") or not is_safe_form_control(el):
+        if el.role not in ("button", "link") or not _is_safe_form_control(el):
             continue
         if is_safe_expand_label(el.label):
             return el
     return None
 
 
-def find_add_entry_control(
-    obs: PageObservation, *, include: set[str] | None = None
-) -> ObservedElement | None:
+def find_add_entry_control(obs: PageObservation) -> ObservedElement | None:
     for el in obs.elements:
-        if el.role not in ("button", "link") or not is_safe_form_control(el):
+        if el.role not in ("button", "link") or not _is_safe_form_control(el):
             continue
         if not is_safe_add_entry_label(el.label):
-            continue
-        if include is not None and not any(keyword in (el.label or "") for keyword in include):
             continue
         return el
     return None

@@ -7,7 +7,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
-import pytest
 from fastapi.testclient import TestClient
 from playwright.sync_api import Error as PlaywrightError
 

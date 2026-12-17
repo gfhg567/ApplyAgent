@@ -167,14 +167,13 @@ export function CareerPage() {
     }
   };
 
-  const openRecommendation = (jobId: string, taskId: string | null) => {
+  const openRecommendation = (taskId: string | null) => {
     if (taskId) {
       setFocusTaskId(taskId);
       navigate(`tasks/${taskId}`);
       return;
     }
     navigate('companies');
-    void jobId;
   };
 
   return (
@@ -586,14 +585,14 @@ export function CareerPage() {
                         {item.already_task_id ? (
                           <Button
                             size="small"
-                            onClick={() => openRecommendation(item.job_id, item.already_task_id)}
+                            onClick={() => openRecommendation(item.already_task_id)}
                           >
                             已有任务 · 查看
                           </Button>
                         ) : (
                           <Button
                             size="small"
-                            onClick={() => openRecommendation(item.job_id, null)}
+                            onClick={() => openRecommendation(null)}
                           >
                             去企业岗位
                           </Button>

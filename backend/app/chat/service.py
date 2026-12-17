@@ -28,14 +28,6 @@ def _iso_now() -> str:
 
 
 @dataclass(frozen=True)
-class ChatConversationRecord:
-    id: str
-    title: str
-    created_at: str
-    updated_at: str
-
-
-@dataclass(frozen=True)
 class ChatMessageRecord:
     id: str
     conversation_id: str
