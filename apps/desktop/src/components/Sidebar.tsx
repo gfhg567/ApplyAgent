@@ -7,6 +7,7 @@ import {
   IdcardOutlined,
   MessageOutlined,
   ProjectOutlined,
+  RobotOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
 import type { ReactNode } from 'react';
@@ -24,7 +25,10 @@ interface NavItem {
 const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
   {
     label: '总览',
-    items: [{ key: 'workbench', label: '求职工作台', icon: <AppstoreOutlined /> }],
+    items: [
+      { key: 'workbench', label: '求职工作台', icon: <AppstoreOutlined /> },
+      { key: 'chat', label: 'AI 助手', icon: <RobotOutlined /> },
+    ],
   },
   {
     label: '求职执行',

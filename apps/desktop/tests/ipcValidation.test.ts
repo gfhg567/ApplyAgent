@@ -90,7 +90,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(48);
+    expect(channels).toHaveLength(52);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -227,6 +227,18 @@ describe('IPC malicious / out-of-range / oversized input rejection', () => {
     ]) {
       await expectInvalid(h, IPC.sitesRevokeAuthorized, bad);
     }
+
+    // AI chat validation
+    for (const badId of ['../secrets', 'conv/bad', 'conv bad', '', 123, ['conv-1']]) {
+      await expectInvalid(h, IPC.chatGetConversation, badId);
+      await expectInvalid(h, IPC.chatDeleteConversation, badId);
+    }
+    await expectInvalid(h, IPC.chatSendMessage, null);
+    await expectInvalid(h, IPC.chatSendMessage, {});
+    await expectInvalid(h, IPC.chatSendMessage, { content: '' });
+    await expectInvalid(h, IPC.chatSendMessage, { content: 'x'.repeat(4001) });
+    await expectInvalid(h, IPC.chatSendMessage, { content: '你好', conversation_id: '../secrets' });
+    await expectInvalid(h, IPC.chatSendMessage, { content: 123 });
 
     // answers
     await expectInvalid(h, IPC.tasksAnswer, 'task-1', { request_id: 'req-1', answer: '' }, VALID_KEY);
@@ -466,6 +478,34 @@ describe('IPC valid request mapping and envelope hygiene', () => {
       method: 'POST',
       path: '/api/v1/sites/authorized/revoke',
       opts: { body: { origin: 'https://careers.example.com:443' } },
+    });
+
+    await h.invoke(IPC.chatListConversations, { limit: 20 });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/chat/conversations',
+      opts: { query: { limit: 20 } },
+    });
+    await h.invoke(IPC.chatGetConversation, 'conv-abc123');
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/chat/conversations/conv-abc123',
+    });
+    await h.invoke(IPC.chatSendMessage, {
+      content: '帮我看看资料',
+      conversation_id: 'conv-abc123',
+      evil_extra: 'x',
+    });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/chat/messages',
+      opts: { body: { content: '帮我看看资料', conversation_id: 'conv-abc123' } },
+    });
+    expect(JSON.stringify(h.calls.at(-1))).not.toContain('evil_extra');
+    await h.invoke(IPC.chatDeleteConversation, 'conv-abc123');
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'DELETE',
+      path: '/api/v1/chat/conversations/conv-abc123',
     });
 
     await h.invoke(IPC.tasksGet, 'task-abc123');

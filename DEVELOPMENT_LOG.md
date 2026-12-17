@@ -492,3 +492,20 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 后端定向回归（`test_real_site_authorization + test_langgraph_hybrid_agent + test_profile_autofill + test_real_site_pilot + test_task_pool_concurrency`）→ **22 passed**；全量 `pytest -q`：**111 passed, 1 failed（既有问题）**——失败项仍为 `tests/e2e/test_sprint03_eval.py` 的 `IDEM01`/`REV01` 使用远端 `.invalid` 域名被默认真实站点策略 403，与本次改动无关。
   - 桌面端：`npm run typecheck` 通过、`npm run test` **36 passed**、`npm run build` 通过、`npm run test:e2e` 退出码 `0` → **PASS**（`bridge methods=48`，完整既有流程回归通过）。
 - **说明与下一步**：真实站点 AI 需用户在「模型设置」启用云端 API 并测试连接；未启用时仍按固定规则 + 人工补充运行。开放题草稿、未知字段映射与多步翻页的实际准确率依赖所配置模型，建议在真实招聘网站逐站实测；登录验证码仍必须由本人在可见浏览器完成，最终提交仍需逐任务人工审核授权、绝不自动提交。
+
+### AI 助手对话（参考面灵）：本地会话历史 + 云端模型多轮对话 + 脱敏资料上下文（2026-12-17）
+
+- **依据**：用户提供招商局 `cmhk.zhiye.com` 登录测试链接，并希望「有地方可以和 AI 对话，参考面灵」。
+- **后端**（`0006_ai_chat.sql`、`chat/service.py`、`chat/context.py`、`providers/openai_compatible.py`、`providers/router.py`、`api/runtime.py`、`api/schemas.py`、`api/server.py`）：
+  - 新增 `chat_conversations`/`chat_messages` 表与 `ChatService`：会话列表（含条数与最近消息预览）、会话详情、首条消息自动生成标题、删除会话、原子写入用户+助手消息；写入前统一经 `RedactionGuard` 脱敏。
+  - 新增 `GET /api/v1/chat/conversations`、`GET /api/v1/chat/conversations/{id}`、`POST /api/v1/chat/messages`（`content` 1-4000 字，可选 `conversation_id`，缺省自动新建会话）、`DELETE /api/v1/chat/conversations/{id}`。
+  - `OpenAICompatibleProvider` 新增 `chat_completion` 自由对话方法（复用所选本地/云端/混合模型、API Key 认证与超时；发送前与响应后均执行敏感 canary 防火墙）；`FallbackPlannerProvider` 同步支持聊天本地优先/云端兜底；`AppRuntime.chat_with_ai` 在模型未配置时返回 `MODEL_NOT_CONFIGURED` 引导，调用失败不会产生空会话。
+  - 系统提示词参考面灵求职助手，注入本地脱敏摘要（已确认个人资料、AI 记忆、最近 8 个任务与本地附件清单；私密/机密值仅 `[SENSITIVE_MASKED]`，不发送原文），历史仅带最近 20 条消息；明确要求不编造经历、不索取验证码/密码、不声称已修改资料或提交申请。
+- **桌面端**（`ChatPage.tsx`、`App.tsx`、`state/route.ts`、`Sidebar.tsx`、`protocol.ts`/`preload.ts`/`ipc.ts`/`bridge.ts`、`global.css`）：
+  - 新增「总览 → AI 助手」页面：左侧为对话记录列表（自动标题、最近时间、条数、预览、删除确认），右侧为聊天气泡、欢迎页与 4 个快捷提问、Enter 发送/Shift+Enter 换行、发送中与错误提示；顶部展示当前模型标签，模型未配置时显示引导与「去模型设置」按钮。
+  - 新增 4 个白名单 IPC（`listChatConversations`/`getChatConversation`/`sendChatMessage`/`deleteChatConversation`，通道 48→52），聊天请求主进程超时 120 秒；模型未配置/请求失败/输出异常错误码映射为中文提示。
+- **验证**：
+  - 新增 `tests/integration/test_ai_chat.py` **2 passed**：模型未配置返回 `MODEL_NOT_CONFIGURED` 且不产生会话；注入假模型验证会话创建、自动标题、多轮历史裁剪、列表/详情/删除；验证系统提示词包含已确认资料/AI 记忆/任务摘要与 `[SENSITIVE_MASKED]` 且不泄露明文手机号，用户输入中的敏感值被 `[REDACTED]` 脱敏；`OpenAICompatibleProvider.chat_completion` 请求格式与出站/入站 canary 拦截。
+  - 后端定向回归（`test_ai_chat + test_llm_settings + test_providers_and_context + test_real_site_authorization + test_langgraph_hybrid_agent + test_api_rest_and_sse`）→ **25 passed**。
+  - 桌面端：`typecheck` 通过、`vitest` **36 passed**、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`bridge methods=52`，新增 AI 助手页面加载与模型未配置引导断言）。
+- **说明与下一步**：AI 助手当前为只读问答与建议，不会自动修改资料/记忆或提交申请；需先在「模型设置」启用云端 API（推荐）或本地/混合模型。招商局 `cmhk.zhiye.com` 登录链接可作为真实站点测试链接在新建任务中粘贴使用（登录/验证码由本人在可见浏览器接管，提交仍需逐任务人工审核授权）。

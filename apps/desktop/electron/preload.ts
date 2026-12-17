@@ -23,6 +23,10 @@ const CH = {
   settingsTestLlm: 'ag:settings.testLlm',
   sitesListAuthorized: 'ag:sites.listAuthorized',
   sitesRevokeAuthorized: 'ag:sites.revokeAuthorized',
+  chatListConversations: 'ag:chat.listConversations',
+  chatGetConversation: 'ag:chat.getConversation',
+  chatSendMessage: 'ag:chat.sendMessage',
+  chatDeleteConversation: 'ag:chat.deleteConversation',
   companiesList: 'ag:companies.list',
   companiesCreate: 'ag:companies.create',
   jobsList: 'ag:jobs.list',
@@ -101,6 +105,12 @@ const api: ApplyAgentBridge = {
   testLlmConnection: (input) => invoke(CH.settingsTestLlm, input),
   getAuthorizedSites: () => invoke(CH.sitesListAuthorized),
   revokeAuthorizedSite: (origin) => invoke(CH.sitesRevokeAuthorized, origin),
+
+  listChatConversations: (params) => invoke(CH.chatListConversations, params ?? {}),
+  getChatConversation: (conversationId) => invoke(CH.chatGetConversation, conversationId),
+  sendChatMessage: (input) => invoke(CH.chatSendMessage, input),
+  deleteChatConversation: (conversationId) =>
+    invoke(CH.chatDeleteConversation, conversationId),
 
   listCompanies: (params) => invoke(CH.companiesList, params ?? {}),
   createCompany: (input) => invoke(CH.companiesCreate, input),

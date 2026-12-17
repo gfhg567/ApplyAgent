@@ -27,6 +27,7 @@ from backend.app.api.runtime import AppRuntime
 from backend.app.api.schemas import (
     AuthorizedSiteRevokeRequest,
     BrowserProfileClearRequest,
+    ChatMessageSendRequest,
     CompanyCreateRequest,
     ExpectedRevisionRequest,
     HumanAnswerRequest,
@@ -418,6 +419,50 @@ def create_app(
         canonical = canonical_https_origin(req.origin)
         revoked = runtime.site_auth.revoke(canonical)
         return {"origin": canonical, "revoked": revoked}
+
+    # --- AI Assistant Chat (sanitized local context + configured cloud/local model) ---
+
+    @app.get("/api/v1/chat/conversations")
+    def list_chat_conversations(limit: int = Query(default=30, ge=1, le=100)):
+        return {"items": runtime.chat.list_conversations(limit=limit)}
+
+    @app.get("/api/v1/chat/conversations/{conversation_id}")
+    def get_chat_conversation(
+        conversation_id: str = PathParam(min_length=1, max_length=120),
+    ):
+        conversation = runtime.chat.get_conversation(conversation_id)
+        messages = runtime.chat.list_messages(conversation_id, limit=200)
+        return {
+            "conversation": conversation,
+            "messages": [
+                {
+                    "id": msg.id,
+                    "conversation_id": msg.conversation_id,
+                    "role": msg.role,
+                    "content": runtime.redaction.sanitize_text(msg.content),
+                    "created_at": msg.created_at,
+                }
+                for msg in messages
+            ],
+        }
+
+    @app.post("/api/v1/chat/messages")
+    def send_chat_message(req: ChatMessageSendRequest):
+        return runtime.chat_with_ai(
+            content=req.content, conversation_id=req.conversation_id
+        )
+
+    @app.delete("/api/v1/chat/conversations/{conversation_id}")
+    def delete_chat_conversation(
+        conversation_id: str = PathParam(min_length=1, max_length=120),
+    ):
+        deleted = runtime.chat.delete_conversation(conversation_id)
+        if not deleted:
+            raise ApplyAgentError(
+                code="RESOURCE_NOT_FOUND",
+                safe_message=f"Chat conversation '{conversation_id}' not found",
+            )
+        return {"deleted": True, "conversation_id": conversation_id}
 
     # --- Companies & Jobs (FR-04 / FR-05) ---
 

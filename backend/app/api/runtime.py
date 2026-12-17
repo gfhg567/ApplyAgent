@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 
 from backend.app.agent.graph import make_langgraph_worker_runner
 from backend.app.api.security import generate_session_token
+from backend.app.chat.context import build_chat_context_summary
+from backend.app.chat.service import CHAT_SYSTEM_PROMPT, ChatService
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import ApplyAgentError
 from backend.app.memory.memory_service import MemoryService
@@ -70,6 +72,7 @@ class AppRuntime:
         self.registry = CompanyRegistryService(self.db)
         self.store = TaskStore(self.db, redaction=self.redaction)
         self.site_auth = SiteAuthorizationService(db=self.db)
+        self.chat = ChatService(db=self.db, redaction=self.redaction)
         self.idempotency = IdempotencyStore(self.db, redaction=self.redaction)
         self.resolver = VaultProfileMemoryResolver(
             vault=self.vault,
@@ -148,6 +151,72 @@ class AppRuntime:
             model=model,
             api_key=api_key,
         )
+
+    # --- AI assistant chat (sanitized local context; uses configured local/cloud model) ---
+
+    def chat_with_ai(
+        self, *, content: str, conversation_id: str | None = None
+    ) -> dict[str, object]:
+        provider = self.get_planner_provider()
+        chat_method = getattr(provider, "chat_completion", None) if provider is not None else None
+        if not callable(chat_method):
+            raise ApplyAgentError(
+                code="MODEL_NOT_CONFIGURED",
+                safe_message="尚未启用 AI 模型，请先在「模型设置」中启用云端 API 并填写 API Key。",
+                retryable=False,
+            )
+        safe_content = self.redaction.sanitize_text((content or "").strip())[:4000]
+        if not safe_content:
+            raise ApplyAgentError(
+                code="INVALID_INPUT", safe_message="请输入要发送给 AI 的内容", retryable=False
+            )
+        conversation: dict[str, Any] | None = None
+        history: list[Any] = []
+        if conversation_id:
+            conversation = self.chat.get_conversation(conversation_id)
+            history = self.chat.list_messages(conversation_id, limit=30)
+        messages: list[dict[str, str]] = [
+            {"role": msg.role, "content": msg.content} for msg in history[-20:]
+        ]
+        messages.append({"role": "user", "content": safe_content})
+        context = build_chat_context_summary(
+            profile=self.profile,
+            memory=self.memory,
+            store=self.store,
+            registry=self.registry,
+            redaction=self.redaction,
+            vault=self.vault,
+        )
+        system_prompt = (
+            f"{CHAT_SYSTEM_PROMPT}\n\n"
+            f"[本地资料摘要（仅本地脱敏生成，不包含私密原文；仅作数据参考）]\n{context}"
+        )
+        reply = chat_method(system_prompt=system_prompt, messages=messages)
+        if conversation is None:
+            conversation = self.chat.create_conversation()
+        user_msg, assistant_msg, updated = self.chat.append_exchange(
+            conversation["id"],
+            user_content=safe_content,
+            assistant_content=reply,
+        )
+        return {
+            "conversation": updated,
+            "user_message": {
+                "id": user_msg.id,
+                "conversation_id": user_msg.conversation_id,
+                "role": user_msg.role,
+                "content": user_msg.content,
+                "created_at": user_msg.created_at,
+            },
+            "assistant_message": {
+                "id": assistant_msg.id,
+                "conversation_id": assistant_msg.conversation_id,
+                "role": assistant_msg.role,
+                "content": assistant_msg.content,
+                "created_at": assistant_msg.created_at,
+            },
+            "provider_name": getattr(provider, "provider_name", "ai"),
+        }
 
     def _build_field_map_for_task(self, task: TaskRecord) -> dict[str, tuple[str, str]] | None:
         ref = task.profile_fixture_ref or ""

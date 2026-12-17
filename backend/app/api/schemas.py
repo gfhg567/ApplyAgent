@@ -138,3 +138,8 @@ class LLMConnectionTestRequest(StrictModel):
     base_url: str = Field(min_length=8, max_length=512)
     model: str = Field(min_length=1, max_length=128)
     api_key: str | None = Field(default=None, max_length=512)
+
+
+class ChatMessageSendRequest(StrictModel):
+    content: str = Field(min_length=1, max_length=4000)
+    conversation_id: str | None = Field(default=None, max_length=120)

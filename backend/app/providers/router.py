@@ -39,3 +39,28 @@ class FallbackPlannerProvider:
             if self._fallback is None:
                 raise
             return self._fallback.plan_next_action(context)
+
+    def chat_completion(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 1200,
+    ) -> str:
+        """AI assistant chat with the same local-first/cloud-fallback semantics."""
+        try:
+            return self._primary.chat_completion(  # type: ignore[attr-defined]
+                system_prompt=system_prompt,
+                messages=messages,
+                max_tokens=max_tokens,
+            )
+        except PolicyDeniedError:
+            raise
+        except (ApplyAgentError, AttributeError):
+            if self._fallback is None:
+                raise
+            return self._fallback.chat_completion(  # type: ignore[attr-defined]
+                system_prompt=system_prompt,
+                messages=messages,
+                max_tokens=max_tokens,
+            )

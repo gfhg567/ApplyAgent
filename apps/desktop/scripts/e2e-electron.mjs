@@ -385,12 +385,16 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 48 &&
+    security.bridgeKeys.length === 52 &&
       security.bridgeKeys.includes('getLlmSettings') &&
       security.bridgeKeys.includes('updateLlmSettings') &&
       security.bridgeKeys.includes('testLlmConnection') &&
       security.bridgeKeys.includes('getAuthorizedSites') &&
       security.bridgeKeys.includes('revokeAuthorizedSite') &&
+      security.bridgeKeys.includes('listChatConversations') &&
+      security.bridgeKeys.includes('getChatConversation') &&
+      security.bridgeKeys.includes('sendChatMessage') &&
+      security.bridgeKeys.includes('deleteChatConversation') &&
       security.bridgeKeys.includes('upsertProfileField') &&
       security.bridgeKeys.includes('uploadProfilePhoto') &&
       security.bridgeKeys.includes('deleteProfileEntity') &&
@@ -1374,6 +1378,14 @@ try {
   await window.getByRole('button', { name: '保存设置' }).click();
   await window.getByText('模型设置已保存').waitFor({ timeout: 10000 });
   logStep('model settings page', 'local defaults loaded and saved through IPC whitelist');
+
+  // --- 10c) AI assistant page (empty history + model-not-configured guidance) ---
+  await navTo(window, 'chat', 'AI 助手');
+  await window
+    .getByRole('heading', { name: '你好，我是你的 AI 求职助手' })
+    .waitFor({ timeout: 10000 });
+  await window.getByText('AI 未启用').first().waitFor({ timeout: 10000 });
+  logStep('ai assistant page', 'chat page loads, chat history IPC works, model guidance shown');
 
   // --- 11) Duplicate application guard through GUI ---
   await navTo(window, 'tasks', '投递任务中心');

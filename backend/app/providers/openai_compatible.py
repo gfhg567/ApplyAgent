@@ -173,3 +173,74 @@ class OpenAICompatibleProvider:
         finally:
             if close_client:
                 client.close()
+
+    def chat_completion(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 1200,
+    ) -> str:
+        """Free-form AI assistant chat (NOT tool-calling) with strict canary firewall."""
+        outbound_text = system_prompt + "\n" + "\n".join(
+            str(m.get("content", "")) for m in messages
+        )
+        if self._redaction.find_leaks(outbound_text):
+            raise PolicyDeniedError(
+                "Refusing outbound AI chat request: sensitive canary detected in context"
+            )
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        payload: dict[str, object] = {
+            "model": self._model,
+            "temperature": 0.4,
+            "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": system_prompt}, *messages],
+        }
+        client = self._http_client or httpx.Client(timeout=self._timeout_s)
+        close_client = self._http_client is None
+        try:
+            try:
+                resp = client.post(
+                    f"{self._base_url}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            except httpx.HTTPStatusError as exc:
+                raise ApplyAgentError(
+                    code="MODEL_REQUEST_FAILED",
+                    safe_message=f"Provider HTTP error: {exc.response.status_code}",
+                    retryable=exc.response.status_code >= 500
+                    or exc.response.status_code == 429,
+                ) from exc
+            except (httpx.HTTPError, ValueError) as exc:
+                raise ApplyAgentError(
+                    code="MODEL_REQUEST_FAILED",
+                    safe_message=f"Provider request failed: {type(exc).__name__}",
+                    retryable=True,
+                ) from exc
+            choices = data.get("choices") if isinstance(data, dict) else None
+            if not isinstance(choices, list) or not choices:
+                raise ApplyAgentError(
+                    code="MODEL_INVALID_OUTPUT",
+                    safe_message="Provider returned no chat choices",
+                    retryable=False,
+                )
+            message = choices[0].get("message") if isinstance(choices[0], dict) else None
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, str) or not content.strip():
+                raise ApplyAgentError(
+                    code="MODEL_INVALID_OUTPUT",
+                    safe_message="Provider returned empty chat reply",
+                    retryable=False,
+                )
+            clean = content.strip()
+            if self._redaction.find_leaks(clean):
+                raise PolicyDeniedError("AI chat reply leaked sensitive canary")
+            return clean[:8000]
+        finally:
+            if close_client:
+                client.close()

@@ -12,6 +12,7 @@ import { MemoriesPage } from './pages/MemoriesPage';
 import { CompaniesJobsPage } from './pages/CompaniesJobsPage';
 import { ApplicationsPage } from './pages/ApplicationsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { ChatPage } from './pages/ChatPage';
 import { isBridgeAvailable } from './api/bridge';
 import { FocusTaskContext } from './state/focusTask';
 import { useAppRoute, type AppRoute } from './state/route';
@@ -60,6 +61,8 @@ function renderPage(route: AppRoute) {
   switch (route.page) {
     case 'workbench':
       return <WorkbenchPage />;
+    case 'chat':
+      return <ChatPage />;
     case 'tasks':
       return route.taskId ? <TaskDetailPage taskId={route.taskId} /> : <TasksPage />;
     case 'human':

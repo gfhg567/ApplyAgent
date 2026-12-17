@@ -108,6 +108,17 @@ function parseTaskCreate(raw: unknown): Record<string, unknown> {
   return out;
 }
 
+function parseChatSend(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'chat message');
+  const out: Record<string, unknown> = {
+    content: V.assertString(r.content, 'content', { min: 1, max: 4000 }),
+  };
+  if (r.conversation_id !== undefined && r.conversation_id !== null) {
+    out.conversation_id = V.assertId(r.conversation_id, 'conversation_id');
+  }
+  return out;
+}
+
 const SITE_ORIGIN_RE = /^https:\/\/[A-Za-z0-9.\-:\[\]]{1,253}$/;
 
 function parseSiteOrigin(raw: unknown): string {
@@ -414,6 +425,43 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
       return client.request('POST', '/api/v1/sites/authorized/revoke', {
         body: { origin },
       });
+    }),
+  );
+
+  // --- AI assistant chat ---
+
+  handle(IPC.chatListConversations, (_e, raw) =>
+    wrap(() => {
+      const query: Record<string, unknown> = {};
+      if (raw !== undefined && raw !== null) {
+        const r = V.assertRecord(raw, 'params');
+        const limit = parseLimit(r.limit);
+        if (limit !== undefined) query.limit = limit;
+      }
+      return client.request('GET', '/api/v1/chat/conversations', { query });
+    }),
+  );
+
+  handle(IPC.chatGetConversation, (_e, rawId) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'conversationId');
+      return client.request('GET', `/api/v1/chat/conversations/${pathId(id)}`);
+    }),
+  );
+
+  handle(IPC.chatSendMessage, (_e, rawInput) =>
+    wrap(() =>
+      client.request('POST', '/api/v1/chat/messages', {
+        body: parseChatSend(rawInput),
+        timeoutMs: 120000,
+      }),
+    ),
+  );
+
+  handle(IPC.chatDeleteConversation, (_e, rawId) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'conversationId');
+      return client.request('DELETE', `/api/v1/chat/conversations/${pathId(id)}`);
     }),
   );
 

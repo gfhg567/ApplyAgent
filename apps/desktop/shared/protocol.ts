@@ -110,6 +110,42 @@ export interface AuthorizedSiteRevokeResult {
   revoked: boolean;
 }
 
+// --- AI Assistant Chat ---
+
+export interface ChatConversation {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  message_count?: number;
+  last_message_preview?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversation_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  created_at: string;
+}
+
+export interface ChatConversationDetail {
+  conversation: ChatConversation;
+  messages: ChatMessage[];
+}
+
+export interface SendChatMessageInput {
+  content: string;
+  conversation_id?: string | null;
+}
+
+export interface SendChatMessageResult {
+  conversation: ChatConversation;
+  user_message: ChatMessage;
+  assistant_message: ChatMessage;
+  provider_name: string;
+}
+
 export interface AppEnvironment {
   appVersion: string;
   mode: 'production' | 'local-mock';
@@ -571,6 +607,13 @@ export interface ApplyAgentBridge {
   getAuthorizedSites(): Promise<ApiResult<AuthorizedSiteList>>;
   revokeAuthorizedSite(origin: string): Promise<ApiResult<AuthorizedSiteRevokeResult>>;
 
+  listChatConversations(params?: { limit?: number }): Promise<ApiResult<{ items: ChatConversation[] }>>;
+  getChatConversation(conversationId: string): Promise<ApiResult<ChatConversationDetail>>;
+  sendChatMessage(input: SendChatMessageInput): Promise<ApiResult<SendChatMessageResult>>;
+  deleteChatConversation(
+    conversationId: string,
+  ): Promise<ApiResult<{ deleted: boolean; conversation_id: string }>>;
+
   listCompanies(params?: CompanyListParams): Promise<ApiResult<Paginated<Company>>>;
   createCompany(input: CompanyCreateInput): Promise<ApiResult<Company>>;
   listJobs(params?: JobListParams): Promise<ApiResult<Paginated<Job>>>;
@@ -654,6 +697,10 @@ export const IPC = {
   settingsTestLlm: 'ag:settings.testLlm',
   sitesListAuthorized: 'ag:sites.listAuthorized',
   sitesRevokeAuthorized: 'ag:sites.revokeAuthorized',
+  chatListConversations: 'ag:chat.listConversations',
+  chatGetConversation: 'ag:chat.getConversation',
+  chatSendMessage: 'ag:chat.sendMessage',
+  chatDeleteConversation: 'ag:chat.deleteConversation',
   companiesList: 'ag:companies.list',
   companiesCreate: 'ag:companies.create',
   jobsList: 'ag:jobs.list',
