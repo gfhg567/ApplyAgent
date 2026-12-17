@@ -81,7 +81,7 @@ export function WorkbenchPage() {
       desc:
         resumes.length === 0
           ? '尚未上传 PDF 简历'
-          : `${resumes.length} 份简历版本 · ${pendingFieldCount} 个待确认字段`,
+          : `${resumes.length} 份简历 · ${pendingFieldCount} 项待确认信息`,
       link: 'resumes',
       linkText: '管理简历',
     },
@@ -90,8 +90,8 @@ export function WorkbenchPage() {
       done: confirmedFields > 0,
       desc:
         confirmedFields > 0
-          ? `已确认 ${confirmedFields} 个档案字段`
-          : '尚未确认任何档案字段，填表时会请求人工补充',
+          ? `已确认 ${confirmedFields} 项个人信息`
+          : '还没有确认个人信息，填表时会提示你补充',
       link: 'profile',
       linkText: '查看档案',
     },

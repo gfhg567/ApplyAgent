@@ -1,4 +1,5 @@
 import type { TaskEventFrame, TaskState } from '../../shared/protocol';
+import { fieldLabel as displayFieldLabel } from './display';
 
 export const TASK_STATE_ORDER: TaskState[] = [
   'queued',
@@ -96,12 +97,12 @@ export const EVENT_TYPE_LABELS: Record<string, string> = {
   'task.created': '任务已创建',
   'task.state_changed': '任务状态变更',
   'action.started': '开始执行动作',
-  'action.verified': '动作已回读验证',
+  'action.verified': '填写内容已核对',
   'action.failed': '动作失败',
   'human.requested': '请求人工补充',
   'human.resolved': '人工请求已处理',
-  'review.ready': '审核快照已生成',
-  'review.invalidated': '审核快照失效',
+  'review.ready': '提交前确认清单已生成',
+  'review.invalidated': '提交前确认已失效',
   'submission.intent': '提交意图已持久化',
   'submission.verified': '提交结果已核验',
   'submission.unknown': '提交结果未知（待核验）',
@@ -143,7 +144,8 @@ export function describeEvent(frame: TaskEventFrame): string {
     if (form) return `表单类型：${FORM_TYPE_LABELS[form] ?? form}`;
   }
   if (event === 'human.requested' || event === 'human.resolved') {
-    const label = readStr(p, 'field_label') ?? readStr(p, 'field_key');
+    const rawKey = readStr(p, 'field_key');
+    const label = readStr(p, 'field_label') ?? (rawKey ? displayFieldLabel(rawKey) : null);
     const required = p.required === true ? '必填' : null;
     if (label) return [label, required, readStr(p, 'remember_scope')].filter(Boolean).join(' · ');
   }

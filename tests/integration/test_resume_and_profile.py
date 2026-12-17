@@ -130,6 +130,62 @@ def test_p01_p03_pdf_parse_evidence_no_overwrite_and_versioned_update(tmp_path: 
             assert b"13900001234" not in raw, f"Phone canary leaked in {fpath}"
 
 
+def test_resume_parser_common_layout_without_colon_labels(tmp_path: Path) -> None:
+    """Common plain resume layouts should yield name/contact/education/experience candidates."""
+    _, _, _, _, svc = _make_profile_stack(tmp_path)
+    pdf = _build_synthetic_text_pdf(
+        [
+            "林知夏",
+            "求职意向：后端开发工程师    期望城市：深圳",
+            "电话：139-0000-1234 | 邮箱：lin.zhixia@example.invalid",
+            "教育背景",
+            "2021.09-2025.06  星海理工大学  计算机科学与技术  本科",
+            "2022.09-2024.06  南风学院  软件工程  硕士",
+            "实习经历",
+            "2024.06-2024.09  某科技公司  后端开发实习生",
+            "负责接口开发与测试自动化。",
+            "项目经历",
+            "分布式任务调度引擎设计与实现",
+            "使用 Python 与 Redis 实现任务编排。",
+            "专业技能",
+            "Python / SQL / Git",
+            "自我评价",
+            "做事细致，重视工程质量。",
+        ]
+    )
+    rep = svc.import_resume_pdf(pdf_bytes=pdf, display_name="common_layout.pdf")
+    res = rep.parse_result
+    assert res.parse_status == "parsed"
+    by_key = {}
+    for c in res.candidates:
+        by_key.setdefault((c.entity_key, c.field_key), c.value)
+
+    assert by_key[("self", "full_name")] == "林知夏"
+    assert by_key[("self", "phone")] == "13900001234"
+    assert by_key[("self", "email")] == "lin.zhixia@example.invalid"
+    assert by_key[("self", "preferred_city")] == "深圳"
+    assert by_key[("self", "track")] == "后端开发工程师"
+    assert by_key[("edu_1", "university")] == "星海理工大学"
+    assert by_key[("edu_1", "major")] == "计算机科学与技术"
+    assert by_key[("edu_1", "degree")] == "本科"
+    assert by_key[("edu_1", "graduation_date")] == "2025-06"
+    assert by_key[("edu_2", "university")] == "南风学院"
+    assert by_key[("edu_2", "major")] == "软件工程"
+    assert by_key[("edu_2", "degree")] == "硕士"
+    assert by_key[("edu_2", "graduation_date")] == "2024-06"
+    assert "某科技公司" in by_key[("work_1", "work_experience")]
+    assert "分布式任务调度引擎设计与实现" in by_key[("proj_1", "project_experience")]
+    assert "Python" in by_key[("self", "skills")]
+    assert "做事细致" in by_key[("self", "summary")]
+    # Sensitive values are still encrypted/vault-backed and never stored in plaintext.
+    assert svc.get_confirmed_value("phone") is None
+    for fpath in tmp_path.rglob("*"):
+        if fpath.is_file():
+            raw = fpath.read_bytes()
+            assert b"13900001234" not in raw, f"Phone leaked in {fpath}"
+            assert b"139-0000-1234" not in raw, f"Raw dashed phone leaked in {fpath}"
+
+
 def test_p02_scanned_pdf_flags_manual_input_without_fabricating_facts(tmp_path: Path) -> None:
     """P02: Scanned/image-only PDF returns needs_manual_input with zero fabricated fields."""
     _, _, _, _, svc = _make_profile_stack(tmp_path)

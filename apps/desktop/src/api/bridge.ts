@@ -40,7 +40,7 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
   VERSION_CONFLICT: '数据已被其他操作更新（版本冲突），请刷新确认最新状态后重试。',
   STATE_CONFLICT: '当前任务状态不允许该操作，已为你刷新最新状态。',
   DUPLICATE_APPLICATION: '检测到可能重复投递，请确认后决定是否继续。',
-  REVIEW_STALE: '审核快照已失效，请重新获取最新审核内容后再确认。',
+  REVIEW_STALE: '提交前确认已失效，请重新核对最新内容后再确认。',
   IDEMPOTENCY_CONFLICT: '相同幂等键对应了不同请求内容，请重新提交。',
   MEMORY_CONFLICT: '该记忆存在冲突版本，请确认冲突处理方式。',
   RESOURCE_NOT_FOUND: '目标资源不存在或已被删除。',

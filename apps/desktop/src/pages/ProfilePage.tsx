@@ -9,9 +9,10 @@ import { ApiClientError, describeApiError, getBridge } from '../api/bridge';
 import { invalidateResumeQueries, useProfileFields } from '../api/hooks';
 import { navigate } from '../state/route';
 import { formatDateTime } from '../utils/format';
+import { displayValue, fieldLabel, groupLabel } from '../utils/display';
 
 const SENSITIVITY_LABELS: Record<string, string> = {
-  public: '公开',
+  public: '普通',
   private: '私密',
   secret: '机密',
 };
@@ -39,16 +40,17 @@ function EditFieldModal({
   const [expiresAt, setExpiresAt] = useState(field.expires_at ?? '');
   const [errorText, setErrorText] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const label = fieldLabel(field.field_key);
 
   const save = async () => {
     const trimmed = value.trim();
     if (!trimmed) {
-      setErrorText('请输入新的字段值');
+      setErrorText('请输入新的内容');
       return;
     }
     const expiresTrimmed = expiresAt.trim();
     if (expiresTrimmed && Number.isNaN(Date.parse(expiresTrimmed))) {
-      setErrorText('有效期格式应为可解析的 ISO 时间（例如 2027-03-01T00:00:00+08:00）');
+      setErrorText('有效期格式不正确');
       return;
     }
     if (submitting) return;
@@ -62,7 +64,7 @@ function EditFieldModal({
         ...(expiresTrimmed ? { expires_at: expiresTrimmed } : {}),
       });
       if (res.ok) {
-        message.success(`字段 ${res.data.field_key} 已更新为版本 v${res.data.version}`);
+        message.success(`已保存「${label}」`);
         invalidateResumeQueries(qc);
         onClose();
         return;
@@ -70,7 +72,7 @@ function EditFieldModal({
       const err = new ApiClientError(res.status, res.error);
       if (res.error.code === 'VERSION_CONFLICT') {
         setErrorText(
-          `${describeApiError(err)}（期望版本 v${field.version}，当前值未被覆盖，列表已刷新）`,
+          `${describeApiError(err)}。这条信息刚被其他窗口更新过，本次修改不会覆盖最新内容，列表已刷新。`,
         );
         invalidateResumeQueries(qc);
       } else {
@@ -83,43 +85,39 @@ function EditFieldModal({
     }
   };
 
+  const maskedCurrent = displayValue(field.masked_value);
+
   return (
     <Modal
       open
-      title={`修订字段：${field.field_key}`}
+      title={`修改「${label}」`}
       width={540}
       onCancel={onClose}
-      okText="保存修订"
+      okText="保存修改"
       cancelText="取消"
       confirmLoading={submitting}
       onOk={() => void save()}
       maskClosable={!submitting}
     >
       <div className="ag-kv">
-        <span className="k">字段位置</span>
-        <span className="v ag-mono">
-          {field.entity_key}.{field.field_key}
-        </span>
-      </div>
-      <div className="ag-kv">
-        <span className="k">当前版本</span>
-        <span className="v ag-mono">v{field.version}</span>
+        <span className="k">所属分类</span>
+        <span className="v">{groupLabel(field.entity_key)}</span>
       </div>
       <div className="ag-kv" style={{ marginBottom: 12 }}>
-        <span className="k">当前值（脱敏）</span>
-        <span className="v ag-mono">{field.masked_value ?? '未设置'}</span>
+        <span className="k">当前内容</span>
+        <span className="v">{maskedCurrent}</span>
       </div>
 
       <div className="ag-field-block" style={{ marginBottom: 12 }}>
-        <label htmlFor="profile-edit-value">新的字段值</label>
+        <label htmlFor="profile-edit-value">新的内容</label>
         <Input.TextArea
           id="profile-edit-value"
           value={value}
           onChange={(event) => setValue(event.target.value)}
           placeholder={
-            field.masked_value === '[SENSITIVE_MASKED]'
-              ? '当前值已加密脱敏，请输入新的完整值进行修订'
-              : '请输入新的字段值'
+            maskedCurrent.startsWith('已加密')
+              ? '当前内容已加密保存，请输入新的完整内容'
+              : '请输入新的内容'
           }
           autoSize={{ minRows: 2, maxRows: 5 }}
           maxLength={4000}
@@ -128,15 +126,15 @@ function EditFieldModal({
 
       <div className="ag-inline-fields" style={{ marginBottom: 8 }}>
         <div className="ag-field-block">
-          <label htmlFor="profile-edit-sensitivity">敏感级别</label>
+          <label htmlFor="profile-edit-sensitivity">保存方式</label>
           <Select<SensitivityLevel>
             id="profile-edit-sensitivity"
             value={sensitivity}
             onChange={setSensitivity}
             options={[
-              { value: 'public', label: '公开（可检索明文摘要）' },
-              { value: 'private', label: '私密（加密保存并脱敏）' },
-              { value: 'secret', label: '机密（加密保存并脱敏）' },
+              { value: 'public', label: '普通内容（可以直接显示）' },
+              { value: 'private', label: '私密内容（加密保存，不显示）' },
+              { value: 'secret', label: '机密内容（加密保存，不显示）' },
             ]}
           />
         </div>
@@ -146,12 +144,12 @@ function EditFieldModal({
             id="profile-edit-expires"
             value={expiresAt}
             onChange={(event) => setExpiresAt(event.target.value)}
-            placeholder="如 2027-03-01T00:00:00+08:00"
+            placeholder="一般留空即可"
           />
         </div>
       </div>
       <div className="ag-hint">
-        修订采用乐观锁：若字段版本已被其他操作更新，保存会返回 409 版本冲突且不会覆盖最新值。
+        保存时会自动检查是否已被其他窗口修改，避免覆盖最新内容。
       </div>
       {errorText ? (
         <Alert type="error" showIcon message={errorText} style={{ marginTop: 12 }} />
@@ -169,7 +167,7 @@ export function ProfilePage() {
   const fields = fieldsQuery.data?.items ?? [];
   const entityOptions = useMemo(() => {
     const entities = [...new Set(fields.map((field) => field.entity_key))];
-    return entities.map((entity) => ({ value: entity, label: entity }));
+    return entities.map((entity) => ({ value: entity, label: groupLabel(entity) }));
   }, [fields]);
 
   const filtered = useMemo(() => {
@@ -177,34 +175,43 @@ export function ProfilePage() {
     return fields.filter((field) => {
       if (entityFilter && field.entity_key !== entityFilter) return false;
       if (!needle) return true;
-      return `${field.entity_key}.${field.field_key}`.toLowerCase().includes(needle);
+      const haystack = [
+        fieldLabel(field.field_key),
+        groupLabel(field.entity_key),
+        field.field_key,
+        field.entity_key,
+        displayValue(field.masked_value),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(needle);
     });
   }, [fields, entityFilter, search]);
 
   const columns: TableProps<ProfileField>['columns'] = [
     {
-      title: '实体 / 字段',
+      title: '信息',
       key: 'field',
-      width: '24%',
+      width: '26%',
       render: (_value, row) => (
         <div>
-          <div className="ag-task-cell-title">{row.field_key}</div>
-          <div className="ag-task-cell-id">{row.entity_key}</div>
+          <div className="ag-task-cell-title">{fieldLabel(row.field_key)}</div>
+          <div className="ag-task-cell-id">{groupLabel(row.entity_key)}</div>
         </div>
       ),
     },
     {
-      title: '脱敏值',
+      title: '内容',
       key: 'masked_value',
       render: (_value, row) =>
         row.masked_value ? (
-          <span className="ag-mono">{row.masked_value}</span>
+          <span>{displayValue(row.masked_value)}</span>
         ) : (
-          <span className="ag-muted">未设置</span>
+          <span className="ag-muted">未填写</span>
         ),
     },
     {
-      title: '敏感级别',
+      title: '保护方式',
       key: 'sensitivity',
       width: 96,
       render: (_value, row) => (
@@ -227,13 +234,6 @@ export function ProfilePage() {
       },
     },
     {
-      title: '版本',
-      key: 'version',
-      width: 66,
-      align: 'right',
-      render: (_value, row) => <span className="ag-mono">v{row.version}</span>,
-    },
-    {
       title: '更新时间',
       key: 'updated_at',
       width: 156,
@@ -252,7 +252,7 @@ export function ProfilePage() {
           style={{ paddingInline: 0 }}
           onClick={() => setEditingField(row)}
         >
-          修订
+          修改
         </Button>
       ),
     },
@@ -262,7 +262,7 @@ export function ProfilePage() {
     <>
       <PageHeader
         title="个人档案"
-        subtitle="已确认的个人事实、教育经历与偏好字段；修订使用乐观锁，过期版本会被拒绝且不会覆盖最新值。"
+        subtitle="这里保存从简历中确认的个人信息、教育经历和求职偏好，填表时会自动使用；修改不会覆盖已更新的内容。"
         actions={
           <Button
             icon={<ReloadOutlined />}
@@ -278,21 +278,21 @@ export function ProfilePage() {
         <div className="ag-table-toolbar">
           <Input
             allowClear
-            placeholder="筛选字段名，例如 phone / university"
+            placeholder="搜索信息，如 手机号、学校、意向城市"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             style={{ width: 260 }}
           />
           <Select
             allowClear
-            placeholder="全部分组"
+            placeholder="全部分类"
             value={entityFilter || undefined}
             onChange={(value) => setEntityFilter(value ?? '')}
             options={entityOptions}
             style={{ width: 160 }}
           />
           <span className="ag-muted" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
-            共 {filtered.length} / {fields.length} 个字段 · 敏感字段仅显示脱敏占位
+            共 {filtered.length} / {fields.length} 项 · 私密和机密内容会加密保存，不直接显示
           </span>
         </div>
 
@@ -321,14 +321,14 @@ export function ProfilePage() {
               emptyText: fields.length === 0 ? (
                 <Empty
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description="尚未确认任何档案字段，请先在「我的简历」上传并确认简历。"
+                  description="还没有个人信息，请先到「我的简历」上传 PDF 并确认识别结果。"
                 >
                   <Button type="primary" onClick={() => navigate('resumes')}>
                     前往我的简历
                   </Button>
                 </Empty>
               ) : (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的字段" />
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有找到符合条件的信息" />
               ),
             }}
           />

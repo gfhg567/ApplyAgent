@@ -136,7 +136,7 @@ export function CreateTaskModal({
   const resumeOptions = (resumesQuery.data?.items ?? []).map((item) => ({
     value: item.resume_id,
     label: `${item.display_name} · ${
-      item.pending_count > 0 ? `${item.pending_count} 个待确认字段` : '已确认'
+      item.pending_count > 0 ? `${item.pending_count} 项待确认` : '已确认'
     } · ${formatDateTime(item.created_at).slice(0, 16)}`,
   }));
 

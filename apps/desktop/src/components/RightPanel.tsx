@@ -21,6 +21,7 @@ import { StateTag } from './StateTag';
 import { StreamStatusPill } from './StreamStatusPill';
 import { TaskEventTimeline } from './TaskEventTimeline';
 import { formatRelative, REMEMBER_SCOPE_LABELS, taskAttentionReason } from '../utils/format';
+import { fieldLabel } from '../utils/display';
 
 export function RightPanel({
   collapsed,
@@ -224,7 +225,7 @@ export function RightPanel({
                   </>
                 ) : task.state === 'review' ? (
                   <>
-                    <strong>待审核确认</strong>：表单准备完成，等待你核对脱敏后的审核清单并明确授权。
+                    <strong>待审核确认</strong>：表单已准备好，请核对提交前的确认清单并选择是否授权提交。
                     未确认前不会提交；审核后任何变更都会使旧确认失效。
                   </>
                 ) : task.state === 'verifying' ? (
@@ -251,7 +252,7 @@ export function RightPanel({
                   </>
                 ) : (
                   <>
-                    <strong>Agent 正在执行</strong>：页面感知、字段填充与回读验证会自动推进，
+                    <strong>Agent 正在执行</strong>：系统会自动查看页面、填写信息并核对填写结果，
                     下方事件流会实时同步进度。
                   </>
                 )}
@@ -272,7 +273,7 @@ export function RightPanel({
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div className="ag-request-title">{req.field_label || req.field_key}</div>
                         <div className="ag-request-meta">
-                          字段 {req.field_key}
+                          {req.field_label || fieldLabel(req.field_key)}
                           {req.remember_scope
                             ? ` · ${REMEMBER_SCOPE_LABELS[req.remember_scope] ?? req.remember_scope}`
                             : ''}

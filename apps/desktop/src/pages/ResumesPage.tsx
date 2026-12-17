@@ -9,22 +9,29 @@ import { ApiClientError, describeApiError, getBridge } from '../api/bridge';
 import { invalidateResumeQueries, useResumeDetail, useResumes } from '../api/hooks';
 import { navigate } from '../state/route';
 import { formatBytes, formatDateTime, shortId } from '../utils/format';
+import {
+  displayValue,
+  fieldLabel,
+  fieldLocation,
+  groupLabel,
+  isMaskedValue,
+} from '../utils/display';
 
 const PARSE_STATUS_META: Record<string, { label: string; color?: string }> = {
-  parsed: { label: '已解析', color: 'success' },
+  parsed: { label: '已识别', color: 'success' },
   needs_manual_input: { label: '需手动补充', color: 'warning' },
-  failed: { label: '解析失败', color: 'error' },
+  failed: { label: '识别失败', color: 'error' },
 };
 
 function MaskBadge({ value }: { value: string }) {
-  if (value === '[SENSITIVE_MASKED]') {
+  if (isMaskedValue(value)) {
     return (
       <Tag bordered={false} color="purple">
-        已加密脱敏
+        已加密保存
       </Tag>
     );
   }
-  return <Tag bordered={false}>公开</Tag>;
+  return <Tag bordered={false}>普通</Tag>;
 }
 
 export function ResumesPage() {
@@ -84,13 +91,13 @@ export function ResumesPage() {
       if (res.data.parse_status === 'parsed') {
         message.success(
           res.data.pending_revision_ids.length > 0
-            ? `简历已解析，发现 ${res.data.pending_revision_ids.length} 个待确认字段`
-            : '简历已解析，没有需要确认的新字段',
+            ? `简历识别完成，发现 ${res.data.pending_revision_ids.length} 项待确认信息`
+            : '简历识别完成，没有需要确认的新信息',
         );
       } else if (res.data.parse_status === 'needs_manual_input') {
-        message.warning('简历文本不足，部分字段需要手动补充；已提取的字段已列出待确认');
+        message.warning('简历内容较少或为图片，无法自动识别全部信息，请在个人档案中手动补充');
       } else {
-        message.warning('简历解析失败，未生成任何档案事实；请检查 PDF 或手动维护档案');
+        message.warning('简历识别失败，请检查 PDF 文件或手动维护个人档案');
       }
     } catch (exc) {
       setUploadError(describeApiError(exc));
@@ -105,7 +112,7 @@ export function ResumesPage() {
     try {
       const res = await getBridge().confirmProfileRevision(revisionId);
       if (res.ok) {
-        message.success(`已确认字段 ${res.data.field_key}，写入个人档案`);
+        message.success(`已确认「${fieldLabel(res.data.field_key)}」并保存到个人档案`);
         invalidateResumeQueries(qc);
         if (selectedResumeId) {
           void qc.invalidateQueries({ queryKey: ['resume', selectedResumeId] });
@@ -132,11 +139,11 @@ export function ResumesPage() {
           done += 1;
         } else {
           failures.push(
-            `${field.field_key}: ${describeApiError(new ApiClientError(res.status, res.error))}`,
+            `${fieldLabel(field.field_key)}: ${describeApiError(new ApiClientError(res.status, res.error))}`,
           );
         }
       } catch (exc) {
-        failures.push(`${field.field_key}: ${describeApiError(exc)}`);
+        failures.push(`${fieldLabel(field.field_key)}: ${describeApiError(exc)}`);
       }
     }
     setConfirmingAll(false);
@@ -145,9 +152,9 @@ export function ResumesPage() {
       void qc.invalidateQueries({ queryKey: ['resume', selectedResumeId] });
     }
     if (failures.length === 0) {
-      message.success(`已确认 ${done} 个字段并更新个人档案`);
+      message.success(`已确认 ${done} 项信息并保存到个人档案`);
     } else {
-      message.warning(`已确认 ${done} 个字段，${failures.length} 个失败：${failures.join('；')}`);
+      message.warning(`已确认 ${done} 项，${failures.length} 项保存失败：${failures.join('；')}`);
     }
   };
 
@@ -163,7 +170,7 @@ export function ResumesPage() {
       ),
     },
     {
-      title: '解析状态',
+      title: '识别状态',
       key: 'parse_status',
       width: 120,
       render: (_value, row) => {
@@ -176,7 +183,7 @@ export function ResumesPage() {
       },
     },
     {
-      title: '待确认字段',
+      title: '待确认信息',
       key: 'pending_count',
       width: 110,
       render: (_value, row) =>
@@ -229,7 +236,7 @@ export function ResumesPage() {
     <>
       <PageHeader
         title="我的简历"
-        subtitle="上传 PDF 简历并逐项确认解析字段；重复导入仅展示差异，不会静默覆盖已确认信息。"
+        subtitle="上传 PDF 简历后，系统会自动识别个人信息；只有你确认后，才会写入个人档案。重复上传不会悄悄覆盖已确认的内容。"
         actions={
           <>
             <Button icon={<ReloadOutlined />} onClick={refreshAll} loading={resumesQuery.isFetching}>
@@ -269,7 +276,7 @@ export function ResumesPage() {
 
       <div className="ag-panel" style={{ marginBottom: 14 }}>
         <div className="ag-panel-head">
-          <h2 className="ag-panel-title">简历版本</h2>
+          <h2 className="ag-panel-title">已上传的简历</h2>
           <span className="ag-panel-meta">{resumes.length} 份</span>
         </div>
         <div className="ag-panel-body flush">
@@ -288,7 +295,7 @@ export function ResumesPage() {
             </div>
           ) : resumes.length === 0 ? (
             <div className="ag-empty-inline">
-              尚未上传简历。点击右上角「上传 PDF 简历」导入合成 PDF 或真实的脱敏简历。
+              还没有上传简历。点击右上角「上传 PDF 简历」添加你的简历（仅保存在本机）。
             </div>
           ) : (
             <Table<ResumeVersionSummary>
@@ -311,7 +318,7 @@ export function ResumesPage() {
       {selectedResumeId ? (
         <div className="ag-panel">
           <div className="ag-panel-head">
-            <h2 className="ag-panel-title">解析结果与待确认字段</h2>
+            <h2 className="ag-panel-title">简历识别结果</h2>
             <span className="ag-panel-meta">
               {pendingFields.length > 0 ? `${pendingFields.length} 项待确认` : '已全部确认'}
             </span>
@@ -323,7 +330,7 @@ export function ResumesPage() {
               <Alert
                 type="error"
                 showIcon
-                message="无法加载简历解析结果"
+                message="无法加载简历识别结果"
                 description={describeApiError(detailQuery.error)}
               />
             ) : detail ? (
@@ -332,10 +339,8 @@ export function ResumesPage() {
                   <div className="ag-selected-task-main">
                     <div className="ag-selected-task-title">{detail.display_name}</div>
                     <div className="ag-selected-task-sub">
-                      版本 <span className="ag-mono">{detail.resume_id}</span> ·{' '}
-                      {formatBytes(detail.size_bytes)} · SHA-256{' '}
-                      <span className="ag-mono">{shortId(detail.sha256, 16)}</span> · 上传于{' '}
-                      {formatDateTime(detail.created_at)}
+                      {formatBytes(detail.size_bytes)} · 上传于 {formatDateTime(detail.created_at)} ·
+                      文件编号 <span className="ag-mono">{shortId(detail.resume_id, 12)}</span>
                     </div>
                   </div>
                   <Tag
@@ -363,21 +368,19 @@ export function ResumesPage() {
                     type={lastUploadResult.diffs.length > 0 ? 'warning' : 'info'}
                     showIcon
                     style={{ marginBottom: 12 }}
-                    message={`本次导入：待确认 ${lastUploadResult.pending_revision_ids.length} 项 · 跳过相同 ${lastUploadResult.skipped_identical.length} 项 · 差异 ${lastUploadResult.diffs.length} 项`}
+                    message={`本次识别：待确认 ${lastUploadResult.pending_revision_ids.length} 项 · 相同已跳过 ${lastUploadResult.skipped_identical.length} 项 · 与现有档案不同 ${lastUploadResult.diffs.length} 项`}
                     description={
                       lastUploadResult.diffs.length > 0 ? (
                         <div>
                           <div style={{ marginBottom: 6 }}>
-                            检测到与现有档案的差异（已确认字段不会被覆盖，请逐项确认或修订）：
+                            以下内容与已确认的个人档案不同（不会自动覆盖，请逐项确认或到个人档案中修改）：
                           </div>
                           {lastUploadResult.diffs.map((diff) => (
                             <div className="ag-kv" key={`${diff.entity_key}.${diff.field_key}`}>
-                              <span className="k">
-                                {diff.entity_key}.{diff.field_key}
-                              </span>
+                              <span className="k">{fieldLocation(diff.entity_key, diff.field_key)}</span>
                               <span className="v">
-                                现有 {diff.existing_masked ?? '未设置'} → 导入{' '}
-                                {diff.incoming_masked ?? '—'}
+                                现有 {displayValue(diff.existing_masked)} → 识别到{' '}
+                                {displayValue(diff.incoming_masked)}
                               </span>
                             </div>
                           ))}
@@ -392,8 +395,8 @@ export function ResumesPage() {
                     <Alert
                       type="success"
                       showIcon
-                      message="该简历版本的解析字段已全部确认（或没有可自动提取的新字段）"
-                      description="已确认的事实可在个人档案中查看与修订，并会在后续投递任务中自动复用。"
+                      message="该简历的识别信息已全部确认（或没有可自动识别的新信息）"
+                      description="已确认的信息可以在个人档案中查看和修改，后续填表时会自动使用。如果发现缺少内容，可以到个人档案中补充。"
                       style={{ marginBottom: 12 }}
                     />
                     <Button onClick={() => navigate('profile')}>查看个人档案</Button>
@@ -406,26 +409,26 @@ export function ResumesPage() {
                     dataSource={pendingFields}
                     columns={[
                       {
-                        title: '实体 / 字段',
+                        title: '信息项',
                         key: 'field',
                         render: (_value, row) => (
                           <div>
-                            <div className="ag-task-cell-title">{row.field_key}</div>
-                            <div className="ag-task-cell-id">{row.entity_key}</div>
+                            <div className="ag-task-cell-title">{fieldLabel(row.field_key)}</div>
+                            <div className="ag-task-cell-id">{groupLabel(row.entity_key)}</div>
                           </div>
                         ),
                       },
                       {
-                        title: '敏感级别',
+                        title: '保护方式',
                         key: 'sensitivity',
-                        width: 110,
+                        width: 120,
                         render: (_value, row) => <MaskBadge value={row.masked_value} />,
                       },
                       {
-                        title: '脱敏值',
+                        title: '识别内容',
                         key: 'masked_value',
                         render: (_value, row) => (
-                          <span className="ag-mono">{row.masked_value}</span>
+                          <span>{displayValue(row.masked_value)}</span>
                         ),
                       },
                       {

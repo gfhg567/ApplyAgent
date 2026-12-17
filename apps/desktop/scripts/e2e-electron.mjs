@@ -562,25 +562,25 @@ try {
   // --- 1) Resume upload + confirm all pending fields through the GUI ---
   await navTo(window, 'resumes', '我的简历');
   await window.locator('[data-testid="resume-file-input"]').setInputFiles(pdfPath);
-  await window.getByText('解析结果与待确认字段').waitFor({ timeout: 25000 });
+  await window.getByText('简历识别结果').waitFor({ timeout: 25000 });
   const confirmAllBtn = window.getByRole('button', { name: /全部确认/ });
   await confirmAllBtn.waitFor({ timeout: 20000 });
   await assertNoCanary(window, 'resume upload page');
   await capture(window, 'gate-c-01-resume-pending.png');
   await confirmAllBtn.click();
-  await window.getByText('解析字段已全部确认').waitFor({ timeout: 30000 });
+  await window.getByText('该简历的识别信息已全部确认').waitFor({ timeout: 30000 });
   await assertNoCanary(window, 'resume confirmed page');
   logStep('resume uploaded and fields confirmed via GUI', 'synthetic PDF parsed; pending fields confirmed');
 
   // --- 2) Profile page: masked values, stale-revision 409, normal edit ---
   await navTo(window, 'profile', '个人档案');
-  await window.locator('.ant-table-row').filter({ hasText: 'preferred_city' }).waitFor({ timeout: 15000 });
+  await window.locator('.ant-table-row').filter({ hasText: '意向城市' }).waitFor({ timeout: 15000 });
   const profileText = await window.locator('.ag-center-scroll').innerText();
-  assert(profileText.includes('[SENSITIVE_MASKED]'), 'private/secret profile fields must be masked');
+  assert(profileText.includes('已加密保存'), 'private/secret profile fields must be hidden');
   await assertNoCanary(window, 'profile page');
 
-  const prefRow = window.locator('.ant-table-row').filter({ hasText: 'preferred_city' }).first();
-  await prefRow.getByRole('button', { name: /修订/ }).click();
+  const prefRow = window.locator('.ant-table-row').filter({ hasText: '意向城市' }).first();
+  await prefRow.getByRole('button', { name: /修改/ }).click();
   const editModal = window.locator('.ant-modal-content');
   await editModal.waitFor({ timeout: 10000 });
   const externalPatch = await window.evaluate(async () => {
@@ -598,13 +598,13 @@ try {
   assert(externalPatch.ok, `external profile update failed: ${JSON.stringify(externalPatch)}`);
 
   await editModal.locator('#profile-edit-value').fill('杭州');
-  await editModal.getByRole('button', { name: '保存修订' }).click();
+  await editModal.getByRole('button', { name: '保存修改' }).click();
   await editModal.locator('.ant-alert-message', { hasText: '版本冲突' }).waitFor({ timeout: 10000 });
   await editModal.getByRole('button', { name: /取\s*消/ }).click();
   await window.waitForFunction(
     () => {
       const rows = [...document.querySelectorAll('.ant-table-row')];
-      const target = rows.find((r) => r.textContent && r.textContent.includes('preferred_city'));
+      const target = rows.find((r) => r.textContent && r.textContent.includes('意向城市'));
       return Boolean(target && target.textContent.includes('上海'));
     },
     null,
@@ -612,15 +612,15 @@ try {
   );
   logStep('stale revision edit rejected with 409', 'concurrent value kept, UI showed VERSION_CONFLICT');
 
-  await window.locator('.ant-table-row').filter({ hasText: 'preferred_city' }).getByRole('button', { name: /修订/ }).click();
+  await window.locator('.ant-table-row').filter({ hasText: '意向城市' }).getByRole('button', { name: /修改/ }).click();
   const editModal2 = window.locator('.ant-modal-content');
   await editModal2.waitFor({ timeout: 10000 });
   await editModal2.locator('#profile-edit-value').fill('深圳');
-  await editModal2.getByRole('button', { name: '保存修订' }).click();
+  await editModal2.getByRole('button', { name: '保存修改' }).click();
   await window.waitForFunction(
     () => {
       const rows = [...document.querySelectorAll('.ant-table-row')];
-      const target = rows.find((r) => r.textContent && r.textContent.includes('preferred_city'));
+      const target = rows.find((r) => r.textContent && r.textContent.includes('意向城市'));
       return Boolean(target && target.textContent.includes('深圳'));
     },
     null,
@@ -706,11 +706,11 @@ try {
   await assertNoCanary(window, 'human answer page');
   await capture(window, 'gate-c-03-human-answer.png');
   await answerCard.getByRole('button', { name: '提交回答并继续' }).click();
-  await window.getByText('审核清单（脱敏）').waitFor({ timeout: 60000 });
+  await window.getByRole('heading', { name: '提交前确认清单' }).waitFor({ timeout: 60000 });
   await window.waitForFunction(
     () => {
       const text = document.body.innerText;
-      return text.includes('表单字段（') && text.includes('确认授权提交');
+      return text.includes('需要填写的信息（') && text.includes('确认授权提交');
     },
     null,
     { timeout: 20000 },
@@ -721,7 +721,7 @@ try {
 
   // --- 6) Approve review -> submission verified succeeded ---
   const reviewText = await window.locator('.ag-center-scroll').innerText();
-  assert(reviewText.includes('审核清单（脱敏）'), 'review panel missing');
+  assert(reviewText.includes('提交前确认清单'), 'review panel missing');
   await window.getByText('我已核对以上申请信息').click();
   await window.getByRole('button', { name: '确认授权提交' }).click();
   await window.getByText('提交结果已核验成功', { exact: true }).waitFor({ timeout: 60000 });
@@ -868,7 +868,7 @@ try {
   await assertNoCanary(window, 'memories page');
   await capture(window, 'gate-c-07-memories.png');
 
-  const searchInput = window.locator('.ag-center-scroll input[placeholder*="FTS5"]');
+  const searchInput = window.locator('.ag-center-scroll input[placeholder*="搜索已保存的内容"]');
   await searchInput.fill('2027-03-01');
   await searchInput.press('Enter');
   await window.getByText(/搜索「2027-03-01」命中/).first().waitFor({ timeout: 10000 });
@@ -1012,7 +1012,7 @@ try {
 
   // --- 9b) Stale review snapshot handling (memory mutation invalidates pending snapshot) ---
   await navTo(window, 'human', '人工介入与投递审核');
-  await window.getByText('审核清单（脱敏）').waitFor({ timeout: 20000 });
+  await window.getByRole('heading', { name: '提交前确认清单' }).waitFor({ timeout: 20000 });
   await window.getByRole('button', { name: '确认授权提交' }).waitFor({ timeout: 10000 });
   const probeCreated = await window.evaluate(async () => {
     const res = await window.applyAgent.createMemory({
@@ -1027,7 +1027,7 @@ try {
   });
   assert(probeCreated, 'failed to create invalidation probe memory');
   await window.getByRole('button', { name: '刷新' }).click();
-  await window.getByText('审核快照已失效', { exact: true }).first().waitFor({ timeout: 15000 });
+  await window.getByText('提交前确认已失效', { exact: true }).first().waitFor({ timeout: 15000 });
   const approveBtnCount = await window.getByRole('button', { name: '确认授权提交' }).count();
   assert(approveBtnCount === 0, 'approve button must disappear when review snapshot is invalid');
   await capture(window, 'gate-c-10-stale-review.png');
@@ -1178,7 +1178,7 @@ try {
   await window.getByText('待审核', { exact: true }).first().waitFor({ timeout: 60000 });
 
   await navTo(window, 'human', '人工介入与投递审核');
-  await window.getByText('审核清单（脱敏）').waitFor({ timeout: 20000 });
+  await window.getByRole('heading', { name: '提交前确认清单' }).waitFor({ timeout: 20000 });
   await window.getByText('我已核对以上申请信息').click();
   await window.getByRole('button', { name: '确认授权提交' }).click();
   await window.waitForFunction(() => document.body.innerText.includes('提交结果待核验'), null, {

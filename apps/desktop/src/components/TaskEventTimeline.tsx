@@ -53,7 +53,7 @@ export function TaskEventTimeline({
               <div className="ag-event-summary">{describeEvent(frame)}</div>
               {!compact ? (
                 <details className="ag-event-raw">
-                  <summary>查看脱敏载荷</summary>
+                  <summary>查看事件详情</summary>
                   <pre>{JSON.stringify({ event: frame.event, ...frame.data }, null, 2)}</pre>
                 </details>
               ) : null}

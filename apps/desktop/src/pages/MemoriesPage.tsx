@@ -25,6 +25,7 @@ import { PageHeader } from '../components/PageHeader';
 import { ApiClientError, describeApiError, getBridge } from '../api/bridge';
 import { invalidateMemoryQueries, useMemoriesList } from '../api/hooks';
 import { formatDateTime, shortId } from '../utils/format';
+import { displayValue, isMaskedValue } from '../utils/display';
 
 const KIND_LABELS: Record<string, string> = {
   profile: '个人事实',
@@ -171,7 +172,7 @@ function NewMemoryModal({ onClose }: { onClose: () => void }) {
             id="memory-new-value"
             autoSize={{ minRows: 2, maxRows: 5 }}
             maxLength={4000}
-            placeholder="私密/机密值会加密进入私密库，列表仅显示脱敏占位"
+            placeholder="私密和机密内容会加密保存，列表中不显示具体内容"
           />
         </Form.Item>
 
@@ -208,9 +209,9 @@ function NewMemoryModal({ onClose }: { onClose: () => void }) {
             <Select
               id="memory-new-sensitivity"
               options={[
-                { value: 'public', label: '公开（可进入 FTS5 检索）' },
-                { value: 'private', label: '私密（加密保存并脱敏）' },
-                { value: 'secret', label: '机密（加密保存并脱敏）' },
+                { value: 'public', label: '普通（可以检索和显示）' },
+                { value: 'private', label: '私密（加密保存，不显示）' },
+                { value: 'secret', label: '机密（加密保存，不显示）' },
               ]}
             />
           </Form.Item>
@@ -310,8 +311,8 @@ function EditMemoryModal({
         <span className="v ag-mono">v{entry.version}</span>
       </div>
       <div className="ag-kv" style={{ marginBottom: 12 }}>
-        <span className="k">当前值（脱敏）</span>
-        <span className="v ag-mono">{entry.masked_value}</span>
+        <span className="k">当前内容</span>
+        <span className="v">{displayValue(entry.masked_value)}</span>
       </div>
       <div className="ag-field-block" style={{ marginBottom: 12 }}>
         <label htmlFor="memory-edit-value">新的记忆值</label>
@@ -444,16 +445,17 @@ export function MemoriesPage() {
       ),
     },
     {
-      title: '值（脱敏）',
+      title: '内容',
       key: 'value',
       render: (_value, row) => (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
-          {row.masked_value === '[SENSITIVE_MASKED]' ? (
+          {isMaskedValue(row.masked_value) ? (
             <Tag bordered={false} color="purple" style={{ marginInlineEnd: 0 }}>
-              已加密脱敏
+              已加密保存
             </Tag>
-          ) : null}
-          <span className="ag-mono">{row.masked_value}</span>
+          ) : (
+            <span>{displayValue(row.masked_value)}</span>
+          )}
         </span>
       ),
     },
@@ -554,7 +556,7 @@ export function MemoriesPage() {
     <>
       <PageHeader
         title="AI 记忆"
-        subtitle="管理已确认的个人事实、求职偏好与任务记忆；支持 FTS5 语义检索、原地修订、冲突确认与删除。"
+        subtitle="管理已确认的个人信息、求职偏好和任务中保存的回答；支持搜索、修改、冲突处理和删除。"
         actions={
           <>
             <Button
@@ -581,7 +583,7 @@ export function MemoriesPage() {
               if (!event.target.value) runSearch('');
             }}
             onSearch={runSearch}
-            placeholder="FTS5 搜索记忆值，例如 分布式 / 2027-03-01"
+            placeholder="搜索已保存的内容，例如 分布式 / 2027-03-01"
             style={{ width: 300 }}
             enterButton="搜索"
           />
@@ -662,7 +664,7 @@ export function MemoriesPage() {
         <div className="ag-table-footer">
           <span>
             {usingSearch
-              ? '关键词搜索模式（FTS5 trigram，不受分页与筛选影响）'
+              ? '按关键词搜索全部已保存内容（不受分页和筛选影响）'
               : `第 ${cursors.length} 页 · 每页最多 50 条${listQuery.data?.next_cursor === null ? ' · 已到末页' : ''}`}
           </span>
           <span className="ag-table-footer-spacer" />

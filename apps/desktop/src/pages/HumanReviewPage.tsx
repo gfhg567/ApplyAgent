@@ -46,11 +46,12 @@ import {
   REMEMBER_SCOPE_LABELS,
   shortId,
 } from '../utils/format';
+import { displayValue, fieldLabel } from '../utils/display';
 
 const SCOPE_HINTS: Record<RememberScope, string> = {
   task_only: '仅用于当前任务，不写入长期记忆。',
   job_scope: '仅当前岗位（同一 job_ref）复用，不影响其他岗位。',
-  profile: '写入长期记忆/档案，后续任务会自动复用该字段。',
+  profile: '写入长期记忆/档案，后续任务会自动复用这条信息。',
 };
 
 function text(value: unknown, fallback = '—'): string {
@@ -151,7 +152,7 @@ function RequestAnswerCard({
             )}
           </div>
           <div className="ag-answer-meta">
-            字段 {request.field_key} · 请求 {request.request_id} · 创建于{' '}
+            {request.field_label || fieldLabel(request.field_key)} · 创建于{' '}
             {formatDateTime(request.created_at)}
           </div>
         </div>
@@ -163,7 +164,7 @@ function RequestAnswerCard({
           id={`answer-${request.request_id}`}
           value={answer}
           onChange={(event) => setAnswer(event.target.value)}
-          placeholder="请输入要填写到该字段的内容；Agent 填入后会强制回读验证"
+          placeholder="请输入要填写的内容；系统填写后会自动核对"
           autoSize={{ minRows: 2, maxRows: 5 }}
           maxLength={4000}
         />
@@ -171,7 +172,7 @@ function RequestAnswerCard({
 
       <div className="ag-inline-fields" style={{ marginBottom: 12 }}>
         <div className="ag-field-block">
-          <label>记忆保存范围（显式选择）</label>
+          <label>以后是否复用</label>
           <Radio.Group
             value={scope}
             onChange={(event) => setScope(event.target.value as RememberScope)}
@@ -186,18 +187,18 @@ function RequestAnswerCard({
           <div className="ag-hint">{SCOPE_HINTS[scope]}</div>
         </div>
         <div className="ag-field-block" style={{ maxWidth: 230 }}>
-          <label>敏感级别</label>
+          <label>保存方式</label>
           <Select<SensitivityLevel>
             size="small"
             value={sensitivity}
             onChange={setSensitivity}
             options={[
-              { value: 'public', label: '普通（明文展示）' },
-              { value: 'private', label: '私密（加密保存并脱敏）' },
-              { value: 'secret', label: '机密（加密保存并脱敏）' },
+              { value: 'public', label: '普通（可以直接显示）' },
+              { value: 'private', label: '私密（加密保存，不显示）' },
+              { value: 'secret', label: '机密（加密保存，不显示）' },
             ]}
           />
-          <div className="ag-hint">私密/机密值进入加密私密库，页面仅显示脱敏占位。</div>
+          <div className="ag-hint">私密和机密内容会加密保存，页面不显示具体内容。</div>
         </div>
       </div>
 
@@ -346,7 +347,7 @@ function TakeoverCard({ task, request }: { task: TaskDetail; request: HumanReque
         style={{ marginBottom: 12 }}
       />
       <div className="ag-answer-meta" style={{ marginBottom: 12 }}>
-        字段 {request.field_key} · 请求 {request.request_id} · 创建于{' '}
+        {request.field_label || fieldLabel(request.field_key)} · 创建于{' '}
         {formatDateTime(request.created_at)}
       </div>
       {errorText ? (
@@ -392,8 +393,8 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
       <Alert
         type="warning"
         showIcon
-        message="审核快照已失效"
-        description="审核后页面、字段、档案或记忆发生了变化，当前快照不能再用于授权提交。请取消当前任务并重新创建投递以生成新的审核快照。"
+        message="提交前确认已失效"
+        description="确认之后页面、信息或档案发生了变化，当前确认不能再用于提交。请取消当前任务并重新创建投递，生成新的确认清单。"
       />
     );
   }
@@ -403,8 +404,8 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
       <Alert
         type="info"
         showIcon
-        message="该审核快照已获得授权"
-        description="系统正在等待执行单次提交并核验结果，请勿重复授权。若任务长时间停留在待审核，可在任务详情查看实时事件。"
+        message="已授权提交"
+        description="系统正在执行一次提交并核对结果，请勿重复授权。如果任务长时间停留在待审核，可在任务详情查看实时进度。"
       />
     );
   }
@@ -414,8 +415,8 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
       <Alert
         type="warning"
         showIcon
-        message="审核快照已过期"
-        description="超过有效期的审核快照无法授权提交。请取消当前任务并重新创建投递，重新生成审核清单。"
+        message="确认已过期"
+        description="确认清单已超过有效期，请取消当前任务并重新创建投递，重新核对确认清单。"
       />
     );
   }
@@ -425,8 +426,8 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
       <Alert
         type="info"
         showIcon
-        message={`当前审核快照状态：${review.status}`}
-        description="该快照不可再次授权提交；如需确认结果请使用任务核验入口。"
+        message="当前确认状态不可再次授权"
+        description="如需核对提交结果，请使用任务的只读核验入口。"
       />
     );
   }
@@ -449,7 +450,7 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
         const err = new ApiClientError(res.status, res.error);
         if (res.error.code === 'REVIEW_STALE') {
           setErrorText(
-            '审核快照已失效（页面、字段或记忆在审核后发生变化，或快照已过期）。请重新核对最新审核内容后再确认。',
+            '提交前确认已失效（页面、信息或档案在确认后发生变化，或确认已过期）。请重新核对最新内容后再确认。',
           );
           invalidateTaskQueries(qc, task.task_id);
         } else if (
@@ -483,7 +484,7 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
         showIcon
         style={{ marginBottom: 12 }}
         message="授权说明"
-        description="勾选并确认仅代表你同意提交当前审核版本。系统会重新回读页面并在核对一致后执行单次提交；若提交结果不确定，任务将进入待核验且不会自动重提。"
+        description="勾选并确认仅代表你同意提交当前确认版本。系统会再次核对页面内容，一致后只提交一次；如果无法确认提交结果，任务会进入待核验，不会自动重复提交。"
       />
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <Checkbox
@@ -526,7 +527,7 @@ function ReviewPanel({
     return (
       <div className="ag-panel">
         <div className="ag-panel-head">
-          <h2 className="ag-panel-title">审核清单（脱敏）</h2>
+          <h2 className="ag-panel-title">提交前确认清单</h2>
         </div>
         <div className="ag-panel-body">
           <Skeleton active paragraph={{ rows: 5 }} />
@@ -538,14 +539,14 @@ function ReviewPanel({
     return (
       <div className="ag-panel">
         <div className="ag-panel-head">
-          <h2 className="ag-panel-title">审核清单（脱敏）</h2>
+          <h2 className="ag-panel-title">提交前确认清单</h2>
         </div>
         <div className="ag-panel-body">
           <Alert
             type="warning"
             showIcon
-            message="无法读取审核快照"
-            description={error ? describeApiError(error) : '任务尚未生成审核快照，请刷新或查看任务详情。'}
+            message="无法读取确认清单"
+            description={error ? describeApiError(error) : '任务还没有生成确认清单，请刷新或查看任务详情。'}
           />
         </div>
       </div>
@@ -568,21 +569,18 @@ function ReviewPanel({
 
   const fieldColumns: TableProps<Record<string, unknown>>['columns'] = [
     {
-      title: '字段',
+      title: '信息项',
       key: 'label',
       width: '28%',
-      render: (_value, row) => (
-        <div>
-          <div className="ag-task-cell-title">{text(row.label, text(row.name))}</div>
-          <div className="ag-task-cell-id">{text(row.name)}</div>
-        </div>
-      ),
-    },
-    {
-      title: '控件',
-      dataIndex: 'role',
-      width: 96,
-      render: (value) => <Tag bordered={false}>{text(value)}</Tag>,
+      render: (_value, row) => {
+        const rawName = text(row.name, '');
+        const displayName = text(row.label, '') || fieldLabel(rawName);
+        return (
+          <div>
+            <div className="ag-task-cell-title">{displayName}</div>
+          </div>
+        );
+      },
     },
     {
       title: '必填',
@@ -598,7 +596,7 @@ function ReviewPanel({
         ),
     },
     {
-      title: '填写',
+      title: '填写状态',
       dataIndex: 'filled',
       width: 84,
       render: (value) =>
@@ -611,10 +609,10 @@ function ReviewPanel({
         ),
     },
     {
-      title: '脱敏回读',
+      title: '页面显示内容',
       key: 'masked_preview',
       render: (_value, row) => (
-        <span className="ag-mono">{text(row.masked_preview)}</span>
+        <span>{displayValue(text(row.masked_preview, ''))}</span>
       ),
     },
     {
@@ -632,14 +630,16 @@ function ReviewPanel({
 
   const statusColor =
     review.status === 'approved' ? 'success' : review.status === 'invalid' ? 'error' : 'geekblue';
+  const statusLabel =
+    review.status === 'pending' ? '待确认' : review.status === 'approved' ? '已授权' : review.status === 'invalid' ? '已失效' : review.status;
 
   return (
     <div className="ag-panel">
       <div className="ag-panel-head">
-        <h2 className="ag-panel-title">审核清单（脱敏）</h2>
+        <h2 className="ag-panel-title">提交前确认清单</h2>
         <span className="ag-panel-meta">
           <Tag bordered={false} color={statusColor} style={{ marginInlineEnd: 0 }}>
-            {review.status}
+            {statusLabel}
           </Tag>
         </span>
       </div>
@@ -652,39 +652,37 @@ function ReviewPanel({
           description={
             <span>
               页面路径 <span className="ag-mono">{urlPath || '—'}</span> · 目标域名{' '}
-              <span className="ag-mono">{review.target_origin}</span> · 审核版本{' '}
-              <span className="ag-mono">{review.review_id}</span> · 内容摘要{' '}
-              <span className="ag-mono">{shortId(review.digest, 18)}</span> · 过期时间{' '}
+              <span className="ag-mono">{review.target_origin}</span> · 确认有效期至{' '}
               {formatDateTime(review.expires_at)}
             </span>
           }
         />
 
-        <div className="ag-manifest-section-title">表单字段（{fields.length} 项）</div>
+        <div className="ag-manifest-section-title">需要填写的信息（{fields.length} 项）</div>
         <Table<Record<string, unknown>>
           size="small"
           rowKey={(_row, index) => String(index)}
           columns={fieldColumns}
           dataSource={fields}
           pagination={false}
-          locale={{ emptyText: '审核清单未包含字段信息' }}
+          locale={{ emptyText: '确认清单暂无信息' }}
         />
 
         {summaryItems.length > 0 ? (
           <>
-            <div className="ag-manifest-section-title">服务端回显摘要（{summaryItems.length} 项）</div>
+            <div className="ag-manifest-section-title">页面回显摘要（{summaryItems.length} 项）</div>
             <Table<Record<string, unknown>>
               size="small"
               rowKey={(_row, index) => `summary-${index}`}
               pagination={false}
               dataSource={summaryItems}
               columns={[
-                { title: '字段', dataIndex: 'field', render: (value) => text(value) },
+                { title: '信息项', dataIndex: 'field', render: (value) => fieldLabel(text(value)) },
                 {
-                  title: '脱敏回显',
+                  title: '页面显示内容',
                   key: 'masked_preview',
                   render: (_value, row) => (
-                    <span className="ag-mono">{text(row.masked_preview)}</span>
+                    <span>{displayValue(text(row.masked_preview, ''))}</span>
                   ),
                 },
               ]}
@@ -694,7 +692,7 @@ function ReviewPanel({
 
         {reviewAttachment ? (
           <>
-            <div className="ag-manifest-section-title">审核页附件文案</div>
+            <div className="ag-manifest-section-title">附件说明</div>
             <div className="ag-pre">{reviewAttachment}</div>
           </>
         ) : null}
@@ -716,7 +714,7 @@ function ReviewPanel({
         ) : null}
 
         <details className="ag-event-raw" style={{ marginTop: 12 }}>
-          <summary>查看原始脱敏清单 JSON</summary>
+          <summary>查看确认清单详情（JSON）</summary>
           <pre className="ag-pre">{JSON.stringify(manifest, null, 2)}</pre>
         </details>
 
@@ -864,7 +862,7 @@ export function HumanReviewPage() {
     <>
       <PageHeader
         title="人工介入与投递审核"
-        subtitle="回答 Agent 无法确定的必填信息并显式选择记忆范围；提交前核对脱敏审核清单并明确授权。"
+        subtitle="回答系统无法确定的必填信息，并选择是否以后复用；提交前请核对确认清单并明确授权。"
         actions={
           <Button
             icon={<ReloadOutlined />}
@@ -1037,7 +1035,7 @@ export function HumanReviewPage() {
                                   {req.field_label || req.field_key}
                                 </div>
                                 <div className="ag-request-meta">
-                                  字段 {req.field_key} · 处理于 {formatDateTime(req.resolved_at)}
+                                  {req.field_label || fieldLabel(req.field_key)} · 处理于 {formatDateTime(req.resolved_at)}
                                   {req.remember_scope
                                     ? ` · 记忆范围 ${
                                         REMEMBER_SCOPE_LABELS[req.remember_scope] ??
@@ -1120,7 +1118,7 @@ export function HumanReviewPage() {
                         type="info"
                         showIcon
                         message="任务已重新排队，等待继续执行"
-                        description="确认资料已更新后开始执行；Agent 会重新感知页面并比对已填写字段。"
+                        description="确认资料已更新后开始执行；系统会重新查看页面并核对已填写内容。"
                         action={
                           <Button size="small" type="primary" onClick={() => void quickStart()}>
                             开始执行

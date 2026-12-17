@@ -27,6 +27,7 @@ import {
   REMEMBER_SCOPE_LABELS,
   shortId,
 } from '../utils/format';
+import { fieldLabel } from '../utils/display';
 
 interface ActionDescriptor {
   action: TaskControlAction;
@@ -131,7 +132,7 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
   if (taskQuery.isLoading && !task) {
     return (
       <>
-        <PageHeader title="任务详情" subtitle="实时事件、人工请求与审核快照" />
+        <PageHeader title="任务详情" subtitle="实时进度、人工请求与提交前确认" />
         <div className="ag-panel">
           <div className="ag-panel-body">
             <Skeleton active paragraph={{ rows: 6 }} />
@@ -144,7 +145,7 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
   if (!task) {
     return (
       <>
-        <PageHeader title="任务详情" subtitle="实时事件、人工请求与审核快照" />
+        <PageHeader title="任务详情" subtitle="实时进度、人工请求与提交前确认" />
         <div className="ag-panel">
           <div className="ag-panel-body">
             <Result
@@ -355,7 +356,7 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
                         )}
                       </div>
                       <div className="ag-request-meta">
-                        字段 {req.field_key} ·{' '}
+                        {fieldLabel(req.field_key)} ·{' '}
                         {req.status === 'pending'
                           ? `等待回答 · 创建于 ${formatDateTime(req.created_at)}`
                           : `已回答 · 处理于 ${formatDateTime(req.resolved_at)}`}
@@ -400,7 +401,7 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
         {review ? (
           <div className="ag-panel">
             <div className="ag-panel-head">
-              <h2 className="ag-panel-title">审核快照</h2>
+              <h2 className="ag-panel-title">提交前确认</h2>
               <span className="ag-panel-meta">
                 <Tag
                   bordered={false}
@@ -425,14 +426,14 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
                 <DetailItem label="过期时间" value={formatDateTime(review.expires_at)} />
               </div>
               <details className="ag-event-raw">
-                <summary>查看脱敏审核清单</summary>
+                <summary>查看提交前确认清单</summary>
                 <pre>{JSON.stringify(review.manifest, null, 2)}</pre>
               </details>
               <Alert
                 style={{ marginTop: 12 }}
                 type="info"
                 showIcon
-                message="审核清单已脱敏展示；最终提交必须由你针对当前版本明确确认，任何页面或字段变化都会使确认失效。"
+                message="清单中的敏感内容已隐藏；提交前必须由你明确确认，之后如果页面或信息发生变化，需要重新确认。"
                 action={
                   task.state === 'review' ? (
                     <Button size="small" onClick={() => navigate('human')}>
