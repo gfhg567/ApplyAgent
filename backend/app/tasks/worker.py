@@ -193,6 +193,19 @@ class TaskPoolWorker:
         with self._lock:
             return any(job.task_id == task_id for job in self._pending)
 
+    def remove_pending_start(self, task_id: str) -> bool:
+        """Safely drop a not-yet-dispatched start request (used when pausing a list)."""
+        with self._lock:
+            before = len(self._pending)
+            self._pending = [
+                job
+                for job in self._pending
+                if not (job.task_id == task_id and job.kind == "start")
+            ]
+            removed = len(self._pending) < before
+            self._maybe_idle_locked()
+            return removed
+
     # --- Lifecycle ---
 
     def start(self) -> list[RecoveryReport]:
@@ -353,11 +366,11 @@ class TaskPoolWorker:
         return cancelled
 
     def request_retry(self, task_id: str, *, expected_revision: int) -> TaskRecord:
-        """Re-queue a safely failed task; forbidden if any ambiguous submission attempt exists."""
+        """Re-queue a safely failed or user-cancelled task; forbidden on ambiguous submissions."""
         task = self._store.get_task(task_id)
-        if task.state != TaskState.FAILED:
+        if task.state not in (TaskState.FAILED, TaskState.CANCELLED):
             raise InvalidStateTransitionError(
-                f"Cannot retry task in state '{task.state.value}'; only 'failed' tasks can be retried"
+                f"Cannot retry task in state '{task.state.value}'; only 'failed' or 'cancelled' tasks can be retried"
             )
         attempts = self._store.list_submission_attempts(task_id)
         if any(a.status in ("intent", "unknown", "verified_success") for a in attempts):
@@ -365,12 +378,18 @@ class TaskPoolWorker:
                 "Cannot retry task with an existing submission intent/unknown/success record"
             )
         with self._lock:
-            updated = self._store.transition_state(
-                task_id,
-                expected_revision=expected_revision,
-                target_state=TaskState.QUEUED,
-                clear_lease=True,
-            )
+            if task.state == TaskState.CANCELLED:
+                updated = self._store.requeue_cancelled_task(
+                    task_id,
+                    expected_revision=expected_revision,
+                )
+            else:
+                updated = self._store.transition_state(
+                    task_id,
+                    expected_revision=expected_revision,
+                    target_state=TaskState.QUEUED,
+                    clear_lease=True,
+                )
             self._pending = [job for job in self._pending if job.task_id != task_id]
             self._maybe_idle_locked()
         return updated

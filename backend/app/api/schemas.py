@@ -150,3 +150,25 @@ class VerificationCodeRequest(StrictModel):
     code: str = Field(min_length=4, max_length=8)
     request_id: str | None = Field(default=None, max_length=120)
     expected_revision: int = Field(ge=0)
+
+
+class ApplicationListItemCreateRequest(StrictModel):
+    apply_url: str = Field(max_length=2048)
+    company_name: str | None = Field(default=None, max_length=200)
+    title: str | None = Field(default=None, max_length=200)
+    resume_version_id: str | None = Field(default=None, max_length=120)
+    batch_name: str | None = Field(default=None, max_length=120)
+    external_id: str | None = Field(default=None, max_length=120)
+    confirm_duplicate: bool = False
+
+
+class ApplicationListCreateRequest(StrictModel):
+    name: str = Field(default="投递清单", min_length=1, max_length=120)
+    site_authorized: bool = False
+    auto_start: bool = False
+    items: list[ApplicationListItemCreateRequest] = Field(min_length=1, max_length=100)
+
+
+class ApplicationListReorderRequest(StrictModel):
+    expected_revision: int = Field(ge=0)
+    item_ids: list[str] = Field(min_length=1, max_length=100)
