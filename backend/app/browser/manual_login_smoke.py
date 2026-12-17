@@ -13,6 +13,7 @@ No stealth/anti-detection flags or verification bypasses are used.
 from __future__ import annotations
 
 import argparse
+import base64
 import os
 import re
 import subprocess
@@ -140,6 +141,41 @@ def _build_browser_command(
     return cmd
 
 
+def _launch_edge_detached_wait(cmd: list[str]) -> int:
+    """Launch Edge via Windows Start-Process (independent process) and wait for its exit."""
+    exe, args = cmd[0], cmd[1:]
+
+    def _ps_single(value: str) -> str:
+        return "'" + value.replace("'", "''") + "'"
+
+    arg_literals = []
+    for arg in args:
+        safe_arg = f'"{arg}"' if any(ch.isspace() for ch in arg) else arg
+        arg_literals.append(_ps_single(safe_arg))
+    ps_script = (
+        f"$p = Start-Process -FilePath {_ps_single(exe)} "
+        f"-ArgumentList @({','.join(arg_literals)}) -PassThru; "
+        "$p.WaitForExit(); exit $p.ExitCode"
+    )
+    encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+    proc = subprocess.Popen(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            encoded,
+        ]
+    )
+    try:
+        return proc.wait()
+    except KeyboardInterrupt:
+        proc.terminate()
+        return 130
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     width, height = _parse_window_size(args.window_size)
@@ -175,18 +211,24 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[SMOKE-R01] 正在打开可见的普通 {browser_label} 登录窗口，请用手机 App 扫码登录（也可手动输入短信验证码/密码）。", flush=True)
     print("[SMOKE-R01] 登录完成后直接关闭浏览器窗口即可自动退出。", flush=True)
     try:
-        proc = subprocess.Popen(cmd)
+        if args.browser == "edge" and os.name == "nt":
+            exit_code = _launch_edge_detached_wait(cmd)
+        else:
+            proc = subprocess.Popen(cmd)
+            try:
+                exit_code = proc.wait()
+            except KeyboardInterrupt:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                exit_code = 130
     except OSError as exc:
         print(f"[SMOKE-R01] 无法启动 {browser_label}：{type(exc).__name__}", flush=True)
         return 1
-    try:
-        proc.wait()
-    except KeyboardInterrupt:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+    if exit_code not in (0, 130):
+        print(f"[SMOKE-R01] 浏览器退出码 {exit_code}；请检查窗口是否正常打开。", flush=True)
     print("[SMOKE-R01] 登录窗口已关闭；未读取或保存任何登录内容。", flush=True)
     return 0
 
