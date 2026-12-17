@@ -16,6 +16,7 @@ from backend.app.tasks.agent_activity import STATE_LABELS_ZH, build_task_activit
 from backend.app.domain.exceptions import (
     ApplyAgentError,
     InvalidStateTransitionError,
+    PolicyDeniedError,
     RevisionConflictError,
 )
 from backend.app.domain.models import SensitivityLevel
@@ -27,12 +28,18 @@ from backend.app.persistence.checkpoints import LangGraphCheckpointManager
 from backend.app.persistence.db import SQLiteDatabase
 from backend.app.persistence.idempotency import IdempotencyStore
 from backend.app.persistence.migrator import run_migrations
-from backend.app.persistence.repositories import TaskRecord, TaskStore
+from backend.app.persistence.repositories import (
+    ApplicationListStore,
+    TaskRecord,
+    TaskStore,
+)
+from backend.app.policy.gateway import is_private_or_loopback_host
 from backend.app.policy.redaction import RedactionGuard
 from backend.app.policy.site_authorization import SiteAuthorizationService
 from backend.app.providers.base import BasePlannerProvider
 from backend.app.providers.settings import LLMSettingsService, LLMTarget
 from backend.app.registry.service import CompanyRegistryService
+from backend.app.tasks.application_lists import ApplicationListService
 from backend.app.tasks.worker import RunnerFn, TaskPoolWorker
 from backend.app.vault.keyring_store import KeyringStore, VaultKeyManager
 from backend.app.vault.service import PrivateVaultService
@@ -121,6 +128,47 @@ class AppRuntime:
             panel_state_provider=self.build_task_agent_panel,
             task_chat_handler=self.chat_with_ai,
             panel_action_handler=self.handle_task_panel_action,
+        )
+        self.list_store = ApplicationListStore(self.db)
+        self.application_lists = ApplicationListService(
+            list_store=self.list_store,
+            task_store=self.store,
+            registry=self.registry,
+            profile=self.profile,
+            worker=self.worker,
+            enforce_site_policy=self.enforce_real_site_policy,
+            register_task_urls=self.register_task_urls,
+            allow_loopback=self.allow_explicit_loopback,
+        )
+
+    def enforce_real_site_policy(
+        self, origin: str, *, site_authorized: bool = False
+    ) -> None:
+        """Gate remote sites: require real-site mode, HTTPS, and per-origin authorization."""
+        host = (urlsplit(origin).hostname or "").lower()
+        if is_private_or_loopback_host(host):
+            return
+        if not self.config.real_site_pilot:
+            raise PolicyDeniedError(
+                "真实站点模式未开启；当前仅允许本地模拟站点。",
+                code="POLICY_DENIED",
+            )
+        if urlsplit(origin).scheme.lower() != "https":
+            raise PolicyDeniedError(
+                "真实站点模式仅支持 https:// 开头的网站链接。",
+                code="POLICY_DENIED",
+            )
+        if origin in self.config.real_site_allowed_origins:
+            return
+        if self.site_auth.is_authorized(origin):
+            self.site_auth.touch(origin)
+            return
+        if site_authorized:
+            self.site_auth.authorize(origin, source="task_create")
+            return
+        raise PolicyDeniedError(
+            f"该网站尚未授权访问：{origin}。请在创建任务时确认你已获得该网站授权。",
+            code="POLICY_DENIED",
         )
 
     def is_real_site_origin_authorized(self, origin: str) -> bool:

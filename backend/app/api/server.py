@@ -25,6 +25,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.app.api.runtime import AppRuntime
 from backend.app.api.schemas import (
+    ApplicationListCreateRequest,
+    ApplicationListReorderRequest,
     AuthorizedSiteRevokeRequest,
     BrowserProfileClearRequest,
     ChatMessageSendRequest,
@@ -60,7 +62,6 @@ from backend.app.domain.models import SensitivityLevel
 from backend.app.domain.state_machine import TaskState
 from backend.app.memory.memory_service import MemoryEntryRecord
 from backend.app.persistence.idempotency import compute_request_digest
-from backend.app.policy.gateway import is_private_or_loopback_host
 from backend.app.policy.site_authorization import canonical_https_origin
 from backend.app.persistence.repositories import TaskEventRecord, TaskRecord
 from backend.app.registry.service import CompanyRecord, JobRecord, normalize_apply_url
@@ -283,31 +284,7 @@ def _enforce_real_site_pilot_policy(
     once the user confirms authorization at task creation, and that confirmation is persisted
     (reviewable/revocable in settings) for subsequent tasks.
     """
-    host = (urlsplit(origin).hostname or "").lower()
-    if is_private_or_loopback_host(host):
-        return
-    if not runtime.config.real_site_pilot:
-        raise PolicyDeniedError(
-            "真实站点模式未开启；当前仅允许本地模拟站点。",
-            code="POLICY_DENIED",
-        )
-    if urlsplit(origin).scheme.lower() != "https":
-        raise PolicyDeniedError(
-            "真实站点模式仅支持 https:// 开头的网站链接。",
-            code="POLICY_DENIED",
-        )
-    if origin in runtime.config.real_site_allowed_origins:
-        return
-    if runtime.site_auth.is_authorized(origin):
-        runtime.site_auth.touch(origin)
-        return
-    if site_authorized:
-        runtime.site_auth.authorize(origin, source="task_create")
-        return
-    raise PolicyDeniedError(
-        f"该网站尚未授权访问：{origin}。请在创建任务时确认你已获得该网站授权。",
-        code="POLICY_DENIED",
-    )
+    runtime.enforce_real_site_policy(origin, site_authorized=site_authorized)
 
 
 def _derive_application_key(apply_url: str, fallback_job_id: str) -> str:
@@ -1367,6 +1344,67 @@ def create_app(
             "revision": task.revision,
             "verification_queued": True,
         }
+
+    # --- Application Lists (投递清单批量导入、调度与控制) ---
+
+    @app.post("/api/v1/application-lists", status_code=201)
+    def create_application_list(req: ApplicationListCreateRequest):
+        return runtime.application_lists.create_list(
+            name=req.name,
+            items=[item.model_dump() for item in req.items],
+            site_authorized=req.site_authorized,
+            auto_start=req.auto_start,
+        )
+
+    @app.get("/api/v1/application-lists")
+    def list_application_lists(limit: int = Query(default=30, ge=1, le=100)):
+        return {"items": runtime.application_lists.list_summaries(limit=limit)}
+
+    @app.get("/api/v1/application-lists/{list_id}")
+    def get_application_list(list_id: str):
+        return runtime.application_lists.get_detail(list_id)
+
+    @app.post("/api/v1/application-lists/{list_id}/start", status_code=202)
+    def start_application_list(list_id: str, req: ExpectedRevisionRequest):
+        return runtime.application_lists.start_list(
+            list_id, expected_revision=req.expected_revision
+        )
+
+    @app.post("/api/v1/application-lists/{list_id}/pause", status_code=202)
+    def pause_application_list(list_id: str, req: ExpectedRevisionRequest):
+        return runtime.application_lists.pause_list(
+            list_id, expected_revision=req.expected_revision
+        )
+
+    @app.post(
+        "/api/v1/application-lists/{list_id}/items/{item_id}/skip", status_code=202
+    )
+    def skip_application_list_item(
+        list_id: str, item_id: str, req: ExpectedRevisionRequest
+    ):
+        return runtime.application_lists.skip_item(
+            list_id, item_id, expected_revision=req.expected_revision
+        )
+
+    @app.post(
+        "/api/v1/application-lists/{list_id}/items/{item_id}/retry", status_code=202
+    )
+    def retry_application_list_item(
+        list_id: str, item_id: str, req: ExpectedRevisionRequest
+    ):
+        return runtime.application_lists.retry_item(
+            list_id, item_id, expected_revision=req.expected_revision
+        )
+
+    @app.patch("/api/v1/application-lists/{list_id}/items/reorder")
+    def reorder_application_list_items(
+        list_id: str, req: ApplicationListReorderRequest
+    ):
+        return runtime.application_lists.reorder_items(
+            list_id,
+            expected_revision=req.expected_revision,
+            item_ids=req.item_ids,
+        )
 
     # --- Persistent SSE Event Stream (S03-05 / 07_DB §8) ---
 
