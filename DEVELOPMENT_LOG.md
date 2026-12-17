@@ -554,3 +554,31 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 后端定向回归（`test_human_panel_loop + test_agent_panel_overlay + test_real_site_authorization + test_langgraph_hybrid_agent + test_profile_autofill + test_login_takeover + test_task_pool_concurrency + test_providers_and_context`）→ **27 passed**。
   - 桌面端：`typecheck` 通过、`vitest` **36 passed**、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`bridge methods=54`）。
 - **说明与下一步**：图形/滑块验证码仍必须由本人在可见网页中完成；短信验证码由用户本人提供并仅用于本次填写，不保存不记忆；最终提交仍逐任务人工审核授权。下一步按计划实现投递清单与一键批量投递。
+
+### 并行四线开发与合并：投递清单、对话指令控制、验证码发送增强（2026-12-17）
+
+- **依据**：负责人要求多个 session 并行开发；以 `f421e33` 为基线创建 4 个独立 worktree/分支，由集成会话合并、解决冲突并统一回归。分支提交：`feat/batch-backend`（`5ad7b07` → 合并 `0bf8ffd`）、`feat/batch-ui`（`ebd0a88` → 合并 `728fa7f`）、`feat/chat-commands`（`d3f6ba4` → 合并 `e7e3f96`）、`feat/verify-enhance`（`32140de` → 合并 `1af03b7`）。仅在本地合入 `feat/s05-gate-c`，未推送远端。
+- **投递清单后端**（`0008_application_lists.sql`、`tasks/application_lists.py`、`repositories.py`、`worker.py`、`api/*`）：
+  - 新增清单与清单项数据表；API `POST/GET /api/v1/application-lists`、`GET /{id}`、`start`/`pause`、`items/{item_id}/skip|retry`、`PATCH items/reorder`，带 revision 乐观锁、404/409 处理、完成状态自动收敛与中文 `blocked_reason`。
+  - 批量粘贴链接逐条校验：非法链接/重复投递保留为 `invalid` 条目并说明原因，不影响整批；远端站点授权复用真实站点策略；有效条目沿用 `import_job` + `create_task` 流程创建 queued 任务。
+  - 调度复用 `TaskPoolWorker`（并发、同域串行、`waiting_human`/`review` 释放槽位后自动推进）；新增线程安全 `remove_pending_start` 支持清单暂停；`retry` 支持 failed/cancelled。
+- **投递清单桌面前端**（`ApplicationListsPage.tsx`、`CreateApplicationListModal.tsx`、`applicationLists.ts`、`Sidebar.tsx`、`protocol.ts`/`ipc.ts`/`preload.ts`/`hooks.ts`）：
+  - 新增侧边栏「投递清单」页面：清单列表与详情、进度统计、状态与卡点中文展示、开始/继续/暂停清单、跳过/重试条目、上移下移排序（运行中禁用）、查看任务跳转。
+  - 新建清单弹窗支持批量粘贴链接去重、选择简历版本、授权确认、创建后立即开始；无效条目创建后在详情页列出原因。
+  - 新增 8 个白名单 IPC `ag:applicationLists.list|get|create|start|pause|skipItem|retryItem|reorder` 与严格入参校验；列表/详情在运行中自动刷新。
+- **对话式任务指令后端**（`chat/commands.py`、`api/runtime.py`、`tests/integration/test_chat_commands.py`）：
+  - 保守整句识别「暂停/继续/取消/重试/查看进度/提交拦截」，普通问句不误判；未配置 AI 模型时指令也可执行；命中指令返回 `command_result` 与 `provider_name="command"`，普通问答复用原模型流程。
+  - 提交类请求只回复说明并永久拦截，不调用审核/提交接口；「继续」在后台服务运行时会恢复排队并自动启动任务。
+- **验证码发送增强**（`agent/graph.py`、`agent/state.py`、`browser/agent_panel.py`、`tasks/worker.py`、`api/*`）：
+  - 新增 `detect_verification_controls` 安全元数据（是否可发送、发送按钮文案、是否有手机号输入，不提取手机号/验证码），并透出为 `requests/human-inbox/浮层快照` 的 `sms_controls`。
+  - 新增 `send_verification_code_in_page`、`TaskPoolWorker.send_verification_code`、`AppRuntime.send_verification_code_from_panel` 与 `POST /api/v1/tasks/{task_id}/verification-code/send`；仅点击页面上的发送验证码类按钮，不读短信、不存手机号/验证码、不改任务状态。
+  - 网页内浮层短信验证码卡片增加「发送验证码」、约 60 秒倒计时与重新发送，轮询/刷新不重置倒计时且保留输入草稿。
+- **桌面集成与联调修正**（`89eb599`、`d1a3be7`）：
+  - 右侧面板短信验证码卡片接入「发送验证码 / 重新发送倒计时」按钮与 IPC `ag:tasks.sendVerification`（白名单方法 62→63），`HumanRequest` 增加 `sms_controls` 类型。
+  - 清单创建 `name: null` 回退默认「投递清单」，与桌面前端入参一致；修复清单合并冲突（`schemas.py` 同时保留清单与验证码发送请求模型）。
+  - E2E 增加 `APPLYAGENT_USER_DATA_DIR` 隔离 Chromium 用户数据，避免与正在运行的桌面应用冲突；E2E 白名单断言更新为 63 个方法。
+- **验证**：
+  - 后端全量 `pytest -q`：**193 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 的 12/14 `.invalid` 域名被真实站点策略拒绝，与本轮改动无关）。
+  - 新增/定向测试：`test_application_lists.py` 9 passed、`test_chat_commands.py` 61 passed、`test_verification_enhance.py` 5 passed、`test_application_lists + test_chat_commands` 联调复测 70 passed。
+  - 桌面端：`npm run typecheck` 通过、`npm run test` **52 passed**（7 个测试文件）、`npm run build` 通过、`npm run test:e2e` 退出码 `0` → **PASS**（`bridge methods=63`，32 步全流程）。
+- **说明与下一步**：图形/滑块验证码仍必须由本人在可见网页中完成；短信验证码由用户本人提供/触发发送，仅用于本次填写，不保存；最终提交仍逐任务人工审核授权。可选后续：桌面端对话指令回执快捷操作、岗位推荐；4 个 worktree 目录暂时保留（`D:\网申助手\wt\*`），确认后可清理。
