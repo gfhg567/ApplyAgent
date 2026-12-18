@@ -58,8 +58,14 @@ def test_catalog_covers_mainstream_public_login_and_ats_sources() -> None:
         assert src.access_mode == "browser"
         assert src.login_requirement == "required"
         assert src.searchable
+    # Zhaopin, 51job and Liepin have dedicated DOM extraction rules.
+    for rule_id in ("zhaopin", "51job", "liepin"):
+        assert by_id[rule_id].browser_rule == rule_id
+        assert by_id[rule_id].search_url_template is None
+    assert by_id["boss"].browser_rule is None
 
-    # Verified real adapters: nowcoder, 24365 (ncss) and the Beisen tenant seeds.
+    # Verified real adapters: nowcoder, 24365 (ncss), Beisen tenants and live-verified
+    # Zhaopin / 51job browser extraction rules.
     assert {src.id for src in sources if src.verified} == {
         "nowcoder",
         "ncss",
@@ -67,6 +73,8 @@ def test_catalog_covers_mainstream_public_login_and_ats_sources() -> None:
         "beisen-sany",
         "beisen-chinacuc",
         "beisen-govee",
+        "zhaopin",
+        "51job",
     }
     assert by_id["nowcoder"].access_mode == "http"
     assert by_id["nowcoder"].adapter == "nowcoder"
@@ -81,8 +89,11 @@ def test_catalog_covers_mainstream_public_login_and_ats_sources() -> None:
     assert by_id["beisen-sany"].option("category_ids") == (2, 3)
     assert by_id["beisen-chinacuc"].option("category_ids") == (2, 3)
     assert by_id["beisen-govee"].option("category_ids") == (2,)
-    # Other real channels stay honestly marked unverified/experimental.
-    for login_id in ("boss", "zhaopin", "51job", "liepin", "shixiseng", "lagou"):
+    # Zhaopin and 51job extraction rules were verified against live pages; Liepin is
+    # currently blocked by IP security verification so it stays honestly unverified.
+    assert by_id["zhaopin"].verified is True
+    assert by_id["51job"].verified is True
+    for login_id in ("liepin", "boss", "shixiseng", "lagou"):
         assert by_id[login_id].verified is False
     assert by_id["yingjiesheng"].verified is False
     assert by_id["beisen"].verified is False
@@ -99,7 +110,8 @@ def test_catalog_covers_mainstream_public_login_and_ats_sources() -> None:
         "beisen-chinacuc",
         "beisen-govee",
     ]
-    assert "boss" not in defaults
+    for login_id in ("boss", "zhaopin", "51job", "liepin"):
+        assert login_id not in defaults
     assert "yingjiesheng" not in defaults
 
 
@@ -249,6 +261,14 @@ def test_detect_login_gate_conservative_heuristics() -> None:
         == "login"
     )
     assert detect_login_gate("https://example.com/jobs", "<html><h1>请完成安全验证</h1></html>") == "captcha"
+    assert (
+        detect_login_gate(
+            "https://www.zhaopin.com/jobs/",
+            "<html><title>Security Verification</title>"
+            "<body>Verifying the safety of the connection.</body></html>",
+        )
+        == "captcha"
+    )
     assert detect_login_gate("https://example.com/jobs", "<html><p>请登录后查看岗位详情</p></html>") == "login"
     assert (
         detect_login_gate(

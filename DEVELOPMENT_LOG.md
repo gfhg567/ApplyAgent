@@ -742,3 +742,32 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 智岩科技 `keyword=运营, city=深圳`：6 条，首条官方详情页 HTTP 200。
   - 默认多源检索 `keyword=后端, city=深圳, limit=12`：6 个渠道全部执行，nowcoder 3 / ncss 3 / beisen-cmhk 3 / beisen-sany 2 / beisen-chinacuc 1 / beisen-govee 0，轮询混排展示 12 条并全部写入本地岗位库（`saved_count=12`）。
 - **边界与后续**：仍为只读公开接口，站点改版/风控调整可能失效，需按站点维护；其他 `*.zhiye.com` 企业租户可按同样方式补充种子渠道；登录型大平台（BOSS直聘、智联招聘、前程无忧、猎聘、实习僧、拉勾）仍由本人登录 + 可见浏览器只读抓取，后续逐站适配，不绕过登录/验证码、不自动投递；测试与 CI 不访问真实站点。
+
+### 登录型平台提取规则：智联招聘 / 前程无忧 / 猎聘（2026-12-18）
+
+- **依据**：负责人要求补齐登录型平台（智联、前程无忧、猎聘）的提取规则，继续沿用「本人登录 + 可见浏览器只读抓取」边界，不绕过登录/验证码、不自动投递。
+- **只读探测与站点参数确认**：
+  - 智联招聘：搜索入口 `https://www.zhaopin.com/jobs/?kw=<关键词>&jl=<城市码>`（旧 `sou.zhaopin.com` 会重定向到该页）；城市码来自智联公开城市列表接口（如深圳 765、北京 530、广州 763、杭州 653）；岗位卡片 DOM 的标题不直接带详情链接，但页面内嵌公开状态 `__INITIAL_STATE__.positionList` 含 `name/companyName/workCity/cityDistrict/streetName/number/positionURL`；实测关键词+城市、纯城市、纯关键词三种检索均可返回结果，详情链接打开 HTTP 200。
+  - 前程无忧：搜索入口 `https://we.51job.com/pc/search?keyword=<关键词>&searchType=2&jobArea=<城市码>`（城市码来自站点公开城市字典 `dd_city.json`，如深圳 040000、北京 010000、广州 030200）；卡片 `.joblist-item` 内 `sensorsdata` 属性携带 `jobId/jobTitle/jobArea`，公司/地点在 `.cname`/`.area`；详情链接按官方格式 `https://jobs.51job.com/<城市拼音>/<jobId>.html` 拼接（未知城市回退 `/all/<jobId>.html`）；实测关键词+城市、纯城市、纯关键词检索均返回岗位。
+  - 猎聘：搜索入口 `https://www.liepin.com/zhaopin/?key=<关键词>&dqs=<城市短码>`（常用城市短码 010 北京、020 上海、030 广州、040 深圳等）；当前出口 IP 被站点 `safe.liepin.com/.../captchaPage_ip_PC` 安全验证拦截（桌面/移动端均如此），无法实网验证卡片 DOM，本轮按岗位卡片结构与岗位链接兜底启发式实现规则，待用户本人在可见浏览器完成安全验证后再实测确认。
+- **提取规则模块**（新增 `backend/app/discovery/browser_rules.py`）：
+  - `BrowserSearchRule`：声明式 `base_url + params + city_codes + wait_selectors + extract_js`，`build_url` 自动翻译城市名（兼容「市」后缀，未知城市省略城市参数）、省略空参数；`normalize_rule_cards` 统一清洗文本、解析相对链接、拒绝非 http(s)/内网/回环地址、按 URL 去重并限制数量。
+  - 智联规则：等待 `.job-card`/`.job-list-panel` 后解析 `__INITIAL_STATE__` 中的岗位列表。
+  - 前程无忧规则：遍历 `.joblist-item`，读取 `sensorsdata` 与卡片文本，按城市拼音拼接官方详情链接。
+  - 猎聘规则：优先匹配 `.job-list-box`/`.job-card-wrapper` 卡片结构与 `a.job-detail-link`；结构变化时按 `a[href*="/job/"]` 向上查找包含公司/地点的容器提取，且只接受 `*.liepin.com/job/` 链接。
+- **采集器与服务接入**（`collectors.py`、`service.py`、`catalog.py`）：
+  - `DiscoverySource` 新增 `browser_rule` 字段并计入 `searchable`；智联、前程无忧、猎聘配置专属规则（不再使用通用 URL 模板），智联与前程无忧标为已实测，猎聘保持实验标注并说明原因。
+  - `LoginBrowserCollector` 在登录/验证码门禁检查后按规则等待选择器并执行 DOM 提取，规则未命中时刷新页面 HTML 回退通用解析；成功消息可附带城市回退提示。
+  - `DiscoveryService` 对规则渠道使用站点 URL 构建器：仅城市且城市未识别时直接提示「暂不支持城市筛选」不启动浏览器；关键词+未知城市时按关键词全国检索并提示「未识别城市」。
+  - 登录/验证门禁补充识别英文安全验证页（`Security Verification` / `Verifying the safety`），命中时返回 `captcha_required` 由本人完成验证，不再误判为无结果。
+- **测试**：
+  - 新增 `tests/unit/test_discovery_browser_rules.py`：三站 URL 构建/城市码翻译/未知城市省略；`normalize_rule_cards` 清洗、安全链接过滤、相对链接、去重与数量限制；真实浏览器夹具验证智联内嵌状态、前程无忧 `sensorsdata`、猎聘卡片结构与锚点兜底提取。
+  - 新增 `tests/integration/test_browser_rule_wiring.py`：`DiscoveryService` 经规则渠道传递城市码 URL、未知城市提示、纯未知城市不启动浏览器；本地 HTTP 服务验证 `LoginBrowserCollector` 按规则提取且全程仅一次只读 GET。
+  - 更新 `tests/unit/test_discovery_extract.py`：目录规则字段/已验证标注/默认渠道断言与英文安全验证门禁用例。
+  - 定向测试：`tests/unit/test_discovery_browser_rules.py + tests/integration/test_browser_rule_wiring.py + tests/unit/test_discovery_extract.py + tests/unit/test_discovery_adapters.py + tests/integration/test_job_discovery.py + tests/integration/test_real_source_adapters.py` → **25 passed**（随后补充门禁用例复跑相关 12 项全部通过）。
+  - 后端全量 `pytest -q`：**237 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 中 `.invalid` 域名用例，与本轮改动无关）；桌面端 `typecheck` 通过、`vitest` **55 passed**。
+- **真实站点只读验收（2026-12-18 实网直连，仅查询、未点击、未登录、未提交）**：
+  - 智联招聘 `keyword=后端, city=深圳`：提取 5 条（如「深圳市华熙晟科技有限公司 / 深圳 龙华 福城」），首条详情页 HTTP 200；纯城市「深圳」与纯关键词「后端」均可提取。
+  - 前程无忧 `keyword=后端, city=深圳` 经 `LoginBrowserCollector` 全链路返回 5 条及官方详情链接；纯城市「深圳」、纯关键词「后端」均可提取。
+  - 猎聘：可见浏览器进入搜索页被 `safe.liepin.com` 安全验证拦截，采集器返回 `captcha_required` 并提示本人完成验证后继续，未绕过验证码。
+- **边界与后续**：登录/验证码/安全验证始终由本人在可见浏览器完成；猎聘规则需在本人通过安全验证后实网确认选择器，其余登录型平台（BOSS直聘、实习僧、拉勾）暂沿用通用提取并保持实验标注；测试与 CI 不访问真实站点（夹具 + 本地 HTTP 服务覆盖）。

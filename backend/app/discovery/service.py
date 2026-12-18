@@ -21,6 +21,7 @@ import httpx
 
 from backend.app.config import AppConfig
 from backend.app.discovery.adapters import run_source_adapter
+from backend.app.discovery.browser_rules import get_browser_rule
 from backend.app.discovery.catalog import (
     DiscoverySource,
     build_catalog,
@@ -157,10 +158,25 @@ class DiscoveryService:
                         outcomes[source_id] = outcome
 
             for src in browser_sources:
-                url = self._build_url(src, kw, ct)
+                rule = get_browser_rule(src.browser_rule)
+                city_note = ""
+                if rule is not None:
+                    if ct and not kw and not rule.city_code(ct):
+                        outcomes[src.id] = CollectOutcome(
+                            "empty",
+                            f"暂不支持城市「{ct}」筛选，请输入岗位关键词后再检索",
+                        )
+                        continue
+                    if ct and not rule.city_code(ct):
+                        city_note = f"（未识别城市「{ct}」，已按关键词检索全部城市）"
+                    url = rule.build_url(kw, ct)
+                else:
+                    url = self._build_url(src, kw, ct)
                 self._respect_rate_limit(src.id)
                 try:
-                    outcomes[src.id] = self._browser.collect(src, url, limit=lim)
+                    outcomes[src.id] = self._browser.collect(
+                        src, url, limit=lim, note=city_note
+                    )
                 except Exception:
                     outcomes[src.id] = CollectOutcome(
                         "error", "只读浏览器检索失败（窗口可能已关闭或站点访问受限）"

@@ -51,10 +51,13 @@ class DiscoverySource:
     # after validation instead of the generic HTML heuristic.
     adapter: str | None = None
     adapter_config: tuple[tuple[str, Any], ...] = ()
+    # Dedicated DOM extraction rule key for login/browser sources
+    # (backend.app.discovery.browser_rules).
+    browser_rule: str | None = None
 
     @property
     def searchable(self) -> bool:
-        return bool(self.search_url_template or self.adapter)
+        return bool(self.search_url_template or self.adapter or self.browser_rule)
 
     def option(self, key: str, default: Any = None) -> Any:
         for k, v in self.adapter_config:
@@ -160,8 +163,11 @@ BUILTIN_SOURCES: tuple[DiscoverySource, ...] = (
         access_mode="browser",
         login_requirement="required",
         homepage="https://www.zhaopin.com/",
-        search_url_template="https://sou.zhaopin.com/?kw={keyword}&jl={city}",
-        notes="勾选后会打开可见浏览器窗口，请由你本人完成登录/验证后继续检索；" + _UNVERIFIED_NOTE,
+        browser_rule="zhaopin",
+        verified=True,
+        notes="已实测：内置智联招聘岗位卡片提取规则（支持关键词与常用城市代码筛选）；"
+        "勾选后会打开可见浏览器窗口，如出现登录/安全验证请由你本人完成后再点击"
+        "「已完成登录，继续搜索」，全程只读。",
     ),
     DiscoverySource(
         id="51job",
@@ -170,8 +176,11 @@ BUILTIN_SOURCES: tuple[DiscoverySource, ...] = (
         access_mode="browser",
         login_requirement="required",
         homepage="https://www.51job.com/",
-        search_url_template="https://we.51job.com/pc/search?keyword={keyword}",
-        notes="勾选后会打开可见浏览器窗口，请由你本人完成登录/验证后继续检索；" + _UNVERIFIED_NOTE,
+        browser_rule="51job",
+        verified=True,
+        notes="已实测：内置前程无忧岗位卡片提取规则（支持关键词与常用城市代码筛选）；"
+        "勾选后会打开可见浏览器窗口，如出现登录/安全验证请由你本人完成后再点击"
+        "「已完成登录，继续搜索」，全程只读。",
     ),
     DiscoverySource(
         id="liepin",
@@ -180,8 +189,10 @@ BUILTIN_SOURCES: tuple[DiscoverySource, ...] = (
         access_mode="browser",
         login_requirement="required",
         homepage="https://www.liepin.com/",
-        search_url_template="https://www.liepin.com/zhaopin/?key={keyword}&dqs={city}",
-        notes="勾选后会打开可见浏览器窗口，请由你本人完成登录/验证后继续检索；" + _UNVERIFIED_NOTE,
+        browser_rule="liepin",
+        notes="已内置猎聘岗位卡片提取规则（支持关键词与常用城市代码筛选），"
+        "站点存在 IP 安全验证暂未完成实网实测；勾选后会打开可见浏览器窗口，"
+        "请由你本人完成登录/安全验证后再点击「已完成登录，继续搜索」，全程只读。",
     ),
     DiscoverySource(
         id="shixiseng",

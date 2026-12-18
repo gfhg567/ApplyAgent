@@ -24,6 +24,10 @@ from playwright.sync_api import sync_playwright
 
 from backend.app.browser.profiles import ensure_profile_dir
 from backend.app.config import AppConfig
+from backend.app.discovery.browser_rules import (
+    get_browser_rule,
+    normalize_rule_cards,
+)
 from backend.app.discovery.catalog import DiscoverySource
 from backend.app.discovery.extract import (
     RawJobCard,
@@ -47,6 +51,8 @@ _CAPTCHA_TEXT_HINTS = (
     "请完成验证",
     "图形验证",
     "点选验证",
+    "Security Verification",
+    "Verifying the safety",
 )
 _LOGIN_TEXT_HINTS = (
     "扫码登录",
@@ -224,7 +230,14 @@ class LoginBrowserCollector:
         self._page: Any = None
         self._popup_bound_page: Any = None
 
-    def collect(self, source: DiscoverySource, url: str, *, limit: int) -> CollectOutcome:
+    def collect(
+        self,
+        source: DiscoverySource,
+        url: str,
+        *,
+        limit: int,
+        note: str = "",
+    ) -> CollectOutcome:
         if self._closed:
             return CollectOutcome("error", "招聘浏览器已关闭")
         if not is_safe_public_url(url, allow_loopback=self._allow_loopback):
@@ -234,7 +247,9 @@ class LoginBrowserCollector:
             if self._closed:
                 return CollectOutcome("error", "招聘浏览器已关闭")
             try:
-                future = self._executor.submit(self._collect_sync, source, url, limit)
+                future = self._executor.submit(
+                    self._collect_sync, source, url, limit, note
+                )
                 return future.result(timeout=timeout_s)
             except Exception:
                 return CollectOutcome(
@@ -293,7 +308,7 @@ class LoginBrowserCollector:
         return self._page
 
     def _collect_sync(
-        self, source: DiscoverySource, url: str, limit: int
+        self, source: DiscoverySource, url: str, limit: int, note: str = ""
     ) -> CollectOutcome:
         page = self._ensure_page()
         try:
@@ -318,6 +333,33 @@ class LoginBrowserCollector:
                 "login_required",
                 "请在已打开的浏览器窗口中由你本人完成登录（扫码/密码/短信验证码），然后点击「已完成登录，继续搜索」",
             )
+        rule = get_browser_rule(source.browser_rule)
+        if rule is not None:
+            if rule.wait_selectors:
+                try:
+                    page.wait_for_selector(
+                        ", ".join(rule.wait_selectors),
+                        state="attached",
+                        timeout=min(self._timeout_ms, 6000),
+                    )
+                except PlaywrightError:
+                    pass
+            items: object = None
+            try:
+                items = page.evaluate(rule.extract_js)
+            except PlaywrightError:
+                items = None
+            rule_cards = normalize_rule_cards(
+                items,
+                base_url=final_url,
+                limit=limit,
+                allow_loopback=self._allow_loopback,
+            )
+            if rule_cards:
+                return CollectOutcome(
+                    "ok", f"找到 {len(rule_cards)} 条岗位{note}", rule_cards
+                )
+            html = page.content()
         result = extract_cards(
             html,
             base_url=final_url,
@@ -329,9 +371,10 @@ class LoginBrowserCollector:
             message = f"找到 {len(result.cards)} 条岗位"
             if result.dropped_invalid_urls:
                 message += f"（已忽略 {result.dropped_invalid_urls} 个不安全或无效链接）"
-            return CollectOutcome("ok", message, result.cards)
+            return CollectOutcome("ok", message + note, result.cards)
         return CollectOutcome(
-            "empty", "页面中没有解析到岗位链接（可能需要手动搜索、登录或站点改版）"
+            "empty",
+            "页面中没有解析到岗位链接（可能需要手动搜索、登录或站点改版）" + note,
         )
 
     def close(self) -> None:
