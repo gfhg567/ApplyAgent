@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
 
 from backend.app.domain.exceptions import FixtureResolutionError, PolicyDeniedError
 from backend.app.domain.models import SensitivityLevel

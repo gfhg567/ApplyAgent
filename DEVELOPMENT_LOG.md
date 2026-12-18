@@ -794,3 +794,8 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 前程无忧 `后端/深圳`：**20 条 → 100 条**（默认 100 上限，读取 5 页、100 个唯一链接）；将上限设为 200 时实测读取 170 条（11.2s）。
   - 智联招聘 `后端/深圳`：未登录 20 条（渠道消息提示登录后可查看更多），仍受站点未登录上限约束需本人登录后读取更多。
   - 猎聘：可见浏览器实测能读取真实卡片（26 条），随后站点风险页限流；已按抓取到的真实 DOM 修正提取与城市码并通过夹具测试，待风险解除后复测。
+
+### 最终代码规整（2026-12-18）
+
+- 全仓库扫描 Python 未使用导入、未被引用模块与前端孤立文件：后端 2 个文件、评测脚本 2 个文件共清理 4 处未使用导入（`policy/fixtures.py` 的 `contextmanager`/`Iterator`、`providers/settings.py` 的 `Field`、`eval/run.py` 的 `FillArgs`、`eval/suites/sprint02.py` 的 `ApplyAgentError`）；确认不存在未被引用的后端模块或桌面端 TS/TSX 文件，桌面端 `noUnusedLocals/noUnusedParameters` 严格检查通过。
+- 验证：`python -m compileall -q backend eval` 通过；受影响的策略、模型与岗位发现单测 **27 passed**；工作区保持干净。
