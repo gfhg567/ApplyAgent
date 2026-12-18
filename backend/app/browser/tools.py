@@ -39,6 +39,51 @@ _ADMIN_SUFFIX_RE = re.compile(
     r"(?:壮族自治区|回族自治区|维吾尔自治区|自治区|特别行政区|自治州|省|市|县|区)"
 )
 
+_READ_CUSTOM_CONTROL_JS = r"""
+(el) => {
+  const norm = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+  const root = (el.closest && el.closest(
+    '.phoenix-radio-group, .ant-radio-group, .el-radio-group, .arco-radio-group, ' +
+    '.ivu-radio-group, [role="radiogroup"], [class*="radio-group"], [class*="radioGroup"], ' +
+    '.phoenix-select, .ant-select, .el-select, .arco-select, .ivu-select'
+  )) || el;
+  const opts = Array.from(root.querySelectorAll(
+    '.phoenix-radio, .ant-radio-wrapper, .el-radio, .arco-radio, ' +
+    '.ivu-radio-wrapper, [role="radio"], label'
+  ));
+  for (const opt of opts) {
+    const cls = typeof opt.className === 'string' ? opt.className : '';
+    const checked = /(^|[-_\s])(checked|selected)($|[-_\s])/i.test(cls)
+      || opt.getAttribute('aria-checked') === 'true'
+      || Boolean(opt.querySelector('input[type="radio"]:checked'));
+    if (checked) {
+      const text = norm(opt.innerText || opt.textContent);
+      if (text) return text;
+    }
+  }
+  const selectors = [
+    '.ant-select-selection-item', '.el-select__selected-item', '.arco-select-view-value',
+    '.ivu-select-selected-value', '.phoenix-select__input', 'input'
+  ];
+  for (const sel of selectors) {
+    const node = root.querySelector(sel);
+    if (!node) continue;
+    if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') {
+      const value = norm(node.value);
+      if (value) return value;
+    } else {
+      const text = norm(node.innerText || node.textContent);
+      if (text) return text;
+    }
+  }
+  if (!root.querySelector('input, select')) {
+    const text = norm(root.innerText || root.textContent);
+    if (text && text.length <= 80) return text;
+  }
+  return '';
+}
+"""
+
 
 def _norm_choice(value: str) -> str:
     return "".join((value or "").split()).lower()
@@ -246,10 +291,16 @@ class BrowserTools:
         return chosen
 
     def _choose_custom_select(self, locator: Any, target_value: str) -> str:
-        """Open a Phoenix/Beisen custom dropdown and click the best matching option."""
+        """Open a custom dropdown (Phoenix/Beisen, Ant Design, Element, Arco, iView) and click an option."""
         page = self._session.page
         select_root = locator.locator(
-            "xpath=ancestor::div[contains(concat(' ', normalize-space(@class), ' '), ' phoenix-select ')][1]"
+            "xpath=ancestor::*["
+            "contains(concat(' ', normalize-space(@class), ' '), ' phoenix-select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' ant-select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' el-select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' arco-select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' ivu-select ')"
+            "][1]"
         )
         target_root = select_root if select_root.count() > 0 else locator
         try:
@@ -265,16 +316,24 @@ class BrowserTools:
         if region_choice is not None:
             return region_choice
 
+        option_selector = (
+            "[class*='phoenix-selectList__listItem'], [role='option'], "
+            ".ant-select-item-option, .el-select-dropdown__item, "
+            ".arco-select-option, .ivu-select-item, .ant-cascader-menu-item"
+        )
+
         def collect_entries() -> list[tuple[str, Any]]:
-            option_nodes = page.locator("[class*='phoenix-selectList__listItem'], [role='option']")
+            option_nodes = page.locator(option_selector)
             found: list[tuple[str, Any]] = []
-            for idx in range(min(option_nodes.count(), 120)):
+            seen: set[str] = set()
+            for idx in range(min(option_nodes.count(), 160)):
                 opt = option_nodes.nth(idx)
                 try:
                     if not opt.is_visible():
                         continue
                     text = (opt.inner_text() or "").strip()
-                    if text:
+                    if text and text not in seen:
+                        seen.add(text)
                         found.append((text, opt))
                 except PlaywrightError:
                     continue
@@ -283,10 +342,26 @@ class BrowserTools:
         entries = collect_entries()
         match = self._pick_choice(target_value, [text for text, _ in entries])
         if match is None:
+            # Searchable selects (Ant Design / Arco / iView) filter options while typing.
+            try:
+                tag_name = str(locator.evaluate("el => el.tagName.toLowerCase()"))
+                readonly = locator.get_attribute("readonly")
+                if tag_name == "input" and readonly is None:
+                    previous_value = locator.input_value()
+                    locator.fill(target_value)
+                    page.wait_for_timeout(350)
+                    entries = collect_entries()
+                    match = self._pick_choice(target_value, [text for text, _ in entries])
+                    if match is None:
+                        locator.fill(previous_value if previous_value else "")
+                        page.wait_for_timeout(120)
+            except PlaywrightError:
+                pass
+        if match is None:
             # Long option lists (e.g. provinces) are virtualized: scroll the dropdown to reveal more.
             has_scroll_box = page.evaluate(
                 """() => {
-                  const items = document.querySelectorAll("[class*='phoenix-selectList__listItem'], [role='option']");
+                  const items = document.querySelectorAll("[class*='phoenix-selectList__listItem'], [role='option'], .ant-select-item-option, .el-select-dropdown__item, .arco-select-option, .ivu-select-item, .ant-cascader-menu-item");
                   for (const item of items) {
                     let box = item.parentElement;
                     while (box) {
@@ -336,18 +411,30 @@ class BrowserTools:
         return match
 
     def _choose_custom_radio(self, locator: Any, target_value: str) -> str:
-        """Click a matching option inside a Phoenix/Beisen custom radio group."""
+        """Click a matching option inside a custom radio group and verify it stuck."""
         page = self._session.page
-        radios = locator.locator(".phoenix-radio")
+        radios = locator.locator(
+            ".phoenix-radio, .ant-radio-wrapper, .el-radio, .arco-radio, "
+            ".ivu-radio-wrapper, [role='radio'], label"
+        )
         entries: list[tuple[str, Any]] = []
-        for idx in range(min(radios.count(), 30)):
+        seen: set[str] = set()
+        for idx in range(min(radios.count(), 40)):
             radio = radios.nth(idx)
             try:
                 if not radio.is_visible():
                     continue
                 text = (radio.inner_text() or "").strip()
-                if text:
-                    entries.append((text, radio))
+                if not text or text in seen:
+                    continue
+                if radio.evaluate(
+                    "el => el.tagName.toLowerCase() === 'label' && "
+                    "!el.querySelector('input[type=\"radio\"], [role=\"radio\"]') && "
+                    "!/radio/i.test(typeof el.className === 'string' ? el.className : '')"
+                ):
+                    continue
+                seen.add(text)
+                entries.append((text, radio))
             except PlaywrightError:
                 continue
         match = self._pick_choice(target_value, [text for text, _ in entries])
@@ -365,14 +452,33 @@ class BrowserTools:
                 f"Failed to choose custom radio option: {type(exc).__name__}",
                 retryable=True,
             ) from exc
-        checked_text = ""
+        check_text = ""
         try:
-            checked = locator.locator(".phoenix-radio--checked")
-            if checked.count() > 0:
-                checked_text = (checked.first.inner_text() or "").strip()
+            root = locator
+            check_text = str(
+                root.evaluate(
+                    """(root) => {
+                      const opts = Array.from(root.querySelectorAll(
+                        '.phoenix-radio, .ant-radio-wrapper, .el-radio, .arco-radio, ' +
+                        '.ivu-radio-wrapper, [role="radio"], label'
+                      ));
+                      for (const opt of opts) {
+                        const cls = typeof opt.className === 'string' ? opt.className : '';
+                        const checked = /(^|[-_\\s])(checked|selected)($|[-_\\s])/i.test(cls)
+                          || opt.getAttribute('aria-checked') === 'true'
+                          || Boolean(opt.querySelector('input[type="radio"]:checked'));
+                        if (!checked) continue;
+                        const text = (opt.innerText || opt.textContent || '').replace(/\\s+/g, ' ').trim();
+                        if (text) return text;
+                      }
+                      return '';
+                    }"""
+                )
+                or ""
+            )
         except PlaywrightError:
             pass
-        if _norm_choice(checked_text) != _norm_choice(match):
+        if _norm_choice(check_text) != _norm_choice(match):
             raise VerificationFailedError(
                 f"Custom radio selection did not stick for '{match}'"
             )
@@ -795,7 +901,15 @@ class BrowserTools:
             field = self._resolver.resolve_field(validated.value_ref)
 
             try:
-                if element.tag == "select":
+                if element.input_type in ("custom_select", "custom_radio"):
+                    display_text = str(
+                        locator.evaluate(_READ_CUSTOM_CONTROL_JS) or ""
+                    ).strip()
+                    matched = bool(display_text) and (
+                        values_compatible(field.value, display_text)
+                        or pick_choice_label(field.value, [display_text]) is not None
+                    )
+                elif element.tag == "select":
                     actual_text: str = locator.evaluate(
                         "el => el.options[el.selectedIndex] ? el.options[el.selectedIndex].text.trim() : ''"
                     )

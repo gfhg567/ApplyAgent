@@ -43,7 +43,7 @@ _EXTRACT_JS = r"""
   if (assignUid && typeof window.__aaUidCounter !== 'number') {
     window.__aaUidCounter = 0;
   }
-  const selector = 'input:not([type="hidden"]), textarea, select, button, a[href], .phoenix-radio-group';
+  const selector = 'input:not([type="hidden"]), textarea, select, button, a[href], .phoenix-radio-group, .ant-radio-group, .el-radio-group, .arco-radio-group, .ivu-radio-group, [role="radiogroup"], [class*="radio-group"], [class*="radioGroup"], [role="combobox"]:not(select)';
   const nodes = Array.from(document.querySelectorAll(selector));
 
   function isVisible(el) {
@@ -53,41 +53,101 @@ _EXTRACT_JS = r"""
     return rect.width > 0 || rect.height > 0 || el.type === 'file';
   }
 
+  const RADIO_GROUP_SEL = '.phoenix-radio-group, .ant-radio-group, .el-radio-group, .arco-radio-group, .ivu-radio-group, [role="radiogroup"], [class*="radio-group"], [class*="radioGroup"]';
+  const RADIO_OPTION_SEL = '.phoenix-radio, .ant-radio-wrapper, .el-radio, .arco-radio, .ivu-radio-wrapper, [role="radio"], label';
+  const SELECT_ROOT_SEL = '.phoenix-select, .ant-select, .el-select, .arco-select, .ivu-select';
+  const FORM_ITEM_SEL = '.form-item, .ant-form-item, .el-form-item, .arco-form-item, .ivu-form-item, .form-item__content, .field, .field-item, .question-item, .form-group';
+  const LABEL_SEL = '.form-item__title .form-item__text, .form-item__text, .ant-form-item-label label, .ant-form-item-label, .el-form-item__label, .arco-form-item-label, .ivu-form-item-label, legend, .form-label, .field-label, .question-title, .question-label';
+  const ERROR_SEL = '.field-error, .ant-form-item-explain-error, .el-form-item__error, .arco-form-item-message, .ivu-form-item-error-tip, [role="alert"]';
+
+  function normText(node) {
+    return ((node && (node.innerText || node.textContent)) || '').replace(/\s+/g, ' ').trim();
+  }
+
   function findLabel(el) {
     const aria = el.getAttribute('aria-label');
     if (aria && aria.trim()) return aria.trim();
-    if (el.closest) {
-      const formItem = el.closest('.form-item');
-      if (formItem) {
-        const formLabel = formItem.querySelector('.form-item__title .form-item__text, .form-item__text');
-        if (formLabel && formLabel.innerText && formLabel.innerText.trim()) {
-          return formLabel.innerText.trim();
-        }
-      }
+    const formItem = el.closest && el.closest(FORM_ITEM_SEL);
+    if (formItem) {
+      const formLabel = formItem.querySelector(LABEL_SEL);
+      if (formLabel && normText(formLabel)) return normText(formLabel);
     }
     if (el.id) {
       const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (lbl && lbl.innerText.trim()) return lbl.innerText.trim();
+      if (lbl && normText(lbl)) return normText(lbl);
     }
-    const parentLabel = el.closest('label');
-    if (parentLabel && parentLabel.innerText.trim()) return parentLabel.innerText.trim();
+    const parentLabel = el.closest && el.closest('label');
+    if (parentLabel && normText(parentLabel)) return normText(parentLabel);
     if (el.tagName === 'BUTTON' || el.tagName === 'A') {
-      return (el.innerText || el.textContent || '').trim();
+      return normText(el);
     }
-    return (el.getAttribute('placeholder') || el.getAttribute('name') || el.id || '').trim();
+    return (el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || el.getAttribute('name') || el.id || '').trim();
   }
 
   function findValidationError(el) {
     if (el.id) {
       const err = document.getElementById(`${el.id}-error`);
-      if (err && err.innerText && err.innerText.trim()) return err.innerText.trim();
+      if (err && normText(err)) return normText(err);
+    }
+    const scope = (el.closest && el.closest(FORM_ITEM_SEL)) || el.parentElement;
+    if (scope) {
+      const err = scope.querySelector(ERROR_SEL);
+      if (err && normText(err)) return normText(err);
     }
     const parent = el.parentElement;
     if (parent) {
-      const err = parent.querySelector('.field-error, [role="alert"]');
-      if (err && err.innerText && err.innerText.trim()) return err.innerText.trim();
+      const err = parent.querySelector(ERROR_SEL);
+      if (err && normText(err)) return normText(err);
     }
     return null;
+  }
+
+  function radioOptionText(opt) {
+    return normText(opt) || (opt.getAttribute('aria-label') || '').trim();
+  }
+  function radioOptionChecked(opt) {
+    if (opt.getAttribute && opt.getAttribute('aria-checked') === 'true') return true;
+    const cls = typeof opt.className === 'string' ? opt.className : '';
+    if (/(^|[-_\s])(checked|selected)($|[-_\s])/i.test(cls)) return true;
+    if (opt.matches && opt.matches('input[type="radio"]')) return Boolean(opt.checked);
+    const input = opt.querySelector && opt.querySelector('input[type="radio"]');
+    return Boolean(input && input.checked);
+  }
+  function collectRadioOptions(root) {
+    const out = [];
+    for (const opt of Array.from(root.querySelectorAll(RADIO_OPTION_SEL))) {
+      if (opt === root) continue;
+      const cls = typeof opt.className === 'string' ? opt.className : '';
+      if (opt.tagName === 'LABEL' && !opt.querySelector('input[type="radio"], [role="radio"]') && !/radio/i.test(cls)) continue;
+      const text = radioOptionText(opt);
+      if (!text) continue;
+      if (out.some(item => item.label === text)) continue;
+      out.push({ label: text.slice(0, 120), value: text, selected: radioOptionChecked(opt) });
+    }
+    return out;
+  }
+  function readCustomSelectValue(root) {
+    if (!root) return '';
+    const valueSelectors = [
+      '.ant-select-selection-item', '.el-select__selected-item', '.arco-select-view-value',
+      '.ivu-select-selected-value', '.phoenix-select__input', 'input'
+    ];
+    for (const sel of valueSelectors) {
+      const node = root.querySelector(sel);
+      if (!node) continue;
+      if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') {
+        const value = String(node.value || '').trim();
+        if (value) return value;
+      } else {
+        const text = normText(node);
+        if (text) return text;
+      }
+    }
+    if (!root.querySelector('input, select')) {
+      const text = normText(root);
+      if (text && text.length <= 80) return text;
+    }
+    return '';
   }
 
   const SECTION_KEYWORDS = [
@@ -136,6 +196,31 @@ _EXTRACT_JS = r"""
 
   const elements = [];
   for (const el of nodes) {
+    const tag = el.tagName.toLowerCase();
+    const roleAttr = el.getAttribute('role');
+    const isRadioGroup = Boolean(el.matches && el.matches(RADIO_GROUP_SEL));
+    const selectRoot = el.closest && el.closest(SELECT_ROOT_SEL);
+    const selectByRole = roleAttr === 'combobox' && tag !== 'select' && tag !== 'input';
+    if (
+      tag !== 'input' && tag !== 'select' && tag !== 'textarea' && !isRadioGroup &&
+      selectByRole && el.querySelector('input, select')
+    ) {
+      // Prefer the inner input/native select; avoids duplicate custom-select controls.
+      continue;
+    }
+    let inputType = tag === 'input' || tag === 'button' ? (el.getAttribute('type') || (tag === 'input' ? 'text' : '')).toLowerCase() : null;
+    if (isRadioGroup) {
+      inputType = 'custom_radio';
+    } else if (
+      tag !== 'select' &&
+      (Boolean(selectRoot) || (tag === 'input' && roleAttr === 'combobox') || selectByRole)
+    ) {
+      inputType = 'custom_select';
+    }
+    if (tag === 'input' && inputType === 'radio') {
+      const radioGroup = el.closest && el.closest(RADIO_GROUP_SEL);
+      if (radioGroup) continue;  // represented by the enclosing custom radio group
+    }
     let uid = el.getAttribute('data-aa-uid');
     if (!uid && assignUid) {
       window.__aaUidCounter += 1;
@@ -143,17 +228,12 @@ _EXTRACT_JS = r"""
       el.setAttribute('data-aa-uid', uid);
     }
 
-    const tag = el.tagName.toLowerCase();
-    const phoenixRadioGroup = el.classList && el.classList.contains('phoenix-radio-group');
-    const phoenixSelectInput = tag === 'input' && Boolean(el.closest && el.closest('.phoenix-select'));
-    let inputType = tag === 'input' || tag === 'button' ? (el.getAttribute('type') || (tag === 'input' ? 'text' : '')).toLowerCase() : null;
-    if (phoenixSelectInput) inputType = 'custom_select';
-    if (phoenixRadioGroup) inputType = 'custom_radio';
     const explicitRole = el.getAttribute('role');
     let role = explicitRole;
-    if (!role) {
-      if (phoenixRadioGroup || phoenixSelectInput) role = 'combobox';
-      else if (tag === 'select') role = 'combobox';
+    if (inputType === 'custom_select' || inputType === 'custom_radio') {
+      role = 'combobox';
+    } else if (!role) {
+      if (tag === 'select') role = 'combobox';
       else if (tag === 'textarea') role = 'textbox';
       else if (tag === 'button') role = 'button';
       else if (tag === 'a') role = 'link';
@@ -177,16 +257,8 @@ _EXTRACT_JS = r"""
           selected: Boolean(opt.selected),
         });
       }
-    } else if (phoenixRadioGroup) {
-      for (const radio of Array.from(el.querySelectorAll('.phoenix-radio'))) {
-        const radioText = (radio.innerText || radio.textContent || '').trim();
-        if (!radioText) continue;
-        options.push({
-          label: radioText,
-          value: radioText,
-          selected: radio.classList.contains('phoenix-radio--checked'),
-        });
-      }
+    } else if (isRadioGroup) {
+      for (const opt of collectRadioOptions(el)) options.push(opt);
     }
 
     let rawValue = '';
@@ -197,19 +269,20 @@ _EXTRACT_JS = r"""
         filled = true;
         uploadedFilename = el.files[0].name;
       }
+    } else if (isRadioGroup) {
+      const selectedOption = options.find(opt => opt.selected);
+      rawValue = selectedOption ? String(selectedOption.value) : '';
+      filled = Boolean(selectedOption);
+    } else if (inputType === 'custom_select') {
+      const root = selectRoot || (selectByRole ? el : null);
+      rawValue = readCustomSelectValue(root) || (tag === 'input' ? String(el.value || '').trim() : '');
+      filled = rawValue.trim() !== '';
     } else if (tag === 'input' && (inputType === 'checkbox' || inputType === 'radio')) {
       filled = Boolean(el.checked);
       rawValue = el.checked ? (el.value || 'checked') : '';
     } else if (tag === 'select') {
       rawValue = el.value || '';
       filled = rawValue !== '';
-    } else if (phoenixRadioGroup) {
-      const selectedOption = options.find(opt => opt.selected);
-      rawValue = selectedOption ? selectedOption.value : '';
-      filled = Boolean(selectedOption);
-    } else if (phoenixSelectInput) {
-      rawValue = el.value || '';
-      filled = rawValue.trim() !== '';
     } else if (tag === 'input' || tag === 'textarea') {
       rawValue = el.value || '';
       filled = rawValue.trim() !== '';
@@ -232,10 +305,13 @@ _EXTRACT_JS = r"""
       onclickAttr.includes('.submit(')
     );
 
-    const formItemForReq = el.closest && el.closest('.form-item');
+    const formItemForReq = el.closest && el.closest(FORM_ITEM_SEL);
+    const formReqClass = formItemForReq && typeof formItemForReq.className === 'string' ? formItemForReq.className : '';
     const formRequired = Boolean(
-      formItemForReq &&
-      formItemForReq.querySelector('.form-item__required, .form-item__title .form-item__required')
+      formItemForReq && (
+        formItemForReq.querySelector('.form-item__required, .ant-form-item-required, .el-form-item.is-required, .el-form-item__label.is-required, .arco-form-item-label-required-symbol, .ivu-form-item-required, .is-required, .required') ||
+        /(^|\s)(is-required|required)(\s|$)/.test(formReqClass)
+      )
     );
 
     elements.push({
@@ -259,7 +335,7 @@ _EXTRACT_JS = r"""
     });
   }
 
-  const formErrors = Array.from(document.querySelectorAll('.field-error, [role="alert"]'))
+  const formErrors = Array.from(document.querySelectorAll(ERROR_SEL))
     .map(n => (n.innerText || '').trim())
     .filter(Boolean);
 
