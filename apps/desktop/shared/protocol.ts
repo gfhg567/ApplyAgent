@@ -53,6 +53,14 @@ export interface HealthInfo {
 export type LLMMode = 'off' | 'local' | 'cloud' | 'hybrid';
 export type LLMTarget = 'local' | 'cloud';
 
+export interface LLMConnectionTestRecord {
+  target: LLMTarget;
+  ok: boolean;
+  model: string;
+  message: string;
+  tested_at: string;
+}
+
 export interface LLMSettings {
   mode: LLMMode;
   local_base_url: string;
@@ -63,6 +71,8 @@ export interface LLMSettings {
   updated_at: string | null;
   local_ready: boolean;
   cloud_ready: boolean;
+  ready: boolean;
+  last_test: LLMConnectionTestRecord | null;
 }
 
 export interface LLMSettingsUpdateInput {

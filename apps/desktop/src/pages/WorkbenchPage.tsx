@@ -10,6 +10,7 @@ import {
   jobHeadline,
   useApplications,
   useJobsMap,
+  useLlmSettings,
   useMemoriesOverview,
   useProfileFields,
   useResumes,
@@ -50,6 +51,7 @@ export function WorkbenchPage() {
   const resumesQuery = useResumes();
   const fieldsQuery = useProfileFields();
   const memoriesQuery = useMemoriesOverview();
+  const llmQuery = useLlmSettings();
 
   const tasks = tasksQuery.data?.items ?? [];
   const pendingTasks = tasks.filter((t) => taskAttentionReason(t.state) !== null);
@@ -66,6 +68,20 @@ export function WorkbenchPage() {
   ).length;
   const memories = memoriesQuery.data?.items ?? [];
   const applications = applicationsQuery.data?.items ?? [];
+  const llm = llmQuery.data;
+  const aiReady = Boolean(llm?.ready);
+  const aiReadyLabel =
+    llm?.mode === 'cloud'
+      ? `云端 API · ${llm.cloud_model}`
+      : llm?.mode === 'local'
+        ? `本地模型 · ${llm.local_model}`
+        : llm?.mode === 'hybrid'
+          ? llm.cloud_ready && llm.local_ready
+            ? `本地优先 + 云端兜底 · ${llm.cloud_model}`
+            : llm.cloud_ready
+              ? `云端 API · ${llm.cloud_model}`
+              : `本地模型 · ${llm.local_model}`
+          : '';
 
   const todayLabel = new Intl.DateTimeFormat('zh-CN', {
     year: 'numeric',
@@ -105,6 +121,17 @@ export function WorkbenchPage() {
       link: 'memories',
       linkText: '管理已保存信息',
     },
+    {
+      title: '启用 AI 模型（推荐）',
+      done: aiReady,
+      desc: aiReady
+        ? `已就绪：${aiReadyLabel}`
+        : llmQuery.isLoading && !llm
+          ? '正在检查模型配置…'
+          : '尚未启用：开启后可自动识别任意网页字段、匹配下拉选项并草拟开放题',
+      link: 'settings',
+      linkText: aiReady ? '查看模型设置' : '去配置模型',
+    },
   ];
 
   const openTask = (taskId: string) => {
@@ -129,6 +156,7 @@ export function WorkbenchPage() {
                 void resumesQuery.refetch();
                 void fieldsQuery.refetch();
                 void memoriesQuery.refetch();
+                void llmQuery.refetch();
               }}
               loading={tasksQuery.isFetching && !loadingTasks}
             >

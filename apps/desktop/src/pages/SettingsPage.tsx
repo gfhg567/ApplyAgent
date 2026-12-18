@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, App, Button, Checkbox, Input, Popconfirm, Radio, Skeleton, Tag } from 'antd';
+import { Alert, App, Button, Checkbox, Input, Popconfirm, Radio, Skeleton, Space, Tag } from 'antd';
 import { ApiOutlined, SaveOutlined } from '@ant-design/icons';
 import type {
   AuthorizedSite,
@@ -39,6 +39,101 @@ const MODE_OPTIONS: Array<{ value: LLMMode; label: string; desc: string }> = [
   { value: 'cloud', label: '云端 API', desc: '千问等云端大模型服务，推理更强' },
   { value: 'hybrid', label: '本地优先 + 云端兜底', desc: '日常走本地；本地失败或不确定时再调云端' },
 ];
+
+const CLOUD_PRESETS: Array<{
+  key: string;
+  label: string;
+  shortLabel: string;
+  baseUrl: string;
+  model: string;
+  consoleUrl: string;
+}> = [
+  {
+    key: 'qwen',
+    label: '通义千问（推荐）',
+    shortLabel: '通义千问',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus',
+    consoleUrl: 'https://bailian.console.aliyun.com/',
+  },
+  {
+    key: 'deepseek',
+    label: 'DeepSeek',
+    shortLabel: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    consoleUrl: 'https://platform.deepseek.com/api_keys',
+  },
+  {
+    key: 'zhipu',
+    label: '智谱 GLM',
+    shortLabel: '智谱',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    model: 'glm-4-flash',
+    consoleUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
+  },
+];
+
+const OLLAMA_DOWNLOAD_URL = 'https://ollama.com/download';
+
+function activeModelLabel(settings: LLMSettings): string {
+  if (settings.mode === 'cloud') return `云端 API · ${settings.cloud_model}`;
+  if (settings.mode === 'local') return `本地模型 · ${settings.local_model}`;
+  if (settings.mode === 'hybrid') {
+    if (settings.cloud_ready && settings.local_ready) {
+      return `本地优先 + 云端兜底（${settings.local_model} / ${settings.cloud_model}）`;
+    }
+    if (settings.cloud_ready) return `云端 API · ${settings.cloud_model}`;
+    return `本地模型 · ${settings.local_model}`;
+  }
+  return '未启用';
+}
+
+function describeSavedStatus(settings: LLMSettings): {
+  type: 'success' | 'warning' | 'info';
+  title: string;
+  desc: string;
+} {
+  if (settings.mode === 'off') {
+    return {
+      type: 'warning',
+      title: '尚未启用 AI 模型',
+      desc:
+        '当前仅使用固定规则填表；启用云端 API 后可自动识别任意网站字段、匹配下拉选项，并为开放题草拟答案交你确认。',
+    };
+  }
+  if (!settings.ready) {
+    return {
+      type: 'warning',
+      title: 'AI 模型配置还不完整',
+      desc: '请检查接口地址与模型名称；使用云端 API 时还需要填写并保存 API Key。',
+    };
+  }
+  const label = activeModelLabel(settings);
+  const expectedTarget = settings.mode === 'cloud' ? 'cloud' : settings.mode === 'local' ? 'local' : null;
+  const lastTest = settings.last_test;
+  const usableTest =
+    lastTest && (expectedTarget === null || lastTest.target === expectedTarget) ? lastTest : null;
+  if (usableTest?.ok) {
+    return {
+      type: 'success',
+      title: `AI 模型已就绪：${label}`,
+      desc: `上次真实连接测试通过（${formatDateTime(lastTest!.tested_at)}）：${usableTest.message}。修改接口地址、模型或 API Key 后需要重新保存并测试。`,
+    };
+  }
+  if (usableTest && !usableTest.ok) {
+    return {
+      type: 'warning',
+      title: `AI 模型已保存，但上次连接测试失败：${label}`,
+      desc: `${usableTest.message}（${formatDateTime(lastTest!.tested_at)}）。请检查网络、API Key、模型名称或账户余额后重新测试。`,
+    };
+  }
+  return {
+    type: 'info',
+    title: `AI 模型配置已保存：${label}`,
+    desc: '尚未对已保存的配置发起真实模型测试。请点击下方「测试连接」确认真实可调用；未通过测试前不会声称模型可用。',
+  };
+}
 
 function toForm(settings: LLMSettings): FormState {
   return {
@@ -161,21 +256,41 @@ export function SettingsPage() {
     return input;
   };
 
-  const save = async () => {
-    if (saving) return;
+  const openExternal = async (url: string) => {
+    try {
+      const res = await getBridge().openExternalLink(url);
+      if (!res.ok) throw new ApiClientError(res.status, res.error);
+    } catch (exc) {
+      message.error(describeApiError(exc));
+    }
+  };
+
+  const refreshSavedStatus = async () => {
+    try {
+      const res = await getBridge().getLlmSettings();
+      if (res.ok) setSettings(res.data);
+    } catch {
+      // Status refresh is best-effort; the test result itself is already displayed.
+    }
+  };
+
+  const save = async (): Promise<boolean> => {
+    if (saving) return false;
     setSaving(true);
     setSaveError(null);
     try {
       const res = await getBridge().updateLlmSettings(buildUpdateInput());
       if (!res.ok) {
         setSaveError(describeApiError(new ApiClientError(res.status, res.error)));
-        return;
+        return false;
       }
       setSettings(res.data);
       setForm(toForm(res.data));
       message.success('模型设置已保存');
+      return true;
     } catch (exc) {
       setSaveError(describeApiError(exc));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -214,8 +329,32 @@ export function SettingsPage() {
       }));
     } finally {
       setTesting(null);
+      void refreshSavedStatus();
     }
   };
+
+  const saveAndTest = async (target: LLMTarget) => {
+    if (saving || testing) return;
+    const saved = await save();
+    if (!saved) return;
+    await test(target);
+  };
+
+  const applyCloudPreset = (preset: (typeof CLOUD_PRESETS)[number]) => {
+    setForm((prev) => ({
+      ...prev,
+      cloudBaseUrl: preset.baseUrl,
+      cloudModel: preset.model,
+    }));
+    setTestResults((prev) => ({ ...prev, cloud: undefined }));
+    setSaveError(null);
+  };
+
+  const activePreset =
+    CLOUD_PRESETS.find(
+      (preset) =>
+        preset.baseUrl === form.cloudBaseUrl.trim() && preset.model === form.cloudModel.trim(),
+    ) ?? CLOUD_PRESETS[0];
 
   const hasCloudKey = Boolean(settings?.has_cloud_api_key) && !form.clearCloudKey;
 
@@ -261,6 +400,55 @@ export function SettingsPage() {
               description={saveError}
               style={{ marginBottom: 14 }}
             />
+          ) : null}
+
+          {settings ? (
+            <div className="ag-panel" style={{ marginBottom: 14 }}>
+              <div className="ag-panel-head">
+                <h2 className="ag-panel-title">AI 配置引导</h2>
+                <Tag
+                  bordered={false}
+                  color={
+                    settings.ready
+                      ? settings.last_test?.ok
+                        ? 'success'
+                        : 'warning'
+                      : 'default'
+                  }
+                >
+                  {settings.ready
+                    ? settings.last_test
+                      ? settings.last_test.ok
+                        ? '已保存 · 真实连接已通过'
+                        : '已保存 · 上次测试失败'
+                      : '已保存 · 待测试真实连接'
+                    : '尚未就绪'}
+                </Tag>
+              </div>
+              <div className="ag-panel-body">
+                {(() => {
+                  const status = describeSavedStatus(settings);
+                  return (
+                    <Alert
+                      type={status.type}
+                      showIcon
+                      style={{ marginBottom: 12 }}
+                      message={status.title}
+                      description={status.desc}
+                    />
+                  );
+                })()}
+                <div className="ag-hint" style={{ lineHeight: 1.9 }}>
+                  <strong>三步完成配置：</strong>
+                  <br />
+                  1. 选择「使用方式」：真实招聘网站建议选择「云端 API」，识别字段、匹配下拉选项和开放题草稿更稳定。
+                  <br />
+                  2. 在模型服务商控制台创建 API Key；点击下方常用服务按钮可一键填入接口地址和模型（也可手动填写兼容服务）。
+                  <br />
+                  3. 粘贴 API Key 后点击「测试连接」确认真实请求可用，再点击「保存设置」；也可以直接点击「保存并测试连接」。
+                </div>
+              </div>
+            </div>
           ) : null}
 
           <div className="ag-panel" style={{ marginBottom: 14 }}>
@@ -319,15 +507,27 @@ export function SettingsPage() {
                 <div className="ag-hint">
                   先在电脑上安装 Ollama 并拉取模型，例如在终端执行 <code>ollama pull qwen3.5:9b</code>（模型名以你本机 Ollama 实际可用的为准）；Ollama 默认会监听 11434 端口。
                 </div>
-                <Button
-                  icon={<ApiOutlined />}
-                  loading={testing === 'local'}
-                  disabled={testing !== null}
-                  onClick={() => void test('local')}
-                  style={{ marginTop: 12 }}
-                >
-                  测试本地连接
-                </Button>
+                <Space wrap style={{ marginTop: 12 }}>
+                  <Button
+                    icon={<ApiOutlined />}
+                    loading={testing === 'local'}
+                    disabled={testing !== null || saving}
+                    onClick={() => void test('local')}
+                  >
+                    测试本地连接
+                  </Button>
+                  <Button
+                    icon={<SaveOutlined />}
+                    loading={saving || testing === 'local'}
+                    disabled={testing !== null || saving}
+                    onClick={() => void saveAndTest('local')}
+                  >
+                    保存并测试连接
+                  </Button>
+                  <Button type="link" style={{ paddingInline: 4 }} onClick={() => void openExternal(OLLAMA_DOWNLOAD_URL)}>
+                    下载 Ollama
+                  </Button>
+                </Space>
                 {testResults.local ? <TestResult result={testResults.local} /> : null}
               </div>
             </div>
@@ -349,6 +549,29 @@ export function SettingsPage() {
                         : '已加密保存在本机，页面不回显'
                       : '尚未保存'}
                   </span>
+                </div>
+                <div className="ag-field-block" style={{ marginBottom: 10 }}>
+                  <label>常用服务快速填充</label>
+                  <Space size={6} wrap>
+                    {CLOUD_PRESETS.map((preset) => (
+                      <Button
+                        key={preset.key}
+                        size="small"
+                        type={
+                          form.cloudBaseUrl.trim() === preset.baseUrl &&
+                          form.cloudModel.trim() === preset.model
+                            ? 'primary'
+                            : 'default'
+                        }
+                        onClick={() => applyCloudPreset(preset)}
+                      >
+                        {preset.label}
+                      </Button>
+                    ))}
+                  </Space>
+                  <div className="ag-hint" style={{ marginTop: 6 }}>
+                    点击后会自动填入对应的接口地址和模型名称，你只需填写自己的 API Key。
+                  </div>
                 </div>
                 <div className="ag-field-block" style={{ marginBottom: 10 }}>
                   <label htmlFor="llm-cloud-url">接口地址</label>
@@ -394,15 +617,34 @@ export function SettingsPage() {
                 <div className="ag-hint" style={{ marginTop: 10 }}>
                   千问 AI 平台新用户通常有免费额度（需实名，具体以平台当前规则为准）；也可以换成其他兼容的大模型服务。只有去除隐私信息后的页面和资料内容会发送给模型。
                 </div>
-                <Button
-                  icon={<ApiOutlined />}
-                  loading={testing === 'cloud'}
-                  disabled={testing !== null}
-                  onClick={() => void test('cloud')}
-                  style={{ marginTop: 12 }}
-                >
-                  测试云端连接
-                </Button>
+                <Space wrap style={{ marginTop: 12 }}>
+                  <Button
+                    icon={<ApiOutlined />}
+                    loading={testing === 'cloud'}
+                    disabled={testing !== null || saving}
+                    onClick={() => void test('cloud')}
+                  >
+                    测试云端连接
+                  </Button>
+                  <Button
+                    icon={<SaveOutlined />}
+                    loading={saving || testing === 'cloud'}
+                    disabled={testing !== null || saving}
+                    onClick={() => void saveAndTest('cloud')}
+                  >
+                    保存并测试连接
+                  </Button>
+                  <Button
+                    type="link"
+                    style={{ paddingInline: 4 }}
+                    onClick={() => void openExternal(activePreset.consoleUrl)}
+                  >
+                    去{activePreset.shortLabel}控制台获取 API Key
+                  </Button>
+                </Space>
+                <div className="ag-hint" style={{ marginTop: 6 }}>
+                  真实模型能否调用取决于你的 API Key 和账户额度；我们无法在未填写 Key 的情况下替你验证。测试连接会发送一条极小的测试请求，不会包含你的个人资料。
+                </div>
                 {testResults.cloud ? <TestResult result={testResults.cloud} /> : null}
               </div>
             </div>

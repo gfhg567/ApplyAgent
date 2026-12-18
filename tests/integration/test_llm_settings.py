@@ -324,6 +324,8 @@ def test_llm_settings_api_roundtrip_security_and_connection_test(tmp_path: Path)
         assert defaults.status_code == 200
         assert defaults.json()["mode"] == "off"
         assert defaults.json()["has_cloud_api_key"] is False
+        assert defaults.json()["ready"] is False
+        assert defaults.json()["last_test"] is None
 
         saved = client.put(
             "/api/v1/settings/llm",
@@ -333,6 +335,8 @@ def test_llm_settings_api_roundtrip_security_and_connection_test(tmp_path: Path)
         assert saved.status_code == 200
         saved_body = saved.json()
         assert saved_body["has_cloud_api_key"] is True
+        assert saved_body["ready"] is True
+        assert saved_body["last_test"] is None
         assert secret not in json.dumps(saved_body)
 
         bad_url = client.put(
@@ -378,6 +382,14 @@ def test_llm_settings_api_roundtrip_security_and_connection_test(tmp_path: Path)
         assert probe_calls[-1]["api_key"] == secret
         assert secret not in cloud_test.text
 
+        after_cloud_test = client.get("/api/v1/settings/llm", headers=headers).json()
+        assert after_cloud_test["last_test"]["target"] == "cloud"
+        assert after_cloud_test["last_test"]["ok"] is True
+        assert after_cloud_test["last_test"]["model"] == DEFAULT_CLOUD_MODEL
+        assert secret not in json.dumps(after_cloud_test)
+        saved_last_test_at = after_cloud_test["last_test"]["tested_at"]
+        assert saved_last_test_at
+
         override_test = client.post(
             "/api/v1/settings/llm/test",
             headers=headers,
@@ -391,6 +403,9 @@ def test_llm_settings_api_roundtrip_security_and_connection_test(tmp_path: Path)
         assert override_test.status_code == 200
         assert probe_calls[-1]["api_key"] == "sk-override-key"
         assert "sk-override-key" not in override_test.text
+        # Testing an unsaved override key must not overwrite the saved config's test status.
+        unchanged = client.get("/api/v1/settings/llm", headers=headers).json()
+        assert unchanged["last_test"]["tested_at"] == saved_last_test_at
 
         cleared = client.put(
             "/api/v1/settings/llm",
@@ -399,6 +414,7 @@ def test_llm_settings_api_roundtrip_security_and_connection_test(tmp_path: Path)
         )
         assert cleared.status_code == 200
         assert cleared.json()["has_cloud_api_key"] is False
+        assert cleared.json()["last_test"] is None
 
         no_key_test = client.post(
             "/api/v1/settings/llm/test",

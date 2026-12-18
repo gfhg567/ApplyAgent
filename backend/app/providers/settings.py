@@ -51,6 +51,11 @@ class StoredLLMSettings(BaseModel):
     cloud_model: str = DEFAULT_CLOUD_MODEL
     cloud_api_key_ref: str | None = None
     updated_at: str | None = None
+    last_test_target: str | None = None
+    last_test_ok: bool | None = None
+    last_test_model: str | None = None
+    last_test_message: str | None = None
+    last_test_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -188,6 +193,27 @@ class LLMSettingsService:
     def get_public(self) -> dict[str, object]:
         record = self._load()
         has_key = bool(record.cloud_api_key_ref)
+        local_ready = bool(record.local_base_url and record.local_model)
+        cloud_ready = bool(
+            record.cloud_api_key_ref and record.cloud_base_url and record.cloud_model
+        )
+        if record.mode == "local":
+            ready = local_ready
+        elif record.mode == "cloud":
+            ready = cloud_ready
+        elif record.mode == "hybrid":
+            ready = local_ready or cloud_ready
+        else:
+            ready = False
+        last_test: dict[str, object] | None = None
+        if record.last_test_at is not None:
+            last_test = {
+                "target": record.last_test_target,
+                "ok": bool(record.last_test_ok),
+                "model": record.last_test_model or "",
+                "message": record.last_test_message or "",
+                "tested_at": record.last_test_at,
+            }
         return {
             "mode": record.mode,
             "local_base_url": record.local_base_url,
@@ -196,8 +222,10 @@ class LLMSettingsService:
             "cloud_model": record.cloud_model,
             "has_cloud_api_key": has_key,
             "updated_at": record.updated_at,
-            "local_ready": bool(record.local_base_url and record.local_model),
-            "cloud_ready": bool(record.cloud_api_key_ref and record.cloud_base_url and record.cloud_model),
+            "local_ready": local_ready,
+            "cloud_ready": cloud_ready,
+            "ready": ready,
+            "last_test": last_test,
         }
 
     def _validate_url(self, label: str, value: str) -> str:
@@ -260,6 +288,14 @@ class LLMSettingsService:
                 if old_ref and old_ref != ref:
                     self._vault.delete_secret(old_ref)
 
+            config_changed = (
+                mode != record.mode
+                or local_base != record.local_base_url
+                or local_model != record.local_model
+                or cloud_base != record.cloud_base_url
+                or cloud_model != record.cloud_model
+                or ref != record.cloud_api_key_ref
+            )
             updated = StoredLLMSettings(
                 mode=mode,
                 local_base_url=local_base,
@@ -268,6 +304,11 @@ class LLMSettingsService:
                 cloud_model=cloud_model,
                 cloud_api_key_ref=ref,
                 updated_at=_iso_now(),
+                last_test_target=None if config_changed else record.last_test_target,
+                last_test_ok=None if config_changed else record.last_test_ok,
+                last_test_model=None if config_changed else record.last_test_model,
+                last_test_message=None if config_changed else record.last_test_message,
+                last_test_at=None if config_changed else record.last_test_at,
             )
             self._save(updated)
             return self.get_public()
@@ -351,7 +392,49 @@ class LLMSettingsService:
             api_key=key,
             model=cleaned_model,
         )
+        self._record_test_if_matches(
+            target=target,
+            base_url=cleaned_base,
+            model=cleaned_model,
+            used_key=key,
+            result=result,
+        )
         return result.as_dict(
             target=target,
             provider_name=f"openai_compatible:{cleaned_model}",
         )
+
+    def _record_test_if_matches(
+        self,
+        *,
+        target: LLMTarget,
+        base_url: str,
+        model: str,
+        used_key: str | None,
+        result: LLMProbeResult,
+    ) -> None:
+        """Persist the last real connectivity result only for the saved configuration."""
+        with self._lock:
+            record = self._load()
+            if target == "local":
+                matches = record.local_base_url == base_url and record.local_model == model
+            else:
+                saved_key = self._cloud_key(record)
+                matches = bool(
+                    saved_key
+                    and record.cloud_base_url == base_url
+                    and record.cloud_model == model
+                    and used_key == saved_key
+                )
+            if not matches:
+                return
+            updated = record.model_copy(
+                update={
+                    "last_test_target": target,
+                    "last_test_ok": result.ok,
+                    "last_test_model": model,
+                    "last_test_message": result.message[:300],
+                    "last_test_at": _iso_now(),
+                }
+            )
+            self._save(updated)
