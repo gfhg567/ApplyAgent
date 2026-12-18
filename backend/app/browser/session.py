@@ -16,6 +16,7 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
+from backend.app.browser.channel import browser_channel_kwargs, browser_launch_available
 from backend.app.browser.guards import SUBMIT_GUARD_INIT_SCRIPT, strip_url_query
 from backend.app.browser.profiles import ensure_profile_dir
 from backend.app.config import AppConfig
@@ -225,6 +226,7 @@ class BrowserSession:
 
         try:
             self._pw = sync_playwright().start()
+            channel_kwargs = browser_channel_kwargs(self._config)
             profile_name = self._config.persistent_browser_profile
             if profile_name is not None:
                 profile_dir = ensure_profile_dir(self._config, profile_name)
@@ -235,6 +237,7 @@ class BrowserSession:
                     args=launch_args,
                     accept_downloads=False,
                     ignore_https_errors=False,
+                    **channel_kwargs,
                 )
                 self._browser = None
             else:
@@ -242,6 +245,7 @@ class BrowserSession:
                     headless=self._config.headless,
                     slow_mo=self._config.slow_mo_ms,
                     args=launch_args,
+                    **channel_kwargs,
                 )
                 self._context = self._browser.new_context(
                     accept_downloads=False,
@@ -262,6 +266,10 @@ class BrowserSession:
             return self._page
         except Exception as exc:
             self.close()
+            if not browser_launch_available(self._config):
+                raise BrowserSessionError(
+                    "未找到可用的本地浏览器：请先安装 Microsoft Edge 或 Google Chrome 后重试"
+                ) from exc
             raise BrowserSessionError(
                 f"Failed to start browser session: {type(exc).__name__}"
             ) from exc

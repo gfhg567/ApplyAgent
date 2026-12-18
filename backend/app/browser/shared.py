@@ -26,6 +26,7 @@ from playwright.async_api import (
     async_playwright,
 )
 
+from backend.app.browser.channel import browser_channel_kwargs
 from backend.app.browser.guards import SUBMIT_GUARD_INIT_SCRIPT, strip_url_query
 from backend.app.browser.profiles import ensure_profile_dir
 from backend.app.config import AppConfig
@@ -207,6 +208,7 @@ class SharedBrowserHost:
         if self._pw is None:
             self._pw = await async_playwright().start()
         profile_name = self._config.persistent_browser_profile
+        channel_kwargs = browser_channel_kwargs(self._config)
         if profile_name is not None:
             profile_dir = ensure_profile_dir(self._config, profile_name)
             self._context = await self._pw.chromium.launch_persistent_context(
@@ -216,6 +218,7 @@ class SharedBrowserHost:
                 args=self._launch_args(),
                 accept_downloads=False,
                 ignore_https_errors=False,
+                **channel_kwargs,
             )
             self._browser = None
             # Reuse Chromium's initial blank tab for the first task instead of closing it
@@ -226,6 +229,7 @@ class SharedBrowserHost:
                 headless=self._config.headless,
                 slow_mo=self._config.slow_mo_ms,
                 args=self._launch_args(),
+                **channel_kwargs,
             )
             self._context = await self._browser.new_context(
                 accept_downloads=False,

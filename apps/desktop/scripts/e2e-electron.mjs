@@ -394,7 +394,13 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 70 &&
+    security.bridgeKeys.length === 77 &&
+      security.bridgeKeys.includes('listBackups') &&
+      security.bridgeKeys.includes('createBackup') &&
+      security.bridgeKeys.includes('exportBackup') &&
+      security.bridgeKeys.includes('restoreBackup') &&
+      security.bridgeKeys.includes('exportDiagnostics') &&
+      security.bridgeKeys.includes('clearBrowserProfiles') &&
       security.bridgeKeys.includes('matchCareerJob') &&
       security.bridgeKeys.includes('optimizeResume') &&
       security.bridgeKeys.includes('listCareerJobRecommendations') &&

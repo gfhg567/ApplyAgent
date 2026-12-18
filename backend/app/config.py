@@ -56,6 +56,9 @@ class AppConfig(BaseModel):
     # None keeps the default ephemeral context used by Mock ATS and tests.
     persistent_browser_profile: str | None = Field(default=None)
     browser_profiles_dirname: str = Field(default="browser-profiles", min_length=1, max_length=64)
+    # Optional Playwright browser channel override ('msedge' / 'chrome'); None auto-detects
+    # Playwright Chromium first, then system Edge/Chrome.
+    browser_channel: str | None = Field(default=None)
 
     # Sprint 05 real-site pilot: default OFF; exact https origin allowlist for chosen targets.
     real_site_pilot: bool = Field(default=False)
@@ -89,6 +92,15 @@ class AppConfig(BaseModel):
             raise ValueError(
                 f"Invalid browser profile name '{value}': use lowercase letters, digits or '-' (max 32 chars)"
             )
+        return value
+
+    @field_validator("browser_channel")
+    @classmethod
+    def _validate_browser_channel(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value not in ("msedge", "chrome"):
+            raise ValueError("browser_channel must be 'msedge' or 'chrome'")
         return value
 
     @field_validator("discovery_profile_name")

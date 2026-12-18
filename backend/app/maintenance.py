@@ -26,6 +26,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from backend.app.browser.channel import (
+    browser_launch_available,
+    playwright_chromium_installed,
+    resolve_browser_channel,
+)
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import ApplyAgentError, PolicyDeniedError
 
@@ -582,6 +587,11 @@ def build_diagnostics_report(
             "max_concurrent_tasks": config.max_concurrent_tasks,
             "allowed_origin_count": len(config.real_site_allowed_origins),
             "max_upload_bytes": config.max_upload_bytes,
+        },
+        "browser": {
+            "playwright_chromium_installed": playwright_chromium_installed(),
+            "resolved_channel": resolve_browser_channel(config),
+            "launch_available": browser_launch_available(config),
         },
     }
     if runtime_info:

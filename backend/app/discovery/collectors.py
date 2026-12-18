@@ -24,6 +24,7 @@ import httpx
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
+from backend.app.browser.channel import browser_channel_kwargs
 from backend.app.browser.profiles import ensure_profile_dir
 from backend.app.config import AppConfig
 from backend.app.discovery.browser_rules import (
@@ -304,6 +305,7 @@ class LoginBrowserCollector:
                 accept_downloads=False,
                 ignore_https_errors=False,
                 args=args,
+                **browser_channel_kwargs(self._config),
             )
         pages = [p for p in self._context.pages if not p.is_closed()]
         page = pages[0] if pages else self._context.new_page()

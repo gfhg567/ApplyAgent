@@ -799,3 +799,36 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
 
 - 全仓库扫描 Python 未使用导入、未被引用模块与前端孤立文件：后端 2 个文件、评测脚本 2 个文件共清理 4 处未使用导入（`policy/fixtures.py` 的 `contextmanager`/`Iterator`、`providers/settings.py` 的 `Field`、`eval/run.py` 的 `FillArgs`、`eval/suites/sprint02.py` 的 `ApplyAgentError`）；确认不存在未被引用的后端模块或桌面端 TS/TSX 文件，桌面端 `noUnusedLocals/noUnusedParameters` 严格检查通过。
 - 验证：`python -m compileall -q backend eval` 通过；受影响的策略、模型与岗位发现单测 **27 passed**；工作区保持干净。
+
+### P0 阶段：真实用户交付准备（发现→投递闭环、AI 引导、备份诊断、ATS 适配与 Windows 打包）（2026-12-18）
+
+- **依据**：负责人要求「接着完成 P0 阶段的开发」，按真实用户可用性（对标面灵）推进 5 项 P0：发现→投递闭环、AI 配置引导与真实连接状态、诊断/备份恢复/清理、主流 ATS 表单适配、Windows 安装包交付。
+- **1) 发现 → 投递闭环**
+  - 后端：新增 `ApplicationListStore.append_items` 与 `ApplicationListService.append_items`（乐观锁 revision、清单总条目上限 100、已完成清单拒绝追加、远端 https 站点授权预检、`auto_start` 支持；运行中清单自动派发新条目）；新增 `POST /api/v1/application-lists/{list_id}/items` 与 `ApplicationListAppendRequest`。
+  - 桌面：新增白名单 IPC `applicationLists.appendItems`（业务 IPC 70 → **77**）；新增 `AddToApplicationListModal`（选择已有/新建清单、展示首次访问站点授权并强制勾选、立即开始投递）；「找工作」结果支持勾选/全选、批量加入投递清单、单条「加入清单」「发起投递」；`CreateTaskModal` 支持预填岗位链接/公司/标题。
+  - 测试：`tests/integration/test_application_lists.py` 新增追加顺序/revision 冲突/已完成清单/远端授权导入用例；桌面 vitest 通过。
+- **2) AI 配置引导与真实连接状态**
+  - 后端：`LLMSettingsService.get_public` 增加 `ready` 与 `last_test`（仅当测试参数与已保存配置一致、且云端使用已保存 Key 时记录测试结果与时间；修改模式/地址/模型/Key 后清除）。
+  - 前端：工作台「投递准备」新增「启用 AI 模型（推荐）」步骤；模型设置页新增「AI 配置引导」状态卡片（已就绪/已保存·真实连接已通过/上次失败/待测试）、通义千问/DeepSeek/智谱快速预设、服务商控制台与 Ollama 下载外链、「保存并测试连接」，并明确提示未填写 API Key 时无法替用户验证真实模型。
+  - 测试：`tests/integration/test_llm_settings.py` 覆盖 `ready`/`last_test` 持久化、不保存的覆盖 Key 不污染已保存配置测试状态、修改配置清空测试状态。
+  - 诚实边界：本环境无用户云端 API Key，未发起真实付费/免费额度模型调用；真实模型连通性须由用户在设置页填写本人 Key 后点击「测试连接」验证。
+- **3) 诊断、备份/恢复与数据清理**
+  - 后端：新增 `backend/app/maintenance.py`（脱敏诊断报告含数据表计数/配置开关/浏览器检测状态、SQLite backup API 一致快照 ZIP、清单+文件哈希+SQLite `integrity_check` 校验、恢复前自动安全备份、失败回滚、备份保留最近 5 份）；`AppRuntime` 新增报告/备份/恢复/清理全部浏览器 profile；API：`GET /api/v1/maintenance/diagnostics`、`GET/POST /api/v1/maintenance/backups`、`POST /api/v1/maintenance/restore`、`POST /api/v1/maintenance/clear-browser-profiles`。
+  - 桌面：新增 6 个维护 IPC（备份列表/创建/导出、从备份恢复、导出诊断 JSON、清除浏览器登录状态；校验 backup_id 白名单、暂存文件名、200MB 上限；恢复成功后 1.5s 自动重启应用）；模型设置页新增「数据与诊断」面板（立即备份/导出/恢复确认弹窗/导出诊断/清理登录状态/备份列表）。
+  - 测试：`tests/integration/test_maintenance.py`（备份→新增数据→恢复→模拟重启后仅保留备份时数据、安全备份存在、非法/路径穿越/缺文件校验、profile 清理）；`apps/desktop/tests/ipcValidation.test.ts` 覆盖维护 IPC 参数校验、导出复制、取消、恢复暂存清理与诊断文件内容。
+  - 边界：备份不包含浏览器登录会话与系统凭据库 Vault 主密钥；换机恢复时加密资料可能需重新录入；恢复会覆盖当前本地数据并自动重启。
+- **4) 主流 ATS 表单适配**
+  - 观察器（`browser/observer.py`）：支持 Phoenix/Beisen、Ant Design、Element UI(Plus)、Arco、iView 及通用 ARIA 的表单项标题/必填/校验错误；识别 `.ant-select`/`.el-select`/`.arco-select`/`.ivu-select`/`[role=combobox]` 自定义下拉与模板 radio group 自定义单选组，跳过其内部原生 radio 重复项，并回读已选文本。
+  - 工具（`browser/tools.py`）：`_choose_custom_select` 支持主流框架选项选择器、可搜索下拉输入筛选、虚拟列表滚动与失败清理；`_choose_custom_radio` 支持多种选中类/`aria-checked`/`input:checked` 回读；`verify_field` 支持自定义下拉/单选已选文本核验。
+  - 测试：新增 `tests/integration/test_mainstream_ats_forms.py`（本地 HTML 模拟 Ant Design + Element 混合表单：标签/必填/校验错误/自定义下拉/单选组全部填写并 `verify_field` 通过）；原有 Phoenix/Beisen 地区级联与真实站点守卫测试保持通过。
+  - 诚实边界：真实账号登录后的其他 ATS 完整投递流程仍需逐站实测；本轮以本地 DOM 夹具验证主流控件模式，不将夹具结果等同于真实站点实测。
+- **5) Windows 打包交付与浏览器回退**
+  - 浏览器回退：新增 `backend/app/browser/channel.py`（优先 Playwright Chromium，缺失时自动回退本机 Microsoft Edge / Google Chrome，支持 `--browser-channel msedge|chrome` 与 `APPLYAGENT_BROWSER_CHANNEL`，无浏览器时中文提示；修正 `PLAYWRIGHT_BROWSERS_PATH` 语义）；`session.py`/`shared.py`/`collectors.py` 均接入。实测清空 Playwright 浏览器目录后成功以系统 Edge 启动并读取本地表单（UA 含 `Edg/`）。
+  - 后端冻结：新增 `packaging/backend_entry.py`、`packaging/applyagent-backend.spec`（随包迁移 SQL、Playwright driver、PyMuPDF；补充 Conda `Library/bin` 下 SQLite/lzma/bz2/ffi/expat/OpenSSL DLL）；PyInstaller onedir 可执行文件实测启动成功，健康接口/9 个迁移/23 个发现渠道/诊断接口正常。
+  - 桌面打包：`electron/main.ts` 打包模式使用内置后端可执行文件、资源/用户数据目录分离、默认启用真实站点模式（`--local-mock` 仍可覆盖为本地模式）；`electron/backend.ts` 增加打包后端启动、Mock 跳过与浏览器 channel 参数；新增 `apps/desktop/electron-builder.yml`、`scripts/build-windows.mjs`（npm build → PyInstaller → electron-builder，自动将构建缓存指向工作区）、`package.json` `dist:win`/`dist:win:dir` 与 `electron-builder` 开发依赖、`pyproject.toml` dev 依赖 `pyinstaller`；`.gitignore` 排除构建产物。
+  - 验收：免安装目录 `apps/desktop/release/win-unpacked` 经 Playwright 启动实测通过：窗口加载工作台（13 个导航入口）、侧边栏显示「本地服务已连接」、真实站点徽标显示、内置后端健康接口无令牌返回 401；NSIS 安装包 `apps/desktop/release/ApplyAgent-Setup-0.4.0.exe`（约 182MB）构建成功。受沙箱限制无法向用户目录写入，未在当前环境执行静默安装回归；安装包未做代码签名。
+- **验证**：
+  - 后端定向：`tests/unit` + `tests/integration` **236 passed**；全量 `pytest -q`：**250 passed, 1 failed**（唯一失败仍为既有 `tests/e2e/test_sprint03_eval.py`：IDEM01/REV01 使用 `.invalid` 测试域名且评测配置默认关闭真实站点模式返回 403，12/14；本轮未改动相关策略与夹具）。
+  - 桌面端：`typecheck` 通过、`vitest` **59 passed**、`build` 通过、Electron E2E **pass=true（34 步，桥方法 77 个，无渲染控制台错误）**。
+  - 打包：完整 `npm --prefix apps/desktop run dist:win` 退出码 0，生成 `apps/desktop/release/ApplyAgent-Setup-0.4.0.exe`（约 182MB）；最终 `win-unpacked` 经 Playwright 冒烟通过（标题 ApplyAgent、13 个导航、本地服务已连接、真实站点徽标、内置后端健康接口无令牌 401）。
+  - 说明：Electron 40 中 `app.isPackaged` 在 `electron .` 开发启动下也会返回 true，已改用 `!process.defaultApp` 判定打包态并复测开发 E2E 与打包冒烟；PyInstaller 构建脚本改为逐文件复制规避 Node `cpSync` 在中文工作目录下的 EIO 问题。

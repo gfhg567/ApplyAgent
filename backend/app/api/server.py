@@ -1621,6 +1621,7 @@ def main() -> None:
     parser.add_argument("--app-data-dir", default="app-data")
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--browser-profile", default=None)
+    parser.add_argument("--browser-channel", choices=["msedge", "chrome"], default=None)
     parser.add_argument("--allow-loopback-jobs", action="store_true")
     parser.add_argument("--real-site-pilot", action="store_true")
     parser.add_argument("--max-concurrent-tasks", type=int, default=2)
@@ -1636,6 +1637,7 @@ def main() -> None:
         api_port=args.port,
         headless=not args.headed,
         persistent_browser_profile=args.browser_profile,
+        browser_channel=args.browser_channel,
         real_site_pilot=args.real_site_pilot,
         max_concurrent_tasks=args.max_concurrent_tasks,
         discovery_mock_base_url=args.discovery_mock_base_url,

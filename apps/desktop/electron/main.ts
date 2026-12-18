@@ -16,7 +16,11 @@ import { appendFile, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { AppEnvironment } from '../shared/protocol';
 import { BackendClient } from './backendClient';
-import { LocalRuntimeManager, type BackendRuntimeInfo } from './backend';
+import {
+  LocalRuntimeManager,
+  resolveBackendExecutable,
+  type BackendRuntimeInfo,
+} from './backend';
 import { registerIpcHandlers, type IpcRegistration } from './ipc';
 import {
   APP_ENTRY_URL,
@@ -77,9 +81,16 @@ function registerAppProtocol(rendererDir: string, realRoot: string): void {
   });
 }
 
+// Electron 40 reports app.isPackaged=true even for `electron .` (process.defaultApp=true),
+// so detect packaged builds explicitly via process.defaultApp.
+const isPackagedApp = !process.defaultApp;
 const localMock = process.argv.includes('--local-mock') || process.env.APPLYAGENT_MOCK_ATS === '1';
+// Packaged installs default to real-site mode (per-origin user consent + human review still required).
 const realSitePilot =
-  process.argv.includes('--real-site-pilot') || process.env.APPLYAGENT_REAL_SITE_PILOT === '1';
+  !localMock &&
+  (process.argv.includes('--real-site-pilot') ||
+    process.env.APPLYAGENT_REAL_SITE_PILOT === '1' ||
+    isPackagedApp);
 const visibleBrowser =
   realSitePilot || process.argv.includes('--visible-browser') || process.env.APPLYAGENT_HEADED === '1';
 if (visibleBrowser) {
@@ -145,7 +156,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   const createWindow = (): BrowserWindow => {
-    const devTools = isDevToolsAllowed(app.isPackaged, process.env.APPLYAGENT_DEVTOOLS);
+    const devTools = isDevToolsAllowed(isPackagedApp, process.env.APPLYAGENT_DEVTOOLS);
     const win = new BrowserWindow({
       width: 1440,
       height: 900,
@@ -176,11 +187,25 @@ if (!app.requestSingleInstanceLock()) {
         callback({ cancel: !isAllowedRendererRequest(details.url) });
       });
 
+      if (process.platform === 'win32') {
+        app.setAppUserModelId('com.applyagent.desktop');
+      }
       const appDir = app.getAppPath();
-      const repoRoot = path.resolve(appDir, '..', '..');
+      const repoRoot = isPackagedApp ? process.resourcesPath : path.resolve(appDir, '..', '..');
       const rendererDir = path.join(appDir, 'dist');
       const dataDir =
         process.env.APPLYAGENT_APP_DATA_DIR || path.join(app.getPath('userData'), 'app-data');
+      const backendExecutable = isPackagedApp
+        ? resolveBackendExecutable(process.resourcesPath)
+        : null;
+      if (isPackagedApp && !backendExecutable) {
+        const message = `安装包缺少本地后端组件（${path.join(process.resourcesPath, 'backend')}），请重新安装 ApplyAgent。`;
+        console.error('[applyagent]', message);
+        runtimeManager?.killSync();
+        dialog.showErrorBox('ApplyAgent 启动失败', message);
+        app.exit(1);
+        return;
+      }
 
       let realRendererRoot = path.resolve(rendererDir);
       try {
@@ -198,7 +223,12 @@ if (!app.requestSingleInstanceLock()) {
         realSitePilot,
       };
 
-      runtimeManager = new LocalRuntimeManager({ repoRoot, dataDir });
+      runtimeManager = new LocalRuntimeManager({
+        repoRoot,
+        dataDir,
+        backendExecutable,
+        resourcesPath: isPackagedApp ? process.resourcesPath : null,
+      });
       try {
         runtimeInfo = await runtimeManager.start(env.mode);
       } catch (exc) {

@@ -46,7 +46,14 @@ export function resolvePythonExecutable(repoRoot: string): string {
   return process.platform === 'win32' ? 'python' : 'python3';
 }
 
-function buildChildEnv(): NodeJS.ProcessEnv {
+export function resolveBackendExecutable(resourcesPath: string): string | null {
+  if (!resourcesPath) return null;
+  const filename = process.platform === 'win32' ? 'applyagent-backend.exe' : 'applyagent-backend';
+  const candidate = path.join(resourcesPath, 'backend', filename);
+  return existsSync(candidate) ? candidate : null;
+}
+
+function buildChildEnv(resourcesPath?: string | null): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   // The local runtime never needs an outbound proxy; loopback traffic must stay direct.
   delete env.HTTP_PROXY;
@@ -56,6 +63,12 @@ function buildChildEnv(): NodeJS.ProcessEnv {
   env.NO_PROXY = '127.0.0.1,localhost';
   env.PYTHONUNBUFFERED = '1';
   env.PYTHONIOENCODING = 'utf-8';
+  if (resourcesPath) {
+    const bundledBrowsers = path.join(resourcesPath, 'ms-playwright');
+    if (existsSync(bundledBrowsers)) {
+      env.PLAYWRIGHT_BROWSERS_PATH = bundledBrowsers;
+    }
+  }
   return env;
 }
 
@@ -140,6 +153,8 @@ export class LocalRuntimeManager {
   private readonly repoRoot: string;
   private readonly dataDir: string;
   private readonly python: string;
+  private readonly backendExecutable: string | null;
+  private readonly resourcesPath: string | null;
   private backendChild: ChildProcess | null = null;
   private mockChild: ChildProcess | null = null;
   private token = '';
@@ -148,10 +163,17 @@ export class LocalRuntimeManager {
   private stopping = false;
   private readonly logLines: string[] = [];
 
-  constructor(opts: { repoRoot: string; dataDir: string }) {
+  constructor(opts: {
+    repoRoot: string;
+    dataDir: string;
+    backendExecutable?: string | null;
+    resourcesPath?: string | null;
+  }) {
     this.repoRoot = opts.repoRoot;
     this.dataDir = opts.dataDir;
-    this.python = resolvePythonExecutable(opts.repoRoot);
+    this.backendExecutable = opts.backendExecutable ?? null;
+    this.resourcesPath = opts.resourcesPath ?? null;
+    this.python = this.backendExecutable ? '' : resolvePythonExecutable(opts.repoRoot);
   }
 
   get recentLogs(): string[] {
@@ -192,14 +214,14 @@ export class LocalRuntimeManager {
   private async startInternal(mode: 'production' | 'local-mock'): Promise<BackendRuntimeInfo> {
     const localMock = mode === 'local-mock';
 
-    if (localMock) {
+    if (localMock && !this.backendExecutable) {
       this.mockPort = await findFreeLoopbackPort();
       const mock = spawn(
         this.python,
         ['-m', 'eval.mock_ats', '--host', '127.0.0.1', '--port', String(this.mockPort)],
         {
           cwd: this.repoRoot,
-          env: buildChildEnv(),
+          env: buildChildEnv(this.resourcesPath),
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
         },
@@ -218,12 +240,12 @@ export class LocalRuntimeManager {
         () => (mock.exitCode !== null ? `本地 Mock ATS 提前退出（code=${mock.exitCode}）` : null),
       );
       this.recordLog('[applyagent]', `mock ATS ready at http://127.0.0.1:${this.mockPort}`);
+    } else if (localMock) {
+      this.recordLog('[applyagent]', 'packaged runtime has no mock ATS; starting production backend');
     }
 
     this.port = await findFreeLoopbackPort();
-    const args = [
-      '-m',
-      'backend.app.api.server',
+    const serverArgs = [
       '--host',
       '127.0.0.1',
       '--port',
@@ -232,26 +254,38 @@ export class LocalRuntimeManager {
       this.dataDir,
     ];
     if (localMock) {
-      args.push('--allow-loopback-jobs');
+      serverArgs.push('--allow-loopback-jobs');
       if (this.mockPort) {
-        args.push('--discovery-mock-base-url', `http://127.0.0.1:${this.mockPort}`);
+        serverArgs.push('--discovery-mock-base-url', `http://127.0.0.1:${this.mockPort}`);
       }
     }
-    if (process.env.APPLYAGENT_REAL_SITE_PILOT === '1') args.push('--real-site-pilot');
-    if (process.env.APPLYAGENT_HEADED === '1') args.push('--headed');
+    if (process.env.APPLYAGENT_REAL_SITE_PILOT === '1') serverArgs.push('--real-site-pilot');
+    if (process.env.APPLYAGENT_HEADED === '1') serverArgs.push('--headed');
     const maxConcurrent = (process.env.APPLYAGENT_MAX_CONCURRENT_TASKS ?? '').trim();
     if (/^[1-8]$/.test(maxConcurrent)) {
-      args.push('--max-concurrent-tasks', maxConcurrent);
+      serverArgs.push('--max-concurrent-tasks', maxConcurrent);
     }
     const browserProfile = process.env.APPLYAGENT_BROWSER_PROFILE;
     if (browserProfile && /^[a-z0-9][a-z0-9-]{0,31}$/.test(browserProfile)) {
-      args.push('--browser-profile', browserProfile);
+      serverArgs.push('--browser-profile', browserProfile);
+    }
+    const browserChannel = (process.env.APPLYAGENT_BROWSER_CHANNEL ?? '').trim().toLowerCase();
+    if (browserChannel === 'msedge' || browserChannel === 'chrome') {
+      serverArgs.push('--browser-channel', browserChannel);
     }
 
+    const command = this.backendExecutable ?? this.python;
+    const args = this.backendExecutable
+      ? serverArgs
+      : ['-m', 'backend.app.api.server', ...serverArgs];
+    const cwd = this.backendExecutable
+      ? path.dirname(this.backendExecutable)
+      : this.repoRoot;
+
     this.token = '';
-    const child = spawn(this.python, args, {
-      cwd: this.repoRoot,
-      env: buildChildEnv(),
+    const child = spawn(command, args, {
+      cwd,
+      env: buildChildEnv(this.resourcesPath),
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -294,7 +328,7 @@ export class LocalRuntimeManager {
     const mockAtsBaseUrl = this.mockPort ? `http://127.0.0.1:${this.mockPort}` : null;
     this.recordLog(
       '[applyagent]',
-      `runtime ready backend_pid=${child.pid} backend_port=${this.port} mock_ats_url=${mockAtsBaseUrl ?? 'none'} mode=${mode}`,
+      `runtime ready backend_pid=${child.pid} backend_port=${this.port} mock_ats_url=${mockAtsBaseUrl ?? 'none'} mode=${mode} backend=${this.backendExecutable ? 'packaged' : 'python'}`,
     );
     const infoFile = process.env.APPLYAGENT_RUNTIME_INFO_FILE;
     if (infoFile) {
