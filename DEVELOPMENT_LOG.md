@@ -695,3 +695,27 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 后端全量 `pytest -q`：**223 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 中 `.invalid` 域名用例，与本轮无关）。
   - 桌面端：`typecheck` 通过、`vitest` **55 passed**（7 文件）、`build` 通过、Electron E2E 退出码 0 → **PASS**（`pass=true`，`bridge methods=70`，34 步全流程新增「找工作页面：渠道加载、模拟渠道检索返回卡片、「查看」经校验打开官方链接并写入 open-external 日志、本地岗位库更新」，无渲染控制台错误）。
 - **边界与后续**：真实渠道检索入口与页面解析为实验性启发式，需真实站点逐站验证后再提升为「已验证」；登录/验证码始终由本人在可见浏览器完成；发现流程只读，不自动点击、不投递、不绕过验证码；外链由系统浏览器打开而非内置浏览器；采集页面内容按不可信数据处理并在入库/展示前清洗与 URL 校验。
+
+### 真实接入首批站点：牛客校招 / 24365 / 招商局集团北森租户（2026-12-18）
+
+- **依据**：负责人在确认「公开来源/ATS 优先、登录型本人登录只读、先跑通 2–3 站再扩展」后，批准首批真实接入「牛客校招 + 24365 + 北森 `cmhk.zhiye.com`」；本轮只读探测真实页面/接口后逐站实现适配器并实测，不修改登录/人工接管/提交边界。
+- **真实站点接口确认（只读探测、未登录）**：
+  - 牛客校招：先 GET `https://www.nowcoder.com/jobs/school/jobs` 获取公开 cookie，再 POST `https://www.nowcoder.com/np-api/u/job/square-search`（表单编码：`query`、`jobCity`（城市名去掉「市」）、`page`、`pageSize=20`、`recruitType=1`、`pageSource=5001` 等）；响应 `data.datas[].data` 含 `id/jobName/jobCity/jobCityList/graduationYear/recruitType/recommendInternCompany.companyName`；官方详情页 `https://www.nowcoder.com/jobs/detail/{id}` 实测 HTTP 200 且标题含岗位与公司。
+  - 24365：GET `https://job.ncss.cn/student/jobs/jobslist/ajax/`（`jobName`、`areaCode`、`offset` 页码、`limit` 页大小、`jobType=""`）；响应 `data.list[]` 含 `jobName/recName/areaCodeName/jobId`；官方详情页 `https://job.ncss.cn/student/jobs/{jobId}/detail.html` 实测 200；城市使用 6 位行政区划码（深圳 440300、北京 110000 等，内置常用城市表，未识别城市给出提示并回退关键词全国检索）。
+  - 北森 `cmhk.zhiye.com`：POST `https://cmhk.zhiye.com/api/Jobad/GetJobAdPageList`（JSON：`PortalId=7dfc16d8-3645-4b4a-ab75-eb3575bbb1fa`、`Category=[2]`、`KeyWords`、`LocId`、`PageIndex` 从 0 起、`PageSize`、`DisplayFields`）；城市码通过 POST `/api/Jobad/GetJobAdConditions/` 解析（如 深圳市→4403）；响应 `Data[]` 含 `Id/JobAdId/JobAdName/Org/ClassificationTwo/LocNames/Category/CategoryId`；官方详情页 `/custom/xq?hideAll=true&jc=2&ClassificationTwo=...&jobAdId={Id}`（实测 200，页面由门户 SPA 渲染）。
+- **后端适配器与目录**（新增 `backend/app/discovery/adapters.py`；修改 `catalog.py`、`service.py`）：
+  - `DiscoverySource` 增加 `adapter` 与 `adapter_config`，`searchable` 同时识别适配器渠道；`nowcoder`/`ncss` 改为 HTTP 适配器并标 `verified=True`；新增 `beisen-cmhk`（「招商局集团招聘官网（北森）」、ATS 组、`beisen_zhiye` 适配器、企业租户配置 `tenant_base_url/portal_id/category_ids`）并标 `verified=True`；通用 `beisen` 保留为其他企业租户说明。
+  - 默认检索渠道：本地演示/Mock 模式（存在已验证 mock 源）仍只默认 `mock-ats`，不访问真实网络；正式模式默认 `nowcoder + ncss + beisen-cmhk` 三个已实测渠道。
+  - `DiscoveryService` 支持注入 `adapter_transport`（测试用 `httpx.MockTransport`，pytest 不访问真实站点）；修复多源结果合并：先按渠道归一化并跨渠道 URL 去重，再按来源轮询（round-robin）混排取全局上限，避免首个渠道占满结果，其余渠道正确区分 `无结果/重复或无效链接/达到结果上限跳过`，并附加「本次展示 N 条」说明。
+- **桌面端**：`JobDiscoveryPage` 渠道标签对已验证真实渠道显示「· 已实测」（Mock 渠道不显示，未验证仍显示「· 实验」），其余交互与只读边界不变。
+- **真实站点验收（2026-12-18 实网直连，仅查询、未登录、未提交）**：
+  - 牛客校招 `keyword=后端, city=深圳`：5 条（首条「27届总部科技管培生-后端 / 平安产险科技中心」），详情页 HTTP 200。
+  - 24365 `keyword=后端, city=深圳`：6 条（含比亚迪、中国平安财险等），详情页 HTTP 200。
+  - 北森招商局 `keyword=开发, city=深圳`：6 条（共 16 条，含招商金科岗位），官方详情页 HTTP 200。
+  - 默认多源检索 `keyword=后端, limit=9`：三渠道各 3 条轮询混排、`saved_count=9` 并写入本地岗位库；`keyword=开发, city=深圳, limit=6`：三渠道各 2 条。
+- **测试与验证**：
+  - 新增 `tests/unit/test_discovery_adapters.py` 6 项（MockTransport 模拟真实响应结构：牛客字段/城市归一化/翻页/错误；24365 城市码/翻页/未识别城市/HTTP 错误；北森城市条件解析/关键词+LocId 请求体/详情链接/翻页/Code 错误）；新增 `tests/integration/test_real_source_adapters.py` 1 项（三适配器经 `DiscoveryService` 检索、入库、去重、本地岗位库与默认渠道）；更新目录单测预期（已验证 3 源与默认渠道）。
+  - 定向：`tests/unit/test_discovery_adapters.py + tests/unit/test_discovery_extract.py + tests/integration/test_real_source_adapters.py + tests/integration/test_job_discovery.py` → **18 passed**。
+  - 后端全量 `pytest -q`：**229 passed, 2 failed**（1 项为既有历史 `tests/e2e/test_sprint03_eval.py` `.invalid` 用例；另 1 项 `tests/security/test_security_and_canary.py::test_s01_multipart_upload_preserves_origin_redirect_and_attachment_restrictions` 在全量并发运行时偶发失败，单独复跑 **1 passed**，与本轮改动无关）。
+  - 桌面端：`typecheck` 通过、`vitest` **55 passed**（7 文件）、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`pass=true`，`bridge methods=70`，34 步全流程与找工作 Mock 检索/查看/岗位库更新全部通过，无渲染控制台错误）。
+- **边界与后续**：真实接口为站点公开只读接口，站点改版/风控调整可能失效，需按站点维护；24365 城市码表仅内置常用城市，未识别时会提示并回退关键词全国检索；北森以「企业租户种子」方式适配，其他 `*.zhiye.com` 企业需补租户配置后启用；登录型大平台仍按「本人登录 + 只读抓取」后续逐站适配，不绕过登录/验证码、不自动投递；测试与 CI 不访问真实站点。

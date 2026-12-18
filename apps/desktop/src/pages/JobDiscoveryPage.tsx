@@ -370,7 +370,11 @@ export function JobDiscoveryPage() {
                           onChange={(next) => toggleSource(source.id, next)}
                         >
                           {source.name}
-                          {source.verified ? '' : ' · 实验'}
+                          {source.verified
+                            ? source.id.startsWith('mock-')
+                              ? ''
+                              : ' · 已实测'
+                            : ' · 实验'}
                         </Tag.CheckableTag>
                       </Tooltip>
                     );

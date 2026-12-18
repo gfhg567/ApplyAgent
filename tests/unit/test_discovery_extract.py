@@ -38,6 +38,7 @@ def test_catalog_covers_mainstream_public_login_and_ats_sources() -> None:
         "shixiseng",
         "lagou",
         "beisen",
+        "beisen-cmhk",
         "moka",
         "dayee",
         "nowcoder_ats",
@@ -55,16 +56,30 @@ def test_catalog_covers_mainstream_public_login_and_ats_sources() -> None:
         assert src.login_requirement == "required"
         assert src.searchable
 
-    # Real sites are honestly marked unverified; mock sources only exist when configured.
-    assert all(src.verified is False for src in sources)
+    # Verified real adapters: nowcoder, 24365 (ncss) and the Beisen CMHK tenant.
+    assert {src.id for src in sources if src.verified} == {
+        "nowcoder",
+        "ncss",
+        "beisen-cmhk",
+    }
+    assert by_id["nowcoder"].access_mode == "http"
+    assert by_id["nowcoder"].adapter == "nowcoder"
+    assert by_id["ncss"].adapter == "ncss"
+    assert by_id["beisen-cmhk"].adapter == "beisen_zhiye"
+    assert by_id["beisen-cmhk"].group == "ats"
+    # Other real channels stay honestly marked unverified/experimental.
+    for login_id in ("boss", "zhaopin", "51job", "liepin", "shixiseng", "lagou"):
+        assert by_id[login_id].verified is False
+    assert by_id["yingjiesheng"].verified is False
+    assert by_id["beisen"].verified is False
     assert "mock-ats" not in by_id
     assert "mock-ats-login" not in by_id
 
-    # Defaults never include browser/login channels.
+    # Production defaults use the verified real adapters; login/browser channels stay opt-in.
     defaults = default_search_source_ids(sources)
+    assert defaults == ["nowcoder", "ncss", "beisen-cmhk"]
     assert "boss" not in defaults
-    assert "nowcoder" not in defaults
-    assert "yingjiesheng" in defaults
+    assert "yingjiesheng" not in defaults
 
 
 def test_catalog_adds_verified_mock_sources_and_prefers_them_as_default() -> None:

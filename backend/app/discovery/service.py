@@ -17,7 +17,10 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote_plus
 
+import httpx
+
 from backend.app.config import AppConfig
+from backend.app.discovery.adapters import run_source_adapter
 from backend.app.discovery.catalog import (
     DiscoverySource,
     build_catalog,
@@ -61,11 +64,13 @@ class DiscoveryService:
         sources: list[DiscoverySource] | None = None,
         http_collector: PublicHttpCollector | None = None,
         browser_collector: LoginBrowserCollector | None = None,
+        adapter_transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._registry = registry
         self._redaction = redaction
         self._config = config
         self._allow_loopback = allow_loopback
+        self._adapter_transport = adapter_transport
         self._sources = list(sources) if sources is not None else build_catalog(config)
         self._sources_by_id = {s.id: s for s in self._sources}
         self._default_ids = default_search_source_ids(self._sources)
@@ -130,8 +135,21 @@ class DiscoveryService:
             if http_sources:
 
                 def _run_http(src: DiscoverySource) -> tuple[str, CollectOutcome]:
-                    url = self._build_url(src, kw, ct)
                     self._respect_rate_limit(src.id)
+                    if src.adapter:
+                        try:
+                            outcome = run_source_adapter(
+                                src,
+                                keyword=kw,
+                                city=ct,
+                                limit=lim,
+                                timeout_s=self._config.discovery_http_timeout_seconds,
+                                transport=self._adapter_transport,
+                            )
+                        except Exception:
+                            outcome = CollectOutcome("error", "渠道检索失败（适配器异常）")
+                        return src.id, outcome
+                    url = self._build_url(src, kw, ct)
                     return src.id, self._http.collect(src, url, limit=lim)
 
                 with ThreadPoolExecutor(max_workers=min(4, len(http_sources))) as pool:
@@ -148,39 +166,74 @@ class DiscoveryService:
                         "error", "只读浏览器检索失败（窗口可能已关闭或站点访问受限）"
                     )
 
-            source_results: list[dict[str, Any]] = []
-            cards: list[dict[str, Any]] = []
+            # Normalize per source first, deduplicating across sources by normalized URL.
+            per_source: dict[str, list[dict[str, Any]]] = {}
             seen_urls: set[str] = set()
-            saved_new = 0
             for src in selected:
                 outcome = outcomes.get(src.id) or CollectOutcome("error", "未执行检索")
-                count = 0
+                candidates: list[dict[str, Any]] = []
                 if outcome.status == "ok":
                     for raw_card in outcome.cards:
-                        if len(cards) >= lim:
-                            break
                         card = self._normalize_card(src, raw_card, seen_urls)
                         if card is None:
                             continue
                         seen_urls.add(card["_url_key"])
-                        imported = self._import_card(src, card)
-                        if imported is not None:
-                            job_id, observed_at, is_existing = imported
-                            if not is_existing:
-                                saved_new += 1
-                            card["job_id"] = job_id
-                            card["observed_at"] = observed_at
-                        card.pop("_url_key", None)
-                        cards.append(card)
-                        count += 1
+                        candidates.append(card)
+                per_source[src.id] = candidates
+
+            # Round-robin across sources so a multi-source search shows every channel fairly.
+            cards: list[dict[str, Any]] = []
+            cursors = {src.id: 0 for src in selected}
+            while len(cards) < lim:
+                progressed = False
+                for src in selected:
+                    if len(cards) >= lim:
+                        break
+                    queue = per_source.get(src.id, [])
+                    index = cursors[src.id]
+                    if index < len(queue):
+                        cards.append(queue[index])
+                        cursors[src.id] = index + 1
+                        progressed = True
+                if not progressed:
+                    break
+
+            saved_new = 0
+            counts_by_source: dict[str, int] = {}
+            for card in cards:
+                source_id = card["source_id"]
+                counts_by_source[source_id] = counts_by_source.get(source_id, 0) + 1
+                source = self._sources_by_id[source_id]
+                imported = self._import_card(source, card)
+                if imported is not None:
+                    job_id, observed_at, is_existing = imported
+                    if not is_existing:
+                        saved_new += 1
+                    card["job_id"] = job_id
+                    card["observed_at"] = observed_at
+                card.pop("_url_key", None)
+
+            source_results: list[dict[str, Any]] = []
+            for src in selected:
+                outcome = outcomes.get(src.id) or CollectOutcome("error", "未执行检索")
+                found = len(per_source.get(src.id, []))
+                returned = counts_by_source.get(src.id, 0)
                 status = outcome.status
                 message = outcome.message
-                if status == "ok" and count == 0:
-                    status = "empty"
-                    if outcome.cards:
-                        message = "岗位与其它渠道或已展示结果重复，已合并去重"
-                    else:
-                        message = "未获取到可展示的岗位结果"
+                if status == "ok":
+                    if returned == 0:
+                        if found == 0:
+                            status = "empty"
+                            message = (
+                                "岗位与其它渠道重复或链接无效，已合并去重"
+                                if outcome.cards
+                                else "未获取到可展示的岗位结果"
+                            )
+                        else:
+                            status = "skipped"
+                            message = "已达到本次搜索结果上限，未展示该渠道岗位，可换关键词或提高结果上限"
+                    elif returned < found:
+                        message = f"{message}；本次展示 {returned} 条"
                 source_results.append(
                     {
                         "source_id": src.id,
@@ -188,7 +241,7 @@ class DiscoveryService:
                         "group": src.group,
                         "status": status,
                         "message": self._redaction.sanitize_text(message)[:300],
-                        "count": count,
+                        "count": returned,
                     }
                 )
             return {

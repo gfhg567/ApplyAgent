@@ -15,7 +15,7 @@ Mock sources (``verified=True``) exist only in local-mock/demo mode for determin
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from backend.app.config import AppConfig
 
@@ -47,10 +47,20 @@ class DiscoverySource:
     job_href_pattern: str | None = None
     verified: bool = False
     notes: str = ""
+    # Dedicated read-only adapter key (backend.app.discovery.adapters); real sites use adapters
+    # after validation instead of the generic HTML heuristic.
+    adapter: str | None = None
+    adapter_config: tuple[tuple[str, Any], ...] = ()
 
     @property
     def searchable(self) -> bool:
-        return bool(self.search_url_template)
+        return bool(self.search_url_template or self.adapter)
+
+    def option(self, key: str, default: Any = None) -> Any:
+        for k, v in self.adapter_config:
+            if k == key:
+                return v
+        return default
 
     def to_public_dict(self) -> dict[str, object]:
         return {
@@ -83,11 +93,12 @@ BUILTIN_SOURCES: tuple[DiscoverySource, ...] = (
         id="nowcoder",
         name="牛客网（校招）",
         group="public",
-        access_mode="browser",
+        access_mode="http",
         login_requirement="none",
         homepage="https://www.nowcoder.com/jobs/school/jobs",
-        search_url_template="https://www.nowcoder.com/jobs/school/jobs?keyword={keyword}",
-        notes="校招/实习岗位聚合页，页面为动态渲染，使用只读浏览器解析。" + _UNVERIFIED_NOTE,
+        adapter="nowcoder",
+        verified=True,
+        notes="已实测：只读调用牛客校招公开检索接口，支持关键词/城市/翻页，返回公司、岗位、城市、届别与官方岗位详情链接。",
     ),
     DiscoverySource(
         id="iguopin",
@@ -106,8 +117,9 @@ BUILTIN_SOURCES: tuple[DiscoverySource, ...] = (
         access_mode="http",
         login_requirement="none",
         homepage="https://job.ncss.cn/student/jobs/index.html",
-        search_url_template=None,
-        notes="国家大学生就业服务平台（24365），暂无稳定公开搜索入口，点击可打开官网自行搜索。",
+        adapter="ncss",
+        verified=True,
+        notes="已实测：只读调用 24365 官网职位列表公开接口，支持关键词与主要城市代码过滤，返回官方职位详情链接。",
     ),
     DiscoverySource(
         id="gaoxiaojob",
@@ -195,13 +207,30 @@ BUILTIN_SOURCES: tuple[DiscoverySource, ...] = (
     # --- ATS 平台与企业官网（暂无统一公开搜索入口） ---
     DiscoverySource(
         id="beisen",
-        name="北森（*.zhiye.com）",
+        name="北森（其他企业租户）",
         group="ats",
         access_mode="http",
         login_requirement="none",
         homepage="https://www.zhiye.com/",
         search_url_template=None,
-        notes="各企业使用独立子域（*.zhiye.com），无统一搜索入口；请打开目标企业官网或在「企业岗位」维护入口。",
+        notes="各企业使用独立子域（*.zhiye.com），当前已接入招商局集团租户（见下）；其他企业租户后续按企业种子逐个适配。",
+    ),
+    DiscoverySource(
+        id="beisen-cmhk",
+        name="招商局集团招聘官网（北森）",
+        group="ats",
+        access_mode="http",
+        login_requirement="none",
+        homepage="https://cmhk.zhiye.com/custom/xy?hideAll=true",
+        adapter="beisen_zhiye",
+        adapter_config=(
+            ("tenant_base_url", "https://cmhk.zhiye.com"),
+            ("portal_id", "7dfc16d8-3645-4b4a-ab75-eb3575bbb1fa"),
+            ("category_ids", (2,)),
+            ("tenant_name", "招商局集团"),
+        ),
+        verified=True,
+        notes="已实测：只读调用北森招聘门户公开职位接口（招商局集团校招租户），支持关键词、城市筛选与翻页；官方岗位详情页在 cmhk.zhiye.com。后续可按同样方式扩展其他北森企业租户。",
     ),
     DiscoverySource(
         id="moka",
@@ -305,16 +334,20 @@ def build_catalog(config: AppConfig) -> list[DiscoverySource]:
 
 
 def default_search_source_ids(sources: list[DiscoverySource]) -> list[str]:
-    """Default channels: HTTP public sources; prefer verified ones when present (demo/tests).
+    """Default channels: HTTP public sources; prefer verified ones when present.
 
-    Browser channels (public SPA or login-required) are always explicit opt-in so ordinary
-    searches never pop up unexpected browser windows.
+    Demo/test mode always prefers verified mock sources so deterministic runs never hit the
+    network; production prefers verified real adapters. Browser channels (public SPA or
+    login-required) are always explicit opt-in so ordinary searches never pop up windows.
     """
     candidates = [
         s
         for s in sources
         if s.searchable and s.access_mode == "http" and s.login_requirement == "none"
     ]
+    mock_verified = [s.id for s in candidates if s.verified and s.id.startswith("mock-")]
+    if mock_verified:
+        return mock_verified
     verified = [s.id for s in candidates if s.verified]
     if verified:
         return verified
