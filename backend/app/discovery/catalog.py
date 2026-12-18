@@ -190,9 +190,9 @@ BUILTIN_SOURCES: tuple[DiscoverySource, ...] = (
         login_requirement="required",
         homepage="https://www.liepin.com/",
         browser_rule="liepin",
-        notes="已内置猎聘岗位卡片提取规则（支持关键词与常用城市代码筛选），"
-        "站点存在 IP 安全验证暂未完成实网实测；勾选后会打开可见浏览器窗口，"
-        "请由你本人完成登录/安全验证后再点击「已完成登录，继续搜索」，全程只读。",
+        notes="已内置猎聘岗位卡片提取规则（支持关键词与北京/上海/天津/重庆/广州/深圳城市码），"
+        "站点存在安全验证与访问限制，读取结果可能需本人完成验证或仅读取当前页；"
+        "勾选后会打开可见浏览器窗口，请由你本人完成登录/安全验证后再点击「已完成登录，继续搜索」，全程只读。",
     ),
     DiscoverySource(
         id="shixiseng",

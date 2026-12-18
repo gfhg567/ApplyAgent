@@ -4,8 +4,9 @@ Safety boundaries:
 - Public HTTP collector never sends cookies/credentials, caps response size, validates every
   redirect target and never touches loopback/private hosts unless explicitly allowed (tests/mock).
 - Browser collector only performs GET navigation + DOM reads on a dedicated persistent profile
-  (``job-discovery``). It never fills inputs, clicks buttons, submits forms or bypasses
-  login/captcha. When a login/captcha gate is detected it returns a ``login_required`` /
+  (``job-discovery``). It never fills inputs, submits forms or bypasses login/captcha; the only
+  optional click is a rule's whitelisted read-only "下一页" pagination control (never job, apply
+  or login buttons). When a login/captcha gate is detected it returns a ``login_required`` /
   ``captcha_required`` outcome and keeps the window open for the user to handle personally.
 """
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
@@ -201,6 +203,7 @@ class LoginBrowserCollector:
     Playwright's sync API is bound to the thread that created it, so all browser work runs
     on a dedicated single-worker thread. The persistent profile keeps the user's manual
     login session between searches; when closed by the user the context is relaunched.
+    Only GET navigation, DOM reads and whitelisted pagination controls are used.
     """
 
     def __init__(
@@ -335,30 +338,93 @@ class LoginBrowserCollector:
             )
         rule = get_browser_rule(source.browser_rule)
         if rule is not None:
-            if rule.wait_selectors:
-                try:
-                    page.wait_for_selector(
-                        ", ".join(rule.wait_selectors),
-                        state="attached",
-                        timeout=min(self._timeout_ms, 6000),
-                    )
-                except PlaywrightError:
-                    pass
-            items: object = None
-            try:
-                items = page.evaluate(rule.extract_js)
-            except PlaywrightError:
-                items = None
-            rule_cards = normalize_rule_cards(
-                items,
-                base_url=final_url,
-                limit=limit,
-                allow_loopback=self._allow_loopback,
-            )
-            if rule_cards:
-                return CollectOutcome(
-                    "ok", f"找到 {len(rule_cards)} 条岗位{note}", rule_cards
+            collected: list[RawJobCard] = []
+            seen_urls: set[str] = set()
+            extra_note = ""
+            can_paginate = bool(rule.next_page_selector) and limit > 1
+            max_pages = max(1, rule.max_pages) if can_paginate else 1
+            for page_no in range(1, max_pages + 1):
+                items: object = None
+                if page_no > 1:
+                    # Whitelisted read-only pagination control only; never job/apply/login buttons.
+                    try:
+                        next_btn = page.query_selector(rule.next_page_selector)
+                        if (
+                            next_btn is None
+                            or next_btn.is_disabled()
+                            or not next_btn.is_visible()
+                        ):
+                            break
+                        previous_urls = set(seen_urls)
+                        next_btn.click()
+                    except PlaywrightError:
+                        break
+                    deadline = time.monotonic() + min(self._timeout_ms, 8000) / 1000.0
+                    while time.monotonic() < deadline:
+                        page.wait_for_timeout(300)
+                        try:
+                            candidate = page.evaluate(rule.extract_js)
+                        except PlaywrightError:
+                            continue
+                        probe = normalize_rule_cards(
+                            candidate,
+                            base_url=page.url,
+                            limit=limit,
+                            allow_loopback=self._allow_loopback,
+                        )
+                        if probe and any(
+                            card.apply_url not in previous_urls for card in probe
+                        ):
+                            items = candidate
+                            break
+                    if items is None:
+                        break
+                    final_url = page.url
+                else:
+                    if rule.wait_selectors:
+                        try:
+                            page.wait_for_selector(
+                                ", ".join(rule.wait_selectors),
+                                state="attached",
+                                timeout=min(self._timeout_ms, 6000),
+                            )
+                        except PlaywrightError:
+                            pass
+                    try:
+                        items = page.evaluate(rule.extract_js)
+                    except PlaywrightError:
+                        items = None
+                remaining = limit - len(collected)
+                if remaining <= 0:
+                    break
+                page_cards = normalize_rule_cards(
+                    items,
+                    base_url=final_url,
+                    limit=remaining,
+                    allow_loopback=self._allow_loopback,
                 )
+                added = 0
+                for card in page_cards:
+                    if card.apply_url in seen_urls:
+                        continue
+                    seen_urls.add(card.apply_url)
+                    collected.append(card)
+                    added += 1
+                if added == 0 or len(collected) >= limit or not can_paginate:
+                    break
+            if collected:
+                if rule.partial_gate_selector and rule.partial_gate_note:
+                    try:
+                        if page.query_selector(rule.partial_gate_selector) is not None:
+                            extra_note = rule.partial_gate_note
+                    except PlaywrightError:
+                        pass
+                return CollectOutcome(
+                    "ok",
+                    f"找到 {len(collected)} 条岗位{note}{extra_note}",
+                    tuple(collected),
+                )
+            final_url = page.url
             html = page.content()
         result = extract_cards(
             html,

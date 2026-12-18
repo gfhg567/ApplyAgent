@@ -277,7 +277,7 @@ function parseDiscoverySearch(raw: unknown): Record<string, unknown> {
     }
     out.source_ids = ids;
   }
-  const limit = V.optionalInt(r.limit, 'limit', { min: 1, max: 50 });
+  const limit = V.optionalInt(r.limit, 'limit', { min: 1, max: 200 });
   if (limit !== undefined) out.limit = limit;
   return out;
 }
@@ -716,7 +716,7 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
     wrap(() =>
       client.request('POST', '/api/v1/discovery/search', {
         body: parseDiscoverySearch(rawInput),
-        timeoutMs: 45000,
+        timeoutMs: 120000,
       }),
     ),
   );
@@ -726,7 +726,7 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
       const query: Record<string, unknown> = {};
       if (raw !== undefined && raw !== null) {
         const r = V.assertRecord(raw, 'params');
-        const limit = V.optionalInt(r.limit, 'limit', { min: 1, max: 100 });
+        const limit = V.optionalInt(r.limit, 'limit', { min: 1, max: 200 });
         if (limit !== undefined) query.limit = limit;
       }
       return client.request('GET', '/api/v1/discovery/jobs', { query });

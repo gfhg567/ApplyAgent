@@ -138,7 +138,7 @@ class DiscoverySearchRequest(StrictModel):
     keyword: str = Field(default="", max_length=60)
     city: str = Field(default="", max_length=40)
     source_ids: list[str] | None = Field(default=None, max_length=20)
-    limit: int = Field(default=20, ge=1, le=50)
+    limit: int = Field(default=20, ge=1, le=200)
 
 
 class ChatMessageSendRequest(StrictModel):

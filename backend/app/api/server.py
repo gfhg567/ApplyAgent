@@ -443,7 +443,7 @@ def create_app(
         )
 
     @app.get("/api/v1/discovery/jobs")
-    def list_discovered_jobs(limit: int = Query(default=50, ge=1, le=100)):
+    def list_discovered_jobs(limit: int = Query(default=50, ge=1, le=200)):
         return {"items": runtime.discovery.list_saved_jobs(limit=limit)}
 
     # --- AI Assistant Chat (sanitized local context + configured cloud/local model) ---

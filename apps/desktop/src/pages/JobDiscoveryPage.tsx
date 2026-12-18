@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, App, Button, Empty, Input, Skeleton, Tabs, Tag, Tooltip } from 'antd';
+import { Alert, App, Button, Empty, Input, Select, Skeleton, Tabs, Tag, Tooltip } from 'antd';
 import { ExportOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
@@ -36,10 +36,11 @@ export function JobDiscoveryPage() {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const sourcesQuery = useDiscoverySources();
-  const savedQuery = useDiscoveredJobs(50);
+  const savedQuery = useDiscoveredJobs(200);
 
   const [keyword, setKeyword] = useState('');
   const [city, setCity] = useState('');
+  const [limit, setLimit] = useState(100);
   const [selectedIds, setSelectedIds] = useState<string[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [result, setResult] = useState<DiscoverySearchResult | null>(null);
@@ -90,7 +91,7 @@ export function JobDiscoveryPage() {
         keyword: kw,
         city: ct,
         source_ids: chosen,
-        limit: 30,
+        limit,
       });
       if (!res.ok) throw new ApiClientError(res.status, res.error);
       setResult(res.data);
@@ -315,6 +316,17 @@ export function JobDiscoveryPage() {
             onPressEnter={() => void runSearch()}
             placeholder="城市（可选），例如：深圳"
             style={{ width: 170 }}
+          />
+          <Select
+            value={limit}
+            onChange={setLimit}
+            aria-label="最多读取条数"
+            style={{ width: 150 }}
+            options={[
+              { value: 50, label: '最多读取 50 条' },
+              { value: 100, label: '最多读取 100 条' },
+              { value: 200, label: '最多读取 200 条' },
+            ]}
           />
           <Button
             type="primary"

@@ -2,9 +2,10 @@
 
 Each rule knows how to build the site's search URL (translating Chinese city names to the
 site's own city codes) and how to read job cards from the rendered page. Rules only read
-the DOM and page-embedded public state; they never click, fill inputs, scroll popups or
-submit anything. If a rule yields no usable cards the collector falls back to the generic
-HTML extractor, so site redesigns degrade gracefully instead of crashing.
+the DOM and page-embedded public state; the optional pagination step clicks only the site's
+whitelisted "下一页" pagination control (never job/apply/login controls), and rules never
+fill inputs or submit anything. If a rule yields no usable cards the collector falls back
+to the generic HTML extractor, so site redesigns degrade gracefully instead of crashing.
 """
 
 from __future__ import annotations
@@ -162,21 +163,14 @@ _51JOB_CITY_PINYIN: dict[str, str] = {
     "福州": "fuzhou",
 }
 
-# Verified from public Liepin city codes (three-digit short codes used by dqs).
+# Liepin dqs codes: municipalities use three-digit codes; other cities use six-digit codes.
 _LIEPIN_CITY_CODES: tuple[tuple[str, str], ...] = (
     ("北京", "010"),
     ("上海", "020"),
-    ("广州", "030"),
-    ("深圳", "040"),
-    ("杭州", "080"),
-    ("成都", "090"),
-    ("南京", "060"),
-    ("苏州", "070"),
-    ("重庆", "050"),
-    ("武汉", "180"),
-    ("长沙", "230"),
-    ("西安", "240"),
-    ("天津", "280"),
+    ("天津", "030"),
+    ("重庆", "040"),
+    ("广州", "050020"),
+    ("深圳", "050090"),
 )
 
 _ZHAOPIN_EXTRACT_JS = r"""() => {
@@ -249,6 +243,11 @@ _LIEPIN_EXTRACT_JS = r"""() => {
     const el = root.querySelector(sel);
     return el ? clean(el.innerText || el.textContent || '') : '';
   };
+  const firstLine = (el) => {
+    if (!el) return '';
+    const raw = (el.innerText || el.textContent || '').split(String.fromCharCode(10));
+    return clean(raw[0] || '');
+  };
   const out = [];
   const seen = new Set();
   const add = (title, company, place, url) => {
@@ -257,39 +256,74 @@ _LIEPIN_EXTRACT_JS = r"""() => {
     let parsed;
     try { parsed = new URL(url, window.location.href); } catch (e) { return; }
     if (!/(^|\.)liepin\.com$/i.test(parsed.hostname) || !parsed.pathname.startsWith('/job/')) return;
-    const absolute = parsed.href.split('#')[0];
+    parsed.search = '';
+    parsed.hash = '';
+    const absolute = parsed.href;
     if (seen.has(absolute)) return;
     seen.add(absolute);
+    const tail = parsed.pathname.split('/').filter(Boolean).pop() || '';
     out.push({
       title: title,
       company: clean(company),
       location: clean(place),
       batch: '',
       url: absolute,
-      external_id: '',
+      external_id: clean(tail.replace(/\.shtml$/i, '')),
     });
   };
-  for (const card of document.querySelectorAll('.job-card-wrapper, .job-list-box li, .job-card')) {
-    const link = card.querySelector('a.job-detail-link, a[href*="/job/"]');
-    if (!link) continue;
+  const readCard = (card) => {
+    if (!card) return null;
+    const link = card.querySelector(
+      'a[data-nick="job-detail-job-info"], a.job-detail-link, a[href*="/job/"]'
+    );
+    if (!link) return null;
     const href = link.href || link.getAttribute('href') || '';
-    const title = txt(card, '.job-title, [class*="job-title"]')
-      || clean(link.getAttribute('title') || link.innerText || '');
-    const company = txt(card, '.company-name, [class*="company"] a') || txt(card, '[class*="company"]');
-    const place = txt(card, '.job-dq-box, [class*="job-dq"], [class*="dq"], [class*="area"], [class*="location"]');
-    add(title, company, place, href);
+    const titleBox = card.querySelector('.jobTitleBox, [class*="jobTitleBox"], .job-title-box');
+    let title = '';
+    let place = '';
+    if (titleBox) {
+      const kids = [...titleBox.children];
+      if (kids.length > 0) title = clean(kids[0].innerText || kids[0].textContent || '');
+      if (kids.length > 1) {
+        place = clean(kids[1].innerText || kids[1].textContent || '')
+          .replace(/[【】\[\]]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      }
+    }
+    if (!title) title = txt(card, '.job-title, [class*="job-title"]') || firstLine(link);
+    const company = txt(card, '.companyName, .company-name, .company')
+      || txt(card, '[class*="companyName"], [class*="company"] a');
+    if (!place) {
+      place = txt(card, '.job-dq-box, [class*="job-dq"], [class*="dq"], [class*="area"], [class*="location"]');
+    }
+    return { title, company, place, href };
+  };
+  for (const card of document.querySelectorAll(
+    '.jobCardPcContainer, .job-card-wrapper, .job-list-box li, .job-card'
+  )) {
+    const info = readCard(card);
+    if (info) add(info.title, info.company, info.place, info.href);
   }
   if (!out.length) {
     for (const link of document.querySelectorAll('a[href*="/job/"]')) {
-      const href = link.href || link.getAttribute('href') || '';
-      let box = link;
-      for (let i = 0; i < 5 && box.parentElement; i++) {
-        box = box.parentElement;
-        if (box.querySelector('.company-name, [class*="company"], [class*="job-dq"], [class*="salary"]')) break;
+      const box = link.closest(
+        '.jobCardPcContainer, .job-card-wrapper, .job-list-box li, .job-card'
+      );
+      const info = box ? readCard(box) : null;
+      if (info) {
+        add(info.title, info.company, info.place, info.href);
+        continue;
       }
-      const title = clean(link.innerText || link.getAttribute('title') || '');
-      const company = txt(box, '.company-name, [class*="company"] a') || txt(box, '.company-name');
-      const place = txt(box, '.job-dq-box, [class*="job-dq"], [class*="dq"], [class*="area"]');
+      const href = link.href || link.getAttribute('href') || '';
+      let parent = link;
+      for (let i = 0; i < 5 && parent.parentElement; i++) {
+        parent = parent.parentElement;
+        if (parent.querySelector('.companyName, .company-name, .job-dq-box')) break;
+      }
+      const title = firstLine(link);
+      const company = txt(parent, '.companyName, .company-name');
+      const place = txt(parent, '.job-dq-box, .job-title-box');
       add(title, company, place, href);
     }
   }
@@ -304,6 +338,14 @@ class BrowserSearchRule:
     city_codes: tuple[tuple[str, str], ...] = ()
     wait_selectors: tuple[str, ...] = ()
     extract_js: str = "() => []"
+    # Optional read-only pagination: a whitelisted "next page" button selector on the search
+    # page (never a job/apply/login control) and a safety cap on pages read.
+    next_page_selector: str = ""
+    max_pages: int = 1
+    # Optional read-only hint when the page shows a partial login gate (e.g. Zhaopin's
+    # "登录查看更多相关职位"), so users know more results exist after logging in.
+    partial_gate_selector: str = ""
+    partial_gate_note: str = ""
 
     def city_code(self, city: str) -> str:
         normalized = (city or "").strip()
@@ -336,6 +378,8 @@ _RULES: dict[str, BrowserSearchRule] = {
         city_codes=_ZHAOPIN_CITY_CODES,
         wait_selectors=(".job-card", ".job-list-panel"),
         extract_js=_ZHAOPIN_EXTRACT_JS,
+        partial_gate_selector=".job-list-login-gate",
+        partial_gate_note="（未登录仅展示前 20 条，登录后可查看更多）",
     ),
     "51job": BrowserSearchRule(
         base_url="https://we.51job.com/pc/search",
@@ -347,6 +391,8 @@ _RULES: dict[str, BrowserSearchRule] = {
         city_codes=_51JOB_CITY_CODES,
         wait_selectors=(".joblist-item",),
         extract_js=_51JOB_EXTRACT_JS,
+        next_page_selector=".el-pagination .btn-next",
+        max_pages=10,
     ),
     "liepin": BrowserSearchRule(
         base_url="https://www.liepin.com/zhaopin/",

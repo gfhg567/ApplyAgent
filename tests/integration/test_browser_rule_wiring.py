@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -99,7 +100,7 @@ def test_service_uses_browser_rule_url_and_city_fallback(tmp_path: Path) -> None
         )
         service.search(keyword="后端", city="深圳", source_ids=["liepin"], limit=5)
         assert stub.calls[-1]["url"] == (
-            "https://www.liepin.com/zhaopin/?key=%E5%90%8E%E7%AB%AF&dqs=040"
+            "https://www.liepin.com/zhaopin/?key=%E5%90%8E%E7%AB%AF&dqs=050090"
         )
     finally:
         service.close()
@@ -194,3 +195,154 @@ def test_login_browser_collector_uses_rule_extraction(tmp_path: Path, monkeypatc
     assert "未识别城市" in outcome.message
     # Only a read-only GET navigation happened; never a form POST/click.
     assert requests_seen == [("GET", "/search?kw=%E5%90%8E%E7%AB%AF&city=sz")]
+
+
+def _serve_html(html: str, seen_paths: list[str]):
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server API
+            seen_paths.append(self.path)
+            body = html.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+_RULE_EXTRACT_JS = """() => [...document.querySelectorAll('.job-card')].map((c) => ({
+  title: c.dataset.title,
+  company: c.dataset.company,
+  location: c.dataset.location,
+  url: c.querySelector('a').getAttribute('href'),
+  external_id: c.dataset.id
+}))"""
+
+
+def _card_html(external_id: str, title: str) -> str:
+    return (
+        f'<div class="job-card" data-id="{external_id}" data-title="{title}" '
+        'data-company="示例公司" data-location="深圳">'
+        f'<a href="/job/{external_id}.html">查看</a></div>'
+    )
+
+
+def test_login_browser_collector_clicks_whitelisted_next_page(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seen_paths: list[str] = []
+    page2_cards = _card_html("job-3", "岗位三") + _card_html("job-4", "岗位四")
+    html = (
+        "<html><body>"
+        '<div class="page-container">'
+        + _card_html("job-1", "岗位一")
+        + _card_html("job-2", "岗位二")
+        + "</div>"
+        '<button class="next-btn" type="button">下一页</button>'
+        "<script>"
+        f"const page2 = {json.dumps(page2_cards, ensure_ascii=False)};"
+        "let page = 1;"
+        "const btn = document.querySelector('.next-btn');"
+        "btn.addEventListener('click', () => {"
+        "  if (page === 1) {"
+        "    page = 2;"
+        "    document.querySelector('.page-container').innerHTML = page2;"
+        "    btn.disabled = true;"
+        "  }"
+        "});"
+        "</script></body></html>"
+    )
+    server, base = _serve_html(html, seen_paths)
+    rule = BrowserSearchRule(
+        base_url=f"{base}/search",
+        params=(("kw", "{keyword}"),),
+        wait_selectors=(".page-container",),
+        extract_js=_RULE_EXTRACT_JS,
+        next_page_selector=".next-btn",
+        max_pages=5,
+    )
+    monkeypatch.setitem(browser_rules._RULES, "paged-rule", rule)
+    source = DiscoverySource(
+        id="paged-rule",
+        name="分页规则渠道",
+        group="login",
+        access_mode="browser",
+        login_requirement="required",
+        homepage=base,
+        browser_rule="paged-rule",
+    )
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "app-data",
+        discovery_browser_wait_ms=30,
+        discovery_browser_headless=True,
+        discovery_min_interval_seconds=0.0,
+    )
+    collector = LoginBrowserCollector(
+        config=cfg, headless=True, wait_ms=30, allow_loopback=True
+    )
+    try:
+        outcome = collector.collect(source, rule.build_url("后端", ""), limit=10)
+    finally:
+        collector.close()
+        server.shutdown()
+        server.server_close()
+    assert outcome.status == "ok"
+    assert [c.title for c in outcome.cards] == ["岗位一", "岗位二", "岗位三", "岗位四"]
+    assert [c.external_id for c in outcome.cards] == ["job-1", "job-2", "job-3", "job-4"]
+    assert len(seen_paths) == 1
+
+
+def test_login_browser_collector_adds_partial_login_gate_note(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seen_paths: list[str] = []
+    html = (
+        "<html><body><div class='page-container'>"
+        + _card_html("job-1", "岗位一")
+        + '<div class="job-list-login-gate">登录查看更多相关职位</div>'
+        + "</div></body></html>"
+    )
+    server, base = _serve_html(html, seen_paths)
+    rule = BrowserSearchRule(
+        base_url=f"{base}/search",
+        params=(("kw", "{keyword}"),),
+        wait_selectors=(".page-container",),
+        extract_js=_RULE_EXTRACT_JS,
+        partial_gate_selector=".job-list-login-gate",
+        partial_gate_note="（未登录仅展示前 20 条，登录后可查看更多）",
+    )
+    monkeypatch.setitem(browser_rules._RULES, "gated-rule", rule)
+    source = DiscoverySource(
+        id="gated-rule",
+        name="部分门禁渠道",
+        group="login",
+        access_mode="browser",
+        login_requirement="required",
+        homepage=base,
+        browser_rule="gated-rule",
+    )
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "app-data",
+        discovery_browser_wait_ms=30,
+        discovery_browser_headless=True,
+        discovery_min_interval_seconds=0.0,
+    )
+    collector = LoginBrowserCollector(
+        config=cfg, headless=True, wait_ms=30, allow_loopback=True
+    )
+    try:
+        outcome = collector.collect(source, rule.build_url("后端", ""), limit=10)
+    finally:
+        collector.close()
+        server.shutdown()
+        server.server_close()
+    assert outcome.status == "ok"
+    assert len(outcome.cards) == 1
+    assert "登录后可查看更多" in outcome.message

@@ -116,7 +116,7 @@ class DiscoveryService:
                 safe_message="请输入岗位关键词或城市",
                 retryable=False,
             )
-        lim = max(1, min(50, int(limit)))
+        lim = max(1, min(200, int(limit)))
         selected = self._resolve_sources(source_ids)
 
         with self._search_lock:
@@ -270,7 +270,7 @@ class DiscoveryService:
             }
 
     def list_saved_jobs(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        lim = max(1, min(100, int(limit)))
+        lim = max(1, min(200, int(limit)))
         rows = self._registry.list_jobs_by_source_prefix(
             _DISCOVERY_SOURCE_PREFIX, limit=lim
         )

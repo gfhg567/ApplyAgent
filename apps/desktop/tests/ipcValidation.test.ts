@@ -1153,7 +1153,7 @@ describe('IPC valid request mapping and envelope hygiene', () => {
       { keyword: '后端', source_ids: ['mock-ats', 'mock-ats'] },
       { keyword: '后端', source_ids: [123] },
       { keyword: '后端', limit: 0 },
-      { keyword: '后端', limit: 51 },
+      { keyword: '后端', limit: 201 },
       { keyword: '后端', limit: 1.5 },
       { keyword: '后端', limit: '10' },
     ]) {
@@ -1161,7 +1161,7 @@ describe('IPC valid request mapping and envelope hygiene', () => {
     }
     for (const bad of [
       { limit: 0 },
-      { limit: 101 },
+      { limit: 201 },
       { limit: 1.5 },
       { limit: '10' },
       'not-an-object',
@@ -1192,7 +1192,7 @@ describe('IPC valid request mapping and envelope hygiene', () => {
       method: 'POST',
       path: '/api/v1/discovery/search',
       opts: {
-        timeoutMs: 45000,
+        timeoutMs: 120000,
         body: {
           keyword: '后端',
           city: '深圳',
@@ -1202,6 +1202,12 @@ describe('IPC valid request mapping and envelope hygiene', () => {
       },
     });
     expect(JSON.stringify(searchCall)).not.toContain('evil_extra');
+
+    // Maximum allowed limit (200) is accepted.
+    await h.invoke(IPC.discoverySearch, { keyword: '后端', limit: 200 });
+    expect(h.calls.at(-1)).toMatchObject({
+      opts: { body: { keyword: '后端', limit: 200 } },
+    });
 
     // Keyword-only and city-only searches are valid (empty optional fields allowed).
     await h.invoke(IPC.discoverySearch, { keyword: '后端' });

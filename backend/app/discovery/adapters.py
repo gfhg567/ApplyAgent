@@ -26,7 +26,7 @@ _BASE_HEADERS = {
     "User-Agent": _DEFAULT_USER_AGENT,
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.6",
 }
-_MAX_PAGES = 3
+_MAX_PAGES = 8
 
 # 24365 (NCSS) official jobs-list API uses 6-digit area codes for city filtering.
 _NCSS_CITY_CODES: dict[str, str] = {

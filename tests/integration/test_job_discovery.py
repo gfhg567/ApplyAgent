@@ -172,6 +172,13 @@ def test_discovery_search_validation_and_manual_ats_sources(
         )
         assert too_long_kw.status_code == 422
 
+        too_big_limit = client.post(
+            "/api/v1/discovery/search",
+            json={"keyword": "后端", "source_ids": ["mock-ats"], "limit": 201},
+            headers=headers,
+        )
+        assert too_big_limit.status_code == 422
+
         manual = client.post(
             "/api/v1/discovery/search",
             json={"keyword": "后端", "source_ids": ["beisen"]},

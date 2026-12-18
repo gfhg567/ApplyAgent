@@ -43,7 +43,10 @@ def test_browser_rule_url_builders_translate_city_codes_and_skip_unknown() -> No
     liepin = get_browser_rule("liepin")
     assert liepin is not None
     assert liepin.build_url("后端", "深圳") == (
-        "https://www.liepin.com/zhaopin/?key=%E5%90%8E%E7%AB%AF&dqs=040"
+        "https://www.liepin.com/zhaopin/?key=%E5%90%8E%E7%AB%AF&dqs=050090"
+    )
+    assert liepin.build_url("后端", "北京") == (
+        "https://www.liepin.com/zhaopin/?key=%E5%90%8E%E7%AB%AF&dqs=010"
     )
     assert (
         liepin.build_url("后端", "不存在的城市")
@@ -51,6 +54,20 @@ def test_browser_rule_url_builders_translate_city_codes_and_skip_unknown() -> No
     )
     assert get_browser_rule(None) is None
     assert get_browser_rule("missing") is None
+
+
+def test_browser_rule_pagination_and_login_gate_metadata() -> None:
+    job51 = get_browser_rule("51job")
+    assert job51 is not None
+    assert job51.next_page_selector == ".el-pagination .btn-next"
+    assert job51.max_pages == 10
+
+    zhaopin = get_browser_rule("zhaopin")
+    assert zhaopin is not None
+    assert zhaopin.next_page_selector == ""
+    assert zhaopin.max_pages == 1
+    assert zhaopin.partial_gate_selector == ".job-list-login-gate"
+    assert "登录后可查看更多" in zhaopin.partial_gate_note
 
 
 def test_normalize_rule_cards_sanitizes_links_dedupes_and_limits() -> None:
@@ -148,22 +165,29 @@ def test_zhaopin_51job_and_liepin_fixture_extractors() -> None:
     </div>
     """
     liepin_html = """
-    <div class="job-list-box">
-      <div class="job-card-wrapper">
-        <div class="job-card-left">
-          <div class="job-title-box">
-            <a class="job-detail-link"
-               href="https://www.liepin.com/job/1951234567.shtml">
-              <span class="job-title">数据开发工程师</span>
-            </a>
+    <div class="job-list-box"><div style="margin-bottom: 10px;">
+      <div class="_40108OjE3J jobCardPcContainer">
+        <a data-nick="job-detail-job-info"
+           href="https://www.liepin.com/job/1987351653.shtml?d_sfrom=search_prime&amp;curPage=0">
+          <div class="_40108hXUg3 jobDetailBox">
+            <div class="_40108ZRrnt jobTitleBox">
+              <div class="ellipsis-1" title="招聘AI应用工程师">AI应用工程师</div>
+              <div class="_40108FqIpK">
+                <span class="_40108vnkqB">【</span>
+                <span class="ellipsis-1">深圳-南山区</span>
+                <span class="_40108vnkqB">】</span>
+              </div>
+            </div>
+            <span class="_40108qjbMk">15-25k</span>
           </div>
-          <div class="job-dq-box">深圳-南山区</div>
-        </div>
-        <div class="job-card-right">
-          <div class="company-name"><a href="#">示例数据公司</a></div>
+        </a>
+        <div class="_40108BUyTz" data-nick="job-detail-company-info">
+          <div class="_40108Iqdrx jobCompanyInfoBox">
+            <span class="_40108KCzFk companyName ellipsis-1">蜜雪冰城股份有限公司</span>
+          </div>
         </div>
       </div>
-    </div>
+    </div></div>
     """
     liepin_fallback_html = """
     <div class="result-card">
@@ -223,13 +247,13 @@ def test_zhaopin_51job_and_liepin_fixture_extractors() -> None:
             limit=10,
         )
         assert len(cards) == 1
-        assert cards[0].title == "数据开发工程师"
-        assert cards[0].company_name == "示例数据公司"
+        assert cards[0].title == "AI应用工程师"
+        assert cards[0].company_name == "蜜雪冰城股份有限公司"
         assert cards[0].location == "深圳-南山区"
         assert cards[0].apply_url == (
-            "https://www.liepin.com/job/1951234567.shtml"
+            "https://www.liepin.com/job/1987351653.shtml"
         )
-        assert cards[0].external_id == "1951234567"
+        assert cards[0].external_id == "1987351653"
 
         # Anchor-walking fallback when the card wrapper markup changes.
         page.set_content(liepin_fallback_html)
