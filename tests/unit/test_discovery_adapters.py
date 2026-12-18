@@ -478,3 +478,102 @@ def test_beisen_zhiye_adapter_handles_unmatched_city_errors_and_pagination() -> 
     )
     assert error.status == "error"
     assert "Code=500" in error.message
+
+
+def test_beisen_zhiye_adapter_auto_discovers_portal_id_from_portal_page() -> None:
+    home_calls: list[str] = []
+    list_calls: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "sany.zhiye.com"
+        if request.method == "GET" and request.url.path == "/":
+            home_calls.append(request.url.path)
+            return httpx.Response(
+                200,
+                text='<html><script>window.__INIT__={"PortalId":"b9c08fd9-dae3-49f3-ab87-a6691c2f34fc"}</script></html>',
+            )
+        if request.url.path == "/api/Jobad/GetJobAdPageList":
+            body = json.loads(request.content)
+            list_calls.append(body)
+            assert body["PortalId"] == "b9c08fd9-dae3-49f3-ab87-a6691c2f34fc"
+            assert body["Category"] == [2, 3]
+            return httpx.Response(
+                200,
+                json={
+                    "Code": 200,
+                    "Count": 1,
+                    "Data": [
+                        {
+                            "Id": "99999999-2222-3333-4444-555555555555",
+                            "JobAdId": 8888,
+                            "JobAdName": "训练系统开发实习生",
+                            "Org": "",
+                            "ClassificationTwo": "",
+                            "LocNames": ["湖南省·长沙市"],
+                            "Category": "实习生招聘",
+                            "CategoryId": "3",
+                        }
+                    ],
+                },
+            )
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    outcome = run_source_adapter(
+        _source("beisen-sany"),
+        keyword="开发",
+        city="",
+        limit=10,
+        timeout_s=5.0,
+        transport=httpx.MockTransport(handler),
+    )
+    assert home_calls == ["/"]
+    assert len(list_calls) == 1
+    assert list_calls[0]["KeyWords"] == "开发"
+    assert list_calls[0]["Category"] == [2, 3]
+    assert outcome.status == "ok"
+    assert len(outcome.cards) == 1
+    card = outcome.cards[0]
+    assert card.title == "训练系统开发实习生"
+    # Empty Org/Classification falls back to the configured tenant name.
+    assert card.company_name == "三一集团"
+    assert card.batch_name == "实习生招聘"
+    assert "jc=3" in card.apply_url
+    assert card.apply_url.startswith("https://sany.zhiye.com/custom/xq?")
+
+
+def test_beisen_zhiye_adapter_reports_missing_portal_configuration() -> None:
+    list_called = False
+
+    def no_portal(request: httpx.Request) -> httpx.Response:
+        nonlocal list_called
+        if request.method == "GET" and request.url.path == "/":
+            return httpx.Response(200, text="<html>维护中</html>")
+        list_called = True
+        return httpx.Response(200, json={"Code": 200, "Data": []})
+
+    outcome = run_source_adapter(
+        _source("beisen-govee"),
+        keyword="运营",
+        city="",
+        limit=5,
+        timeout_s=5.0,
+        transport=httpx.MockTransport(no_portal),
+    )
+    assert outcome.status == "error"
+    assert outcome.cards == ()
+    assert "无法识别该企业招聘门户配置" in outcome.message
+    assert list_called is False
+
+    def home_failed(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text="unavailable")
+
+    outcome_failed = run_source_adapter(
+        _source("beisen-govee"),
+        keyword="运营",
+        city="",
+        limit=5,
+        timeout_s=5.0,
+        transport=httpx.MockTransport(home_failed),
+    )
+    assert outcome_failed.status == "error"
+    assert "无法识别该企业招聘门户配置" in outcome_failed.message

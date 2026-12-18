@@ -39,6 +39,9 @@ def test_catalog_covers_mainstream_public_login_and_ats_sources() -> None:
         "lagou",
         "beisen",
         "beisen-cmhk",
+        "beisen-sany",
+        "beisen-chinacuc",
+        "beisen-govee",
         "moka",
         "dayee",
         "nowcoder_ats",
@@ -56,17 +59,28 @@ def test_catalog_covers_mainstream_public_login_and_ats_sources() -> None:
         assert src.login_requirement == "required"
         assert src.searchable
 
-    # Verified real adapters: nowcoder, 24365 (ncss) and the Beisen CMHK tenant.
+    # Verified real adapters: nowcoder, 24365 (ncss) and the Beisen tenant seeds.
     assert {src.id for src in sources if src.verified} == {
         "nowcoder",
         "ncss",
         "beisen-cmhk",
+        "beisen-sany",
+        "beisen-chinacuc",
+        "beisen-govee",
     }
     assert by_id["nowcoder"].access_mode == "http"
     assert by_id["nowcoder"].adapter == "nowcoder"
     assert by_id["ncss"].adapter == "ncss"
     assert by_id["beisen-cmhk"].adapter == "beisen_zhiye"
     assert by_id["beisen-cmhk"].group == "ats"
+    # Additional Beisen tenants rely on portal-id auto discovery and cover campus + intern.
+    for tenant_id in ("beisen-sany", "beisen-chinacuc", "beisen-govee"):
+        assert by_id[tenant_id].adapter == "beisen_zhiye"
+        assert by_id[tenant_id].group == "ats"
+        assert by_id[tenant_id].option("portal_id") is None
+    assert by_id["beisen-sany"].option("category_ids") == (2, 3)
+    assert by_id["beisen-chinacuc"].option("category_ids") == (2, 3)
+    assert by_id["beisen-govee"].option("category_ids") == (2,)
     # Other real channels stay honestly marked unverified/experimental.
     for login_id in ("boss", "zhaopin", "51job", "liepin", "shixiseng", "lagou"):
         assert by_id[login_id].verified is False
@@ -77,7 +91,14 @@ def test_catalog_covers_mainstream_public_login_and_ats_sources() -> None:
 
     # Production defaults use the verified real adapters; login/browser channels stay opt-in.
     defaults = default_search_source_ids(sources)
-    assert defaults == ["nowcoder", "ncss", "beisen-cmhk"]
+    assert defaults == [
+        "nowcoder",
+        "ncss",
+        "beisen-cmhk",
+        "beisen-sany",
+        "beisen-chinacuc",
+        "beisen-govee",
+    ]
     assert "boss" not in defaults
     assert "yingjiesheng" not in defaults
 

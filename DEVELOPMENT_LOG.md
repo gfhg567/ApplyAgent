@@ -719,3 +719,26 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 后端全量 `pytest -q`：**229 passed, 2 failed**（1 项为既有历史 `tests/e2e/test_sprint03_eval.py` `.invalid` 用例；另 1 项 `tests/security/test_security_and_canary.py::test_s01_multipart_upload_preserves_origin_redirect_and_attachment_restrictions` 在全量并发运行时偶发失败，单独复跑 **1 passed**，与本轮改动无关）。
   - 桌面端：`typecheck` 通过、`vitest` **55 passed**（7 文件）、`build` 通过、Electron E2E 退出码 `0` → **PASS**（`pass=true`，`bridge methods=70`，34 步全流程与找工作 Mock 检索/查看/岗位库更新全部通过，无渲染控制台错误）。
 - **边界与后续**：真实接口为站点公开只读接口，站点改版/风控调整可能失效，需按站点维护；24365 城市码表仅内置常用城市，未识别时会提示并回退关键词全国检索；北森以「企业租户种子」方式适配，其他 `*.zhiye.com` 企业需补租户配置后启用；登录型大平台仍按「本人登录 + 只读抓取」后续逐站适配，不绕过登录/验证码、不自动投递；测试与 CI 不访问真实站点。
+
+### 北森租户扩展：门户配置自动识别 + 三一集团 / 中国联合工程 / 智岩科技（2026-12-18）
+
+- **依据**：接手首批真实适配器（牛客 / 24365 / 北森招商局租户）后的延续工作，只读探测其余公开渠道后确认：应届生求职网受 WAF 挑战、国聘与高校人才网公开搜索依赖前端签名/加密载荷、Moka 接口返回加密数据，均不适合做直连只读适配器；北森企业租户门户公开职位接口稳定可用，按既定「企业租户种子」路线继续扩展。
+- **北森适配器升级**（`backend/app/discovery/adapters.py`）：
+  - 新增 `_discover_beisen_portal_id`：当租户渠道未显式配置 `portal_id` 时，从租户门户首页公开 HTML 中识别 `"PortalId":"<uuid>"`（兼容已配置 `portal_id` 的旧渠道，不额外请求）。
+  - 无法识别门户配置（首页非 2xx、无 PortalId 字段、格式非法）时返回安全提示「无法识别该企业招聘门户配置（请稍后重试）」，不发起职位列表请求；`Org`/`ClassificationTwo` 均为空时公司名回退到渠道配置的 `tenant_name`。
+- **新增已实测北森租户渠道**（`backend/app/discovery/catalog.py`）：
+  - `beisen-sany`「三一集团招聘官网（北森）」：校招+实习分类 `(2, 3)`，不显式配置 `portal_id`，由门户页自动识别。
+  - `beisen-chinacuc`「中国联合工程招聘官网（北森）」：校招+实习分类 `(2, 3)`，门户配置自动识别。
+  - `beisen-govee`「智岩科技招聘官网（北森）」：校招分类 `(2,)`，门户配置自动识别。
+  - 通用 `beisen` 说明更新为「已接入多个企业校招租户，补充租户种子即可扩展」；生产模式默认检索渠道扩展为 6 个（nowcoder、ncss、beisen-cmhk、beisen-sany、beisen-chinacuc、beisen-govee），Mock 模式仍默认只用本地模拟渠道。
+- **测试**（`tests/unit/test_discovery_adapters.py`、`tests/unit/test_discovery_extract.py`、`tests/integration/test_real_source_adapters.py`）：
+  - 新增单元测试：门户页自动识别 `PortalId` 后按自动识别的配置请求职位列表（含校招+实习分类、空组织回退租户名、详情链接 jc=3）；门户页缺少配置或 HTTP 503 时返回安全错误且不请求列表。
+  - 更新目录单测与集成测试：已验证渠道集合、新租户配置（无显式 `portal_id`、分类配置）、默认渠道顺序与多租户 MockTransport 检索/入库/去重。
+  - 定向：`tests/unit/test_discovery_adapters.py + tests/unit/test_discovery_extract.py + tests/integration/test_real_source_adapters.py + tests/integration/test_job_discovery.py` → **20 passed**。
+  - 后端全量 `pytest -q`：**232 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 中 `.invalid` 域名用例，与本轮改动无关）。
+- **真实站点只读验收（2026-12-18 实网直连，仅查询、未登录、未提交）**：
+  - 三一集团 `keyword=开发, city=长沙`：6 条（共 33 条，含校招与实习生岗位），首条官方详情页 HTTP 200。
+  - 中国联合工程 `keyword=设计, city=杭州`：6 条（共 39 条），首条官方详情页 HTTP 200。
+  - 智岩科技 `keyword=运营, city=深圳`：6 条，首条官方详情页 HTTP 200。
+  - 默认多源检索 `keyword=后端, city=深圳, limit=12`：6 个渠道全部执行，nowcoder 3 / ncss 3 / beisen-cmhk 3 / beisen-sany 2 / beisen-chinacuc 1 / beisen-govee 0，轮询混排展示 12 条并全部写入本地岗位库（`saved_count=12`）。
+- **边界与后续**：仍为只读公开接口，站点改版/风控调整可能失效，需按站点维护；其他 `*.zhiye.com` 企业租户可按同样方式补充种子渠道；登录型大平台（BOSS直聘、智联招聘、前程无忧、猎聘、实习僧、拉勾）仍由本人登录 + 可见浏览器只读抓取，后续逐站适配，不绕过登录/验证码、不自动投递；测试与 CI 不访问真实站点。

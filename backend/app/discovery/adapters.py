@@ -89,6 +89,7 @@ _BEISEN_DISPLAY_FIELDS = [
     "ClassificationOne",
     "ClassificationTwo",
 ]
+_BEISEN_PORTAL_ID_RE = re.compile(r'"PortalId"\s*:\s*"([0-9a-fA-F-]{36})"')
 
 
 def _new_client(
@@ -394,6 +395,18 @@ def _norm_city_label(value: object) -> str:
     return text.strip()
 
 
+def _discover_beisen_portal_id(client: httpx.Client, base: str) -> str | None:
+    """Read the public portal id embedded in a Beisen tenant homepage."""
+    try:
+        resp = client.get(f"{base}/")
+    except httpx.HTTPError:
+        return None
+    if resp.status_code >= 400:
+        return None
+    match = _BEISEN_PORTAL_ID_RE.search(resp.text[:500_000])
+    return match.group(1) if match else None
+
+
 def _resolve_beisen_loc_id(
     client: httpx.Client, base: str, categories: list[int], city: str
 ) -> tuple[str | None, bool]:
@@ -453,7 +466,7 @@ def _search_beisen_zhiye(
     transport: httpx.BaseTransport | None,
 ) -> CollectOutcome:
     base = str(source.option("tenant_base_url") or "").strip().rstrip("/")
-    portal_id = str(source.option("portal_id") or "").strip()
+    tenant_name = str(source.option("tenant_name") or "").strip()
     raw_categories = source.option("category_ids", (2,))
     if isinstance(raw_categories, (list, tuple)):
         categories = [
@@ -465,7 +478,7 @@ def _search_beisen_zhiye(
         categories = []
     if not categories:
         categories = [2]
-    if not base.startswith("https://") or not portal_id:
+    if not base.startswith("https://"):
         return CollectOutcome("error", "该企业招聘门户尚未完成适配配置")
     city_clean = city.strip()
     headers = {
@@ -482,6 +495,13 @@ def _search_beisen_zhiye(
     city_note = ""
     try:
         with _new_client(timeout_s, transport, headers) as client:
+            portal_id = str(source.option("portal_id") or "").strip()
+            if not portal_id:
+                portal_id = _discover_beisen_portal_id(client, base) or ""
+            if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", portal_id):
+                return CollectOutcome(
+                    "error", "无法识别该企业招聘门户配置（请稍后重试）"
+                )
             loc_code: str | None = None
             if city_clean:
                 loc_code, conditions_ok = _resolve_beisen_loc_id(
@@ -568,6 +588,7 @@ def _search_beisen_zhiye(
                     company = (
                         clean_text(item.get("Org"), 200)
                         or classification_two
+                        or tenant_name
                         or "企业待确认"
                     )
                     loc_names = item.get("LocNames")

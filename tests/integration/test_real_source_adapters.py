@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 
 import httpx
 
@@ -97,6 +98,55 @@ def _mock_handler(seen: list[tuple[str, str, str]]):
                     ],
                 },
             )
+        tenant_seeds = {
+            "sany.zhiye.com": (
+                "b9c08fd9-dae3-49f3-ab87-a6691c2f34fc",
+                "22222222-3333-4444-5555-000000000001",
+                9101,
+                "软件开发工程师（校招）",
+            ),
+            "chinacuc.zhiye.com": (
+                "d3ed4da7-ac98-4fb0-b9f8-86abd47c7176",
+                "22222222-3333-4444-5555-000000000002",
+                9102,
+                "道路桥梁设计（校招）",
+            ),
+            "govee.zhiye.com": (
+                "db915874-fc5e-45e6-851b-0fd9752c8be4",
+                "22222222-3333-4444-5555-000000000003",
+                9103,
+                "海外 APP 运营（校招）",
+            ),
+        }
+        if request.url.host in tenant_seeds:
+            portal_id, item_id, job_ad_id, title = tenant_seeds[request.url.host]
+            if request.method == "GET" and request.url.path == "/":
+                return httpx.Response(
+                    200,
+                    text=f'<html><script>var cfg={{"PortalId":"{portal_id}"}};</script></html>',
+                )
+            if request.url.path == "/api/Jobad/GetJobAdPageList":
+                body = json.loads(request.content)
+                assert body["PortalId"] == portal_id
+                return httpx.Response(
+                    200,
+                    json={
+                        "Code": 200,
+                        "Count": 1,
+                        "Data": [
+                            {
+                                "Id": item_id,
+                                "JobAdId": job_ad_id,
+                                "JobAdName": title,
+                                "Org": request.url.host.split(".", 1)[0],
+                                "ClassificationTwo": "",
+                                "LocNames": ["湖南省·长沙市"],
+                                "Category": "校园招聘",
+                                "CategoryId": "2",
+                            }
+                        ],
+                    },
+                )
         raise AssertionError(f"unexpected host in test: {request.url}")
 
     return handler
@@ -122,6 +172,9 @@ def test_real_adapters_search_save_and_dedupe_local_jobs(tmp_path: Path) -> None
         assert sources["ncss"]["default_selected"] is True
         assert sources["beisen-cmhk"]["verified"] is True
         assert sources["beisen-cmhk"]["default_selected"] is True
+        for tenant_id in ("beisen-sany", "beisen-chinacuc", "beisen-govee"):
+            assert sources[tenant_id]["verified"] is True
+            assert sources[tenant_id]["default_selected"] is True
         assert sources["beisen"]["verified"] is False
         assert sources["beisen"]["default_selected"] is False
 
@@ -179,7 +232,18 @@ def test_real_adapters_search_save_and_dedupe_local_jobs(tmp_path: Path) -> None
             "nowcoder",
             "ncss",
             "beisen-cmhk",
+            "beisen-sany",
+            "beisen-chinacuc",
+            "beisen-govee",
         ]
+        assert {item["title"] for item in default_res["items"]} == {
+            "后端开发工程师",
+            "数据分析师",
+            "算法工程师（校招）",
+            "软件开发工程师（校招）",
+            "道路桥梁设计（校招）",
+            "海外 APP 运营（校招）",
+        }
 
         # Repeating the same search dedupes: same local job ids, saved_count == 0.
         again = service.search(
@@ -195,7 +259,15 @@ def test_real_adapters_search_save_and_dedupe_local_jobs(tmp_path: Path) -> None
 
         # MockTransport guarantees no real site was contacted.
         assert all(
-            host in ("www.nowcoder.com", "job.ncss.cn", "cmhk.zhiye.com")
+            host
+            in (
+                "www.nowcoder.com",
+                "job.ncss.cn",
+                "cmhk.zhiye.com",
+                "sany.zhiye.com",
+                "chinacuc.zhiye.com",
+                "govee.zhiye.com",
+            )
             for _, host, _ in seen
         )
     finally:
