@@ -675,3 +675,23 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 后端全量 `pytest -q`：**212 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 的 `.invalid` 域名用例）。
   - 桌面端：`typecheck` 通过、`vitest` **53 passed**（7 文件）、`build` 通过、Electron E2E **PASS**（`pass=true`，`bridge methods=66`，33 步全流程、无渲染控制台错误）。
   - 后端编译 `compileall` 通过，未使用导入扫描无剩余告警（`annotations` 除外）。
+
+### 找工作：主流渠道网申岗位只读检索、可见浏览器登录来源与桌面「找工作」页面（2026-12-18）
+
+- **依据**：负责人反馈「面灵这种就是有各种网申岗位，然后点击查看就可以直接转到他的链接」，要求内置同类岗位发现体验，且主流招聘系统都要覆盖、明确包含登录型来源（BOSS直聘、智联招聘、前程无忧、猎聘、实习僧、拉勾），同时保持本地优先、只读采集、本人登录/验证码、不自动投递。
+- **后端发现服务**（新增 `backend/app/discovery/{catalog,extract,collectors,service}.py`；`config.py`、`registry/service.py`、`api/runtime.py` 注入 `DiscoveryService`）：
+  - `catalog.py`：内置主流渠道目录并分组：免登录公开来源（应届生求职网、牛客网校招、国聘、24365、高校人才网、高校就业信息网）、登录型来源（BOSS直聘、智联招聘、前程无忧、猎聘、实习僧、拉勾，均为 `browser + login required`）、ATS 平台与企业官网（北森、Moka、用友大易、牛客企业站、智联/前程企业站、自建校招官网）；真实渠道统一标注 `verified=False`（实验性：搜索入口与解析规则尚未逐站实测），本地 Mock 模式通过 `--discovery-mock-base-url`（仅允许回环）追加已验证的 `mock-ats` / `mock-ats-login` 两个模拟渠道；默认检索仅选择 `http + 免登录` 渠道，存在已验证模拟渠道时默认只用模拟渠道，浏览器渠道一律显式勾选才启动。
+  - `extract.py`：只读解析不可信 HTML：schema.org `JobPosting` JSON-LD、`data-job-card` 结构化容器与保守的通用岗位链接启发式；文本去控制字符、折叠空白、长度截断；链接仅允许公开 http(s) 且拒绝内嵌凭据/非 http 协议（回环仅在测试/Mock 显式允许时放行），按链接去重并统计丢弃的不安全链接。
+  - `collectors.py`：`PublicHttpCollector` 无 Cookie/无凭据抓取，逐跳校验重定向目标、最多 4 跳、2MB 响应体上限、超时/HTTP 错误友好降级（`trust_env=False`）；`LoginBrowserCollector` 用专用单线程执行器承载 Playwright Sync API（满足线程亲和），在独立持久化 profile `job-discovery` 的可见 Chromium 中仅做 GET 导航与 DOM 读取，绝不填表/点击/提交；`detect_login_gate(url, html)` 以路径/主机、密码输入框与保守文案识别登录/验证码（普通含「登录」导航的岗位页不误判），命中时返回 `login_required`/`captcha_required` 并保持窗口打开供本人处理，再次检索复用会话并按需重启已关闭的窗口。
+  - `service.py`：统一检索：关键词/城市长度与至少一项校验、渠道白名单校验（拒绝未知/非法 id）、HTTP 渠道最多 4 并发、逐渠道限速（`discovery_min_interval_seconds`）、每渠道与全局结果上限、跨渠道按规范化 URL 去重、统一经 `normalize_apply_url` 校验后写入本地 `jobs`（`source=discovery:<渠道>`）实现去重收录并统计 `saved_count`；`list_saved_jobs` 读取本地已收录岗位；`close()` 关闭招聘浏览器。
+- **REST API 与配置**（`api/schemas.py`、`api/server.py`、`config.py`）：新增 `GET /api/v1/discovery/sources`、`POST /api/v1/discovery/search`（`keyword` ≤60、`city` ≤40、至少一项；`source_ids` ≤20 且去重；`limit` 1~50）、`GET /api/v1/discovery/jobs?limit=`；`AppConfig` 新增 `discovery_mock_base_url`（校验仅回环 origin）、`discovery_http_timeout_seconds`、`discovery_browser_wait_ms`、`discovery_browser_headless`、`discovery_min_interval_seconds`、`discovery_profile_name`（复用 profile 名校验）；CLI 新增 `--discovery-mock-base-url`。
+- **Mock ATS 夹具**（`eval/mock_ats/app.py`、`templates/discovery_jobs.html`、`discovery_job_detail.html`）：新增 6 条虚构校招岗位、`/discovery/jobs` 列表页（关键词/城市过滤；`require_login=1` 未登录时复用 `/login?next=` 模拟登录跳转）与 `/discovery/jobs/{id}` 详情页（含官方网申表单链接）。
+- **桌面端「找工作」页面**（`JobDiscoveryPage.tsx`、`route.ts`、`Sidebar.tsx`、`App.tsx`、`hooks.ts`、`global.css`、`protocol.ts`、`preload.ts`、`ipc.ts`、`main.ts`、`backend.ts`）：
+  - 侧边栏「发现与记录 → 找工作」；关键词/城市搜索、按「免登录公开来源 / 需登录来源（可见浏览器人工登录）/ ATS 平台与企业官网」分组勾选渠道（真实渠道标注「实验」，无统一搜索入口的 ATS 渠道点击可打开官网）；结果卡片展示岗位/公司/地点/批次/来源/「已收录」，点击「查看」由系统浏览器打开官方岗位链接；渠道状态标签、需登录/需验证提示卡片与「已完成登录，继续搜索」；「本地岗位库」标签展示已收录岗位。
+  - 新增 4 个白名单 IPC（桥方法 66→70）：`ag:discovery.listSources`、`ag:discovery.search`（45s 超时）、`ag:discovery.listJobs`、`ag:shell.openExternal`；严格校验关键词/城市（允许空白可选字段但至少一项）、渠道 id 格式/数量/去重、limit 范围；外链打开仅允许 http/https、拒绝凭据/空白控制字符、生产模式拒绝 localhost/私网 IP/非公网 IPv6，仅在本地 Mock 模式放行回环 Mock 链接；主进程通过 `shell.openExternal` 打开并支持 `APPLYAGENT_OPEN_EXTERNAL_LOG`（E2E 仅记录校验后链接，不拉起真实系统浏览器）。
+  - `backend.ts` 在 local-mock 模式向后端传入 `--discovery-mock-base-url http://127.0.0.1:<mockPort>`。
+- **测试**（新增 `tests/unit/test_discovery_extract.py` 7 项、`tests/integration/test_job_discovery.py` 4 项；桌面 `ipcValidation.test.ts` 新增 2 项并补充 keyword-only/city-only 用例）：
+  - 覆盖渠道目录完整性/分组/默认渠道/模拟来源；JSON-LD 与 data-card/通用锚点解析、文本清洗、危险协议/私网/凭据链接拦截、去重与数量上限；登录门禁保守识别；API 渠道列表、公开 Mock 检索与去重收录、仅城市检索、默认渠道、参数校验、ATS 手工渠道提示；需登录来源真实 Playwright 无头流程：首次与未登录重试均返回 `login_required`，模拟本人登录后重试复用会话成功检索且 Mock ATS 全程零提交；桌面 IPC 校验与固定路由映射、外链白名单（本地 Mock 放行回环、生产拒绝私网/回环/危险协议）。
+  - 后端全量 `pytest -q`：**223 passed, 1 failed**（唯一失败仍为既有历史 `tests/e2e/test_sprint03_eval.py` 中 `.invalid` 域名用例，与本轮无关）。
+  - 桌面端：`typecheck` 通过、`vitest` **55 passed**（7 文件）、`build` 通过、Electron E2E 退出码 0 → **PASS**（`pass=true`，`bridge methods=70`，34 步全流程新增「找工作页面：渠道加载、模拟渠道检索返回卡片、「查看」经校验打开官方链接并写入 open-external 日志、本地岗位库更新」，无渲染控制台错误）。
+- **边界与后续**：真实渠道检索入口与页面解析为实验性启发式，需真实站点逐站验证后再提升为「已验证」；登录/验证码始终由本人在可见浏览器完成；发现流程只读，不自动点击、不投递、不绕过验证码；外链由系统浏览器打开而非内置浏览器；采集页面内容按不可信数据处理并在入库/展示前清洗与 URL 校验。

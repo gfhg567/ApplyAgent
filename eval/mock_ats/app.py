@@ -32,6 +32,64 @@ DYNAMIC_TRACK_OPTIONS: dict[str, dict[str, list[str]]] = {
     },
 }
 
+# Phase 3 fixtures: fictional campus jobs for read-only job-discovery flows.
+MOCK_DISCOVERY_JOBS: list[dict[str, str]] = [
+    {
+        "id": "mock-backend",
+        "company": "星海科技",
+        "title": "后端开发工程师",
+        "location": "深圳",
+        "batch": "2027 校招",
+        "apply_app_key": "discovery-backend",
+        "summary": "负责校招业务后端服务开发，要求熟悉 Python 或 Go 以及 SQL。",
+    },
+    {
+        "id": "mock-frontend",
+        "company": "星海科技",
+        "title": "前端开发工程师",
+        "location": "深圳",
+        "batch": "2027 校招",
+        "apply_app_key": "discovery-frontend",
+        "summary": "负责招聘平台前端页面开发，要求熟悉 TypeScript 与 React。",
+    },
+    {
+        "id": "mock-data",
+        "company": "云帆数据",
+        "title": "数据分析师",
+        "location": "上海",
+        "batch": "2027 校招",
+        "apply_app_key": "discovery-data",
+        "summary": "负责业务数据分析与指标体系搭建，要求熟悉 SQL 与统计基础。",
+    },
+    {
+        "id": "mock-llm",
+        "company": "云帆数据",
+        "title": "大模型算法工程师",
+        "location": "北京",
+        "batch": "2027 校招",
+        "apply_app_key": "discovery-llm",
+        "summary": "负责大模型应用算法研发，要求熟悉 Python、深度学习与 NLP。",
+    },
+    {
+        "id": "mock-pm",
+        "company": "青禾网络",
+        "title": "产品经理",
+        "location": "杭州",
+        "batch": "2027 校招",
+        "apply_app_key": "discovery-pm",
+        "summary": "负责校园产品需求分析与原型设计，要求具备良好的沟通与文档能力。",
+    },
+    {
+        "id": "mock-embed",
+        "company": "远山智能",
+        "title": "嵌入式软件工程师",
+        "location": "深圳",
+        "batch": "2027 校招",
+        "apply_app_key": "discovery-embed",
+        "summary": "负责嵌入式设备驱动与固件开发，要求熟悉 C/C++ 与 Linux。",
+    },
+]
+
 
 def create_mock_ats_app(store: MockATSStore | None = None) -> FastAPI:
     """Build a standalone FastAPI Mock ATS bound to the provided server-side store."""
@@ -432,5 +490,46 @@ def create_mock_ats_app(store: MockATSStore | None = None) -> FastAPI:
     @app.get("/forms/iframe_inner", response_class=HTMLResponse)
     async def iframe_inner(request: Request) -> HTMLResponse:
         return templates.TemplateResponse(request, "iframe_inner.html", {})
+
+    # --- 7. Phase 3 fixtures: job discovery listing/detail (public + login-gated) ---
+    @app.get("/discovery/jobs", response_class=HTMLResponse)
+    async def discovery_jobs(
+        request: Request,
+        keyword: str = "",
+        city: str = "",
+        require_login: int = 0,
+    ) -> Any:
+        if require_login and not _login_ok(request):
+            target = request.url.path + (
+                f"?{request.url.query}" if request.url.query else ""
+            )
+            return RedirectResponse(url=f"/login?next={quote(target)}", status_code=302)
+        kw = keyword.strip().lower()
+        city_filter = city.strip()
+        jobs = [
+            job
+            for job in MOCK_DISCOVERY_JOBS
+            if (not kw or kw in job["title"].lower() or kw in job["company"].lower())
+            and (not city_filter or city_filter in job["location"])
+        ]
+        return templates.TemplateResponse(
+            request,
+            "discovery_jobs.html",
+            {
+                "jobs": jobs,
+                "keyword": keyword,
+                "city": city,
+                "require_login": bool(require_login),
+            },
+        )
+
+    @app.get("/discovery/jobs/{job_id}", response_class=HTMLResponse)
+    async def discovery_job_detail(request: Request, job_id: str) -> Any:
+        job = next((item for item in MOCK_DISCOVERY_JOBS if item["id"] == job_id), None)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return templates.TemplateResponse(
+            request, "discovery_job_detail.html", {"job": job}
+        )
 
     return app

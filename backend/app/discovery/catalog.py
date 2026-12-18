@@ -1,0 +1,321 @@
+"""Mainstream recruitment-source catalog for read-only job discovery.
+
+Sources are grouped into:
+- ``public``: official/public job boards readable without login (HTTP or headless browser).
+- ``login``: 登录型来源 that open a visible browser window; the user logs in personally and
+  the persistent ``job-discovery`` profile reuses that session. Never auto-login / captcha bypass.
+- ``ats``: ATS platforms / company career sites without a unified public search entry
+  (metadata only; user opens the official site or maintains the company directory).
+
+Real-site search entries and HTML parsing are heuristic and marked ``verified=False``:
+they must be validated against the live sites before being described as supported.
+Mock sources (``verified=True``) exist only in local-mock/demo mode for deterministic tests.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+from backend.app.config import AppConfig
+
+SourceGroup = Literal["public", "login", "ats"]
+AccessMode = Literal["http", "browser"]
+LoginRequirement = Literal["none", "optional", "required"]
+
+GROUP_LABELS: dict[str, str] = {
+    "public": "免登录公开来源",
+    "login": "需登录来源（可见浏览器人工登录）",
+    "ats": "ATS 平台与企业官网",
+}
+
+_UNVERIFIED_NOTE = (
+    "实验性渠道：搜索入口与页面解析规则尚未在真实站点逐项验证，"
+    "可能因站点改版、登录墙或反爬而失败；失败时可打开官网自行搜索或直接粘贴岗位链接。"
+)
+
+
+@dataclass(frozen=True)
+class DiscoverySource:
+    id: str
+    name: str
+    group: SourceGroup
+    access_mode: AccessMode
+    login_requirement: LoginRequirement
+    homepage: str
+    search_url_template: str | None = None
+    job_href_pattern: str | None = None
+    verified: bool = False
+    notes: str = ""
+
+    @property
+    def searchable(self) -> bool:
+        return bool(self.search_url_template)
+
+    def to_public_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "group": self.group,
+            "group_label": GROUP_LABELS.get(self.group, self.group),
+            "access_mode": self.access_mode,
+            "login_requirement": self.login_requirement,
+            "homepage": self.homepage,
+            "searchable": self.searchable,
+            "verified": self.verified,
+            "notes": self.notes,
+        }
+
+
+BUILTIN_SOURCES: tuple[DiscoverySource, ...] = (
+    # --- 免登录公开来源 ---
+    DiscoverySource(
+        id="yingjiesheng",
+        name="应届生求职网",
+        group="public",
+        access_mode="http",
+        login_requirement="none",
+        homepage="https://www.yingjiesheng.com/",
+        search_url_template="https://s.yingjiesheng.com/search.php?keyword={keyword}",
+        notes=_UNVERIFIED_NOTE,
+    ),
+    DiscoverySource(
+        id="nowcoder",
+        name="牛客网（校招）",
+        group="public",
+        access_mode="browser",
+        login_requirement="none",
+        homepage="https://www.nowcoder.com/jobs/school/jobs",
+        search_url_template="https://www.nowcoder.com/jobs/school/jobs?keyword={keyword}",
+        notes="校招/实习岗位聚合页，页面为动态渲染，使用只读浏览器解析。" + _UNVERIFIED_NOTE,
+    ),
+    DiscoverySource(
+        id="iguopin",
+        name="国聘",
+        group="public",
+        access_mode="http",
+        login_requirement="none",
+        homepage="https://www.iguopin.com/",
+        search_url_template=None,
+        notes="暂无稳定的公开搜索入口，点击可打开官网自行搜索；" + _UNVERIFIED_NOTE,
+    ),
+    DiscoverySource(
+        id="ncss",
+        name="24365 国家大学生就业服务平台",
+        group="public",
+        access_mode="http",
+        login_requirement="none",
+        homepage="https://job.ncss.cn/student/jobs/index.html",
+        search_url_template=None,
+        notes="国家大学生就业服务平台（24365），暂无稳定公开搜索入口，点击可打开官网自行搜索。",
+    ),
+    DiscoverySource(
+        id="gaoxiaojob",
+        name="高校人才网",
+        group="public",
+        access_mode="http",
+        login_requirement="none",
+        homepage="https://www.gaoxiaojob.com/",
+        search_url_template=None,
+        notes="高校/事业单位招聘信息，暂无稳定公开搜索入口，点击可打开官网自行搜索。",
+    ),
+    DiscoverySource(
+        id="campus_career",
+        name="高校就业信息网",
+        group="public",
+        access_mode="http",
+        login_requirement="none",
+        homepage="https://www.ncss.cn/",
+        search_url_template=None,
+        notes="各高校就业信息网入口各不相同，可在官网或目标高校就业网内检索。",
+    ),
+    # --- 需登录来源（登录型来源：可见浏览器人工登录） ---
+    DiscoverySource(
+        id="boss",
+        name="BOSS直聘",
+        group="login",
+        access_mode="browser",
+        login_requirement="required",
+        homepage="https://www.zhipin.com/",
+        search_url_template="https://www.zhipin.com/web/geek/job?query={keyword}&city=100010000",
+        notes="勾选后会打开可见浏览器窗口，请在窗口中由你本人扫码/验证码登录，再点击「已完成登录，继续搜索」。"
+        + _UNVERIFIED_NOTE,
+    ),
+    DiscoverySource(
+        id="zhaopin",
+        name="智联招聘",
+        group="login",
+        access_mode="browser",
+        login_requirement="required",
+        homepage="https://www.zhaopin.com/",
+        search_url_template="https://sou.zhaopin.com/?kw={keyword}&jl={city}",
+        notes="勾选后会打开可见浏览器窗口，请由你本人完成登录/验证后继续检索；" + _UNVERIFIED_NOTE,
+    ),
+    DiscoverySource(
+        id="51job",
+        name="前程无忧",
+        group="login",
+        access_mode="browser",
+        login_requirement="required",
+        homepage="https://www.51job.com/",
+        search_url_template="https://we.51job.com/pc/search?keyword={keyword}",
+        notes="勾选后会打开可见浏览器窗口，请由你本人完成登录/验证后继续检索；" + _UNVERIFIED_NOTE,
+    ),
+    DiscoverySource(
+        id="liepin",
+        name="猎聘",
+        group="login",
+        access_mode="browser",
+        login_requirement="required",
+        homepage="https://www.liepin.com/",
+        search_url_template="https://www.liepin.com/zhaopin/?key={keyword}&dqs={city}",
+        notes="勾选后会打开可见浏览器窗口，请由你本人完成登录/验证后继续检索；" + _UNVERIFIED_NOTE,
+    ),
+    DiscoverySource(
+        id="shixiseng",
+        name="实习僧",
+        group="login",
+        access_mode="browser",
+        login_requirement="required",
+        homepage="https://www.shixiseng.com/",
+        search_url_template="https://www.shixiseng.com/interns?keyword={keyword}&city={city}",
+        notes="实习/校招岗位；勾选后会打开可见浏览器窗口，请由你本人完成登录/验证后继续检索；"
+        + _UNVERIFIED_NOTE,
+    ),
+    DiscoverySource(
+        id="lagou",
+        name="拉勾",
+        group="login",
+        access_mode="browser",
+        login_requirement="required",
+        homepage="https://www.lagou.com/",
+        search_url_template="https://www.lagou.com/wn/jobs?kd={keyword}&city={city}",
+        notes="勾选后会打开可见浏览器窗口，请由你本人完成登录/验证后继续检索；" + _UNVERIFIED_NOTE,
+    ),
+    # --- ATS 平台与企业官网（暂无统一公开搜索入口） ---
+    DiscoverySource(
+        id="beisen",
+        name="北森（*.zhiye.com）",
+        group="ats",
+        access_mode="http",
+        login_requirement="none",
+        homepage="https://www.zhiye.com/",
+        search_url_template=None,
+        notes="各企业使用独立子域（*.zhiye.com），无统一搜索入口；请打开目标企业官网或在「企业岗位」维护入口。",
+    ),
+    DiscoverySource(
+        id="moka",
+        name="Moka（*.mokahr.com）",
+        group="ats",
+        access_mode="http",
+        login_requirement="none",
+        homepage="https://www.mokahr.com/",
+        search_url_template=None,
+        notes="各企业使用独立子域（*.mokahr.com），无统一搜索入口；请打开目标企业官网或在「企业岗位」维护入口。",
+    ),
+    DiscoverySource(
+        id="dayee",
+        name="用友大易",
+        group="ats",
+        access_mode="http",
+        login_requirement="none",
+        homepage="https://www.dayee.com/",
+        search_url_template=None,
+        notes="各企业使用独立招聘站点，无统一搜索入口；请打开目标企业官网或在「企业岗位」维护入口。",
+    ),
+    DiscoverySource(
+        id="nowcoder_ats",
+        name="牛客企业招聘站",
+        group="ats",
+        access_mode="http",
+        login_requirement="none",
+        homepage="https://www.nowcoder.com/",
+        search_url_template=None,
+        notes="企业专属牛客招聘页无统一入口；可在企业官网或「企业岗位」维护入口。",
+    ),
+    DiscoverySource(
+        id="zhilian_ats",
+        name="智联企业站",
+        group="ats",
+        access_mode="http",
+        login_requirement="none",
+        homepage="https://www.zhaopin.com/",
+        search_url_template=None,
+        notes="企业专属智联招聘主页无统一搜索入口；可在企业官网或「企业岗位」维护入口。",
+    ),
+    DiscoverySource(
+        id="51job_ats",
+        name="前程无忧企业站",
+        group="ats",
+        access_mode="http",
+        login_requirement="none",
+        homepage="https://www.51job.com/",
+        search_url_template=None,
+        notes="企业专属前程无忧招聘主页无统一搜索入口；可在企业官网或「企业岗位」维护入口。",
+    ),
+    DiscoverySource(
+        id="self_hosted",
+        name="企业校招官网（自建站）",
+        group="ats",
+        access_mode="http",
+        login_requirement="none",
+        homepage="",
+        search_url_template=None,
+        notes="无统一入口；请在「企业岗位」维护企业官网地址，或直接粘贴岗位链接创建投递任务。",
+    ),
+)
+
+
+def build_catalog(config: AppConfig) -> list[DiscoverySource]:
+    """Return builtin sources plus local mock sources when running in demo/test mode."""
+    sources = list(BUILTIN_SOURCES)
+    base = (config.discovery_mock_base_url or "").strip().rstrip("/")
+    if base:
+        sources.extend(
+            [
+                DiscoverySource(
+                    id="mock-ats",
+                    name="本地模拟招聘站（免登录）",
+                    group="public",
+                    access_mode="http",
+                    login_requirement="none",
+                    homepage=f"{base}/discovery/jobs",
+                    search_url_template=f"{base}/discovery/jobs?keyword={{keyword}}&city={{city}}",
+                    job_href_pattern=r"/discovery/jobs/[A-Za-z0-9_-]+$",
+                    verified=True,
+                    notes="本地演示/测试数据：用于验证岗位检索、去重收录与「查看」跳转官方链接流程。",
+                ),
+                DiscoverySource(
+                    id="mock-ats-login",
+                    name="本地模拟招聘站（需登录）",
+                    group="login",
+                    access_mode="browser",
+                    login_requirement="required",
+                    homepage=f"{base}/discovery/jobs",
+                    search_url_template=(
+                        f"{base}/discovery/jobs?require_login=1&keyword={{keyword}}&city={{city}}"
+                    ),
+                    job_href_pattern=r"/discovery/jobs/[A-Za-z0-9_-]+$",
+                    verified=True,
+                    notes="本地演示/测试数据：需在打开的可见浏览器窗口中由本人完成模拟登录，再继续检索。",
+                ),
+            ]
+        )
+    return sources
+
+
+def default_search_source_ids(sources: list[DiscoverySource]) -> list[str]:
+    """Default channels: HTTP public sources; prefer verified ones when present (demo/tests).
+
+    Browser channels (public SPA or login-required) are always explicit opt-in so ordinary
+    searches never pop up unexpected browser windows.
+    """
+    candidates = [
+        s
+        for s in sources
+        if s.searchable and s.access_mode == "http" and s.login_requirement == "none"
+    ]
+    verified = [s.id for s in candidates if s.verified]
+    if verified:
+        return verified
+    return [s.id for s in candidates]

@@ -15,6 +15,7 @@ from backend.app.chat.context import build_chat_context_summary
 from backend.app.career.service import CareerService
 from backend.app.chat.service import CHAT_SYSTEM_PROMPT, ChatService
 from backend.app.config import AppConfig
+from backend.app.discovery.service import DiscoveryService
 from backend.app.domain.exceptions import (
     ApplyAgentError,
     InvalidStateTransitionError,
@@ -162,6 +163,14 @@ class AppRuntime:
             profile=self.profile,
             memory=self.memory,
             redaction=self.redaction,
+        )
+        # Read-only multi-source job discovery (找工作): local job library + optional
+        # visible-browser login sources (never auto-login / auto-apply).
+        self.discovery = DiscoveryService(
+            registry=self.registry,
+            redaction=self.redaction,
+            config=self.config,
+            allow_loopback=self.allow_explicit_loopback,
         )
         # Gate D: the local API server executes tasks through the LangGraph Hybrid Agent
         # (deterministic-first + optional sanitized planner provider) on the isolated worker thread.
@@ -866,6 +875,7 @@ class AppRuntime:
 
     def stop(self) -> None:
         self.worker.stop()
+        self.discovery.close()
         self.checkpoints.close()
 
     def __enter__(self) -> AppRuntime:

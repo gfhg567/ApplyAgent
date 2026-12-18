@@ -40,6 +40,7 @@ const artifactsDir = path.join(appDir, 'artifacts', 'screenshots');
 fs.mkdirSync(artifactsDir, { recursive: true });
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'applyagent-e2e-'));
 const runtimeInfoFile = path.join(tmpDir, 'runtime-info.json');
+const openExternalLogPath = path.join(tmpDir, 'open-external.log');
 const appDataDir = path.join(tmpDir, 'app-data');
 const pdfPath = path.join(tmpDir, 'gate-c-resume.pdf');
 
@@ -292,6 +293,7 @@ env.APPLYAGENT_MOCK_ATS = '1';
 env.APPLYAGENT_APP_DATA_DIR = appDataDir;
 env.APPLYAGENT_USER_DATA_DIR = path.join(tmpDir, 'user-data');
 env.APPLYAGENT_RUNTIME_INFO_FILE = runtimeInfoFile;
+env.APPLYAGENT_OPEN_EXTERNAL_LOG = openExternalLogPath;
 env.APPLYAGENT_PYTHON = pythonExe;
 // Gate B: isolated persistent browser profile under temp app-data for takeover flow.
 env.APPLYAGENT_BROWSER_PROFILE = 'e2e-takeover';
@@ -392,10 +394,14 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 66 &&
+    security.bridgeKeys.length === 70 &&
       security.bridgeKeys.includes('matchCareerJob') &&
       security.bridgeKeys.includes('optimizeResume') &&
       security.bridgeKeys.includes('listCareerJobRecommendations') &&
+      security.bridgeKeys.includes('listDiscoverySources') &&
+      security.bridgeKeys.includes('searchDiscoveryJobs') &&
+      security.bridgeKeys.includes('listDiscoveredJobs') &&
+      security.bridgeKeys.includes('openExternalLink') &&
       security.bridgeKeys.includes('sendVerificationCode') &&
       security.bridgeKeys.includes('listApplicationLists') &&
       security.bridgeKeys.includes('getApplicationList') &&
@@ -1433,6 +1439,45 @@ try {
     `career planning bridge failed: ${JSON.stringify(careerBridge)}`,
   );
   logStep('career planning page', 'recommendations load and match/optimize bridge calls work');
+
+  // --- 10e) Job discovery (找工作) page: multi-source search + 查看 opens official link ---
+  await navTo(window, 'discovery', '找工作');
+  await window.getByText('本地模拟招聘站（免登录）').first().waitFor({ timeout: 10000 });
+  await window
+    .getByPlaceholder('搜索岗位或公司名，例如：后端 / 产品 / 星海科技')
+    .fill('后端');
+  await window.getByRole('button', { name: '搜索岗位' }).click();
+  const discCard = window.locator('.ag-disc-card').filter({ hasText: '后端开发工程师' }).first();
+  await discCard.waitFor({ timeout: 20000 });
+  const discCardText = await discCard.innerText();
+  assert(discCardText.includes('星海科技'), `discovery card missing company: ${discCardText}`);
+  assert(discCardText.includes('已收录'), `discovery card should be saved locally: ${discCardText}`);
+  await discCard.getByRole('button', { name: /查看/ }).click();
+  await waitUntil(() => {
+    try {
+      return fs
+        .readFileSync(openExternalLogPath, 'utf-8')
+        .includes(`${mockBase}/discovery/jobs/mock-backend`);
+    } catch {
+      return false;
+    }
+  }, 10000, 'openExternal log entry');
+  const openedLinks = fs.readFileSync(openExternalLogPath, 'utf-8');
+  assert(
+    openedLinks.includes(`${mockBase}/discovery/jobs/mock-backend`),
+    `unexpected external link: ${openedLinks}`,
+  );
+  await window.getByRole('tab', { name: /本地岗位库/ }).click();
+  await window
+    .getByRole('tabpanel')
+    .locator('.ag-disc-card')
+    .filter({ hasText: '后端开发工程师' })
+    .first()
+    .waitFor({ timeout: 10000 });
+  logStep(
+    'job discovery page',
+    'channels load, mock source search returns card, 查看 opens official link, saved library updated',
+  );
 
   // --- 11) Duplicate application guard through GUI ---
   await navTo(window, 'tasks', '投递任务中心');

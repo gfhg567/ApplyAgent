@@ -30,6 +30,10 @@ const CH = {
   careerMatch: 'ag:career.match',
   careerOptimizeResume: 'ag:career.optimizeResume',
   careerJobRecommendations: 'ag:career.jobRecommendations',
+  discoveryListSources: 'ag:discovery.listSources',
+  discoverySearch: 'ag:discovery.search',
+  discoveryListJobs: 'ag:discovery.listJobs',
+  shellOpenExternal: 'ag:shell.openExternal',
   companiesList: 'ag:companies.list',
   companiesCreate: 'ag:companies.create',
   jobsList: 'ag:jobs.list',
@@ -130,6 +134,11 @@ const api: ApplyAgentBridge = {
   optimizeResume: (input) => invoke(CH.careerOptimizeResume, input),
   listCareerJobRecommendations: (params) =>
     invoke(CH.careerJobRecommendations, params ?? {}),
+
+  listDiscoverySources: () => invoke(CH.discoveryListSources),
+  searchDiscoveryJobs: (input) => invoke(CH.discoverySearch, input),
+  listDiscoveredJobs: (params) => invoke(CH.discoveryListJobs, params ?? {}),
+  openExternalLink: (url) => invoke(CH.shellOpenExternal, url),
 
   listCompanies: (params) => invoke(CH.companiesList, params ?? {}),
   createCompany: (input) => invoke(CH.companiesCreate, input),

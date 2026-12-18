@@ -91,6 +91,34 @@ class AppConfig(BaseModel):
             )
         return value
 
+    @field_validator("discovery_profile_name")
+    @classmethod
+    def _validate_discovery_profile_name(cls, value: str) -> str:
+        if not _PROFILE_NAME_RE.fullmatch(value):
+            raise ValueError(
+                f"Invalid browser profile name '{value}': use lowercase letters, digits or '-' (max 32 chars)"
+            )
+        return value
+
+    @field_validator("discovery_mock_base_url")
+    @classmethod
+    def _validate_discovery_mock_base_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        parsed = urlsplit(value.strip())
+        host = (parsed.hostname or "").lower()
+        if (
+            parsed.scheme.lower() not in ("http", "https")
+            or host not in ("127.0.0.1", "localhost", "::1")
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+            or parsed.path not in ("", "/")
+        ):
+            raise ValueError("discovery_mock_base_url must be a loopback http(s) origin")
+        return value.strip().rstrip("/")
+
     @field_validator("real_site_allowed_origins")
     @classmethod
     def _validate_real_site_origins(cls, values: tuple[str, ...]) -> tuple[str, ...]:
@@ -108,6 +136,15 @@ class AppConfig(BaseModel):
 
     # Step 2 task pool: concurrent tasks sharing one visible browser window (tabs).
     max_concurrent_tasks: int = Field(default=2, ge=1, le=8)
+
+    # Job discovery (找工作): read-only multi-source job search.
+    # Mock sources are injected only in local-mock/demo mode and restricted to loopback.
+    discovery_mock_base_url: str | None = Field(default=None)
+    discovery_http_timeout_seconds: float = Field(default=8.0, ge=1.0, le=30.0)
+    discovery_browser_wait_ms: int = Field(default=1500, ge=0, le=15000)
+    discovery_browser_headless: bool = Field(default=False)
+    discovery_min_interval_seconds: float = Field(default=1.0, ge=0.0, le=30.0)
+    discovery_profile_name: str = Field(default="job-discovery")
 
     # Action budgets (06_TDD §4 / 08_Agent §10)
     max_actions_per_page: int = Field(default=30, ge=1, le=200)

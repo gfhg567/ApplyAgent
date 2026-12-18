@@ -859,6 +859,89 @@ export interface CareerJobRecommendationResult {
   generated_at: string;
 }
 
+// --- Job discovery (找工作：多渠道网申岗位只读检索) ---
+
+export type DiscoverySourceGroup = 'public' | 'login' | 'ats';
+export type DiscoveryAccessMode = 'http' | 'browser';
+export type DiscoveryLoginRequirement = 'none' | 'optional' | 'required';
+
+export interface DiscoverySource {
+  id: string;
+  name: string;
+  group: DiscoverySourceGroup;
+  group_label: string;
+  access_mode: DiscoveryAccessMode;
+  login_requirement: DiscoveryLoginRequirement;
+  homepage: string;
+  searchable: boolean;
+  verified: boolean;
+  notes: string;
+  default_selected: boolean;
+}
+
+export interface DiscoverySourceList {
+  items: DiscoverySource[];
+}
+
+export interface DiscoveryJobCard {
+  id: string;
+  source_id: string;
+  source_name: string;
+  source_group: DiscoverySourceGroup;
+  company_name: string;
+  title: string;
+  location: string | null;
+  batch_name: string | null;
+  external_id: string | null;
+  apply_url: string;
+  job_id: string | null;
+  login_required: boolean;
+  observed_at: string;
+}
+
+export type DiscoverySourceStatus =
+  | 'ok'
+  | 'empty'
+  | 'login_required'
+  | 'captcha_required'
+  | 'manual'
+  | 'error'
+  | 'skipped';
+
+export interface DiscoverySourceResult {
+  source_id: string;
+  source_name: string;
+  group: DiscoverySourceGroup;
+  status: DiscoverySourceStatus;
+  message: string;
+  count: number;
+}
+
+export interface DiscoverySearchInput {
+  keyword?: string;
+  city?: string;
+  source_ids?: string[];
+  limit?: number;
+}
+
+export interface DiscoverySearchResult {
+  query: { keyword: string; city: string };
+  items: DiscoveryJobCard[];
+  sources: DiscoverySourceResult[];
+  total: number;
+  saved_count: number;
+  generated_at: string;
+}
+
+export interface DiscoveredJobList {
+  items: DiscoveryJobCard[];
+}
+
+export interface OpenExternalResult {
+  url: string;
+  opened: boolean;
+}
+
 // --- Bridge surface exposed through preload (contextBridge -> window.applyAgent) ---
 
 export interface ApplyAgentBridge {
@@ -883,6 +966,11 @@ export interface ApplyAgentBridge {
   listCareerJobRecommendations(params?: {
     limit?: number;
   }): Promise<ApiResult<CareerJobRecommendationResult>>;
+
+  listDiscoverySources(): Promise<ApiResult<DiscoverySourceList>>;
+  searchDiscoveryJobs(input: DiscoverySearchInput): Promise<ApiResult<DiscoverySearchResult>>;
+  listDiscoveredJobs(params?: { limit?: number }): Promise<ApiResult<DiscoveredJobList>>;
+  openExternalLink(url: string): Promise<ApiResult<OpenExternalResult>>;
 
   listCompanies(params?: CompanyListParams): Promise<ApiResult<Paginated<Company>>>;
   createCompany(input: CompanyCreateInput): Promise<ApiResult<Company>>;
@@ -1013,6 +1101,10 @@ export const IPC = {
   careerMatch: 'ag:career.match',
   careerOptimizeResume: 'ag:career.optimizeResume',
   careerJobRecommendations: 'ag:career.jobRecommendations',
+  discoveryListSources: 'ag:discovery.listSources',
+  discoverySearch: 'ag:discovery.search',
+  discoveryListJobs: 'ag:discovery.listJobs',
+  shellOpenExternal: 'ag:shell.openExternal',
   companiesList: 'ag:companies.list',
   companiesCreate: 'ag:companies.create',
   jobsList: 'ag:jobs.list',

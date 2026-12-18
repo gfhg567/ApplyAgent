@@ -1982,3 +1982,95 @@ select {
   justify-content: flex-end;
   margin-top: 4px;
 }
+
+/* --- Job discovery (找工作) --- */
+.ag-disc-search-panel {
+  padding: 16px;
+  margin-bottom: 12px;
+}
+.ag-disc-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ag-disc-source-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+.ag-disc-source-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.ag-disc-source-label {
+  flex: none;
+  width: 176px;
+  padding-top: 4px;
+  font-size: 12px;
+  color: var(--ag-text-3);
+}
+.ag-disc-source-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ag-disc-status-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 12px 16px 0;
+}
+.ag-disc-summary {
+  padding: 12px 16px 10px;
+  font-size: 12px;
+  color: var(--ag-text-2);
+  border-bottom: 1px solid var(--ag-border);
+}
+.ag-disc-list {
+  display: flex;
+  flex-direction: column;
+}
+.ag-disc-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--ag-border);
+}
+.ag-disc-card:last-child {
+  border-bottom: none;
+}
+.ag-disc-main {
+  min-width: 0;
+}
+.ag-disc-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ag-text);
+}
+.ag-disc-company {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--ag-text-2);
+}
+.ag-disc-meta {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ag-text-3);
+}
+.ag-disc-actions {
+  flex: none;
+}

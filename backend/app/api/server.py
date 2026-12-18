@@ -35,6 +35,7 @@ from backend.app.api.schemas import (
     CareerAnalysisRequest,
     ChatMessageSendRequest,
     CompanyCreateRequest,
+    DiscoverySearchRequest,
     ExpectedRevisionRequest,
     HumanAnswerRequest,
     JobImportRequest,
@@ -425,6 +426,25 @@ def create_app(
     @app.get("/api/v1/career/job-recommendations")
     def career_job_recommendations(limit: int = Query(default=10, ge=1, le=20)):
         return runtime.career.recommend_jobs(limit=limit)
+
+    # --- Job discovery (找工作: read-only search across mainstream recruitment sources) ---
+
+    @app.get("/api/v1/discovery/sources")
+    def list_discovery_sources():
+        return {"items": runtime.discovery.list_sources()}
+
+    @app.post("/api/v1/discovery/search")
+    def search_discovery_jobs(req: DiscoverySearchRequest):
+        return runtime.discovery.search(
+            keyword=req.keyword,
+            city=req.city,
+            source_ids=req.source_ids,
+            limit=req.limit,
+        )
+
+    @app.get("/api/v1/discovery/jobs")
+    def list_discovered_jobs(limit: int = Query(default=50, ge=1, le=100)):
+        return {"items": runtime.discovery.list_saved_jobs(limit=limit)}
 
     # --- AI Assistant Chat (sanitized local context + configured cloud/local model) ---
 
@@ -1569,6 +1589,7 @@ def main() -> None:
     parser.add_argument("--allow-loopback-jobs", action="store_true")
     parser.add_argument("--real-site-pilot", action="store_true")
     parser.add_argument("--max-concurrent-tasks", type=int, default=2)
+    parser.add_argument("--discovery-mock-base-url", default=None)
     args = parser.parse_args()
 
     if args.host not in ("127.0.0.1", "localhost"):
@@ -1582,6 +1603,7 @@ def main() -> None:
         persistent_browser_profile=args.browser_profile,
         real_site_pilot=args.real_site_pilot,
         max_concurrent_tasks=args.max_concurrent_tasks,
+        discovery_mock_base_url=args.discovery_mock_base_url,
     )
     runtime = AppRuntime(
         config=cfg,

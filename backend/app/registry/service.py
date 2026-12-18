@@ -402,6 +402,20 @@ class CompanyRegistryService:
                 )
             return self._row_to_job(row)
 
+    def list_jobs_by_source_prefix(
+        self, prefix: str, *, limit: int = 50
+    ) -> list[JobRecord]:
+        """List jobs whose ``source`` starts with ``prefix`` (e.g. ``discovery:``)."""
+        lim = max(1, min(100, limit))
+        escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        with self._db.read_connection() as con:
+            rows = con.execute(
+                "SELECT * FROM jobs WHERE source LIKE ? ESCAPE '\\' "
+                "ORDER BY observed_at DESC, id DESC LIMIT ?;",
+                (f"{escaped}%", lim),
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
+
     def list_jobs(
         self,
         *,

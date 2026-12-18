@@ -24,6 +24,8 @@ export interface IpcDeps {
   getWindow: () => BrowserWindow | null;
   /** Main-process notification hook when a task waits for human login/captcha takeover. */
   onTakeoverRequired?: (taskId: string, kind: 'login' | 'captcha') => void;
+  /** Main-process shell opener for validated external job links (injected for tests). */
+  openExternal?: (url: string) => Promise<void> | void;
 }
 
 export interface IpcRegistration {
@@ -235,6 +237,95 @@ function parseCareerAnalysis(raw: unknown): Record<string, unknown> {
     out.jd_text = V.assertString(r.jd_text, 'jd_text', { min: 1, max: 6000 });
   }
   return out;
+}
+
+const DISCOVERY_SOURCE_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+function parseDiscoverySearch(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'discovery search');
+  const keyword = (
+    r.keyword === undefined || r.keyword === null
+      ? ''
+      : V.assertString(r.keyword, 'keyword', { min: 0, max: 60 })
+  ).trim();
+  const city = (
+    r.city === undefined || r.city === null
+      ? ''
+      : V.assertString(r.city, 'city', { min: 0, max: 40 })
+  ).trim();
+  if (!keyword && !city) {
+    throw new V.BridgeValidationError('keyword or city is required');
+  }
+  const out: Record<string, unknown> = { keyword, city };
+  if (r.source_ids !== undefined && r.source_ids !== null) {
+    if (!Array.isArray(r.source_ids)) {
+      throw new V.BridgeValidationError('source_ids must be an array');
+    }
+    if (r.source_ids.length < 1 || r.source_ids.length > 20) {
+      throw new V.BridgeValidationError('source_ids length out of range');
+    }
+    const ids: string[] = [];
+    for (const entry of r.source_ids) {
+      const id = V.assertString(entry, 'source_id', { min: 1, max: 32 });
+      if (!DISCOVERY_SOURCE_ID_RE.test(id)) {
+        throw new V.BridgeValidationError('source_id has an invalid format');
+      }
+      if (ids.includes(id)) {
+        throw new V.BridgeValidationError('source_ids must not contain duplicates');
+      }
+      ids.push(id);
+    }
+    out.source_ids = ids;
+  }
+  const limit = V.optionalInt(r.limit, 'limit', { min: 1, max: 50 });
+  if (limit !== undefined) out.limit = limit;
+  return out;
+}
+
+const PRIVATE_HOST_RE = /^(localhost|localhost\.localdomain|.*\.local)$/i;
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return true;
+  if (PRIVATE_HOST_RE.test(host)) return true;
+  if (host === '::1' || host === '0.0.0.0') return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!v4) return host.includes(':');
+  const octets = v4.slice(1).map(Number);
+  if (octets.some((n) => n > 255)) return true;
+  const [a, b] = octets;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+function parseExternalUrl(raw: unknown, allowLoopback: boolean): string {
+  const value = V.assertString(raw, 'url', { min: 8, max: 2048 }).trim();
+  if (/[\u0000-\u001f\u007f\s]/.test(value)) {
+    throw new V.BridgeValidationError('url contains whitespace or control characters');
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new V.BridgeValidationError('url is invalid');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new V.BridgeValidationError('only http/https links are allowed');
+  }
+  if (url.username || url.password) {
+    throw new V.BridgeValidationError('url must not contain credentials');
+  }
+  if (!allowLoopback && isPrivateOrLoopbackHost(url.hostname)) {
+    throw new V.BridgeValidationError('local/private links are not allowed');
+  }
+  return url.toString();
 }
 
 const SITE_ORIGIN_RE = /^https:\/\/[A-Za-z0-9.\-:\[\]]{1,253}$/;
@@ -612,6 +703,44 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
         if (limit !== undefined) query.limit = limit;
       }
       return client.request('GET', '/api/v1/career/job-recommendations', { query });
+    }),
+  );
+
+  // --- Job discovery (找工作: read-only multi-source job search + external link opener) ---
+
+  handle(IPC.discoveryListSources, () =>
+    wrap(() => client.request('GET', '/api/v1/discovery/sources')),
+  );
+
+  handle(IPC.discoverySearch, (_e, rawInput) =>
+    wrap(() =>
+      client.request('POST', '/api/v1/discovery/search', {
+        body: parseDiscoverySearch(rawInput),
+        timeoutMs: 45000,
+      }),
+    ),
+  );
+
+  handle(IPC.discoveryListJobs, (_e, raw) =>
+    wrap(() => {
+      const query: Record<string, unknown> = {};
+      if (raw !== undefined && raw !== null) {
+        const r = V.assertRecord(raw, 'params');
+        const limit = V.optionalInt(r.limit, 'limit', { min: 1, max: 100 });
+        if (limit !== undefined) query.limit = limit;
+      }
+      return client.request('GET', '/api/v1/discovery/jobs', { query });
+    }),
+  );
+
+  handle(IPC.shellOpenExternal, (_e, rawUrl) =>
+    wrap(async () => {
+      const url = parseExternalUrl(rawUrl, deps.env.mode === 'local-mock');
+      if (!deps.openExternal) {
+        throw new Error('external opener unavailable');
+      }
+      await deps.openExternal(url);
+      return { ok: true, status: 200, data: { url, opened: true } };
     }),
   );
 

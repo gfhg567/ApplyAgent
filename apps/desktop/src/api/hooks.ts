@@ -337,3 +337,21 @@ export function invalidateRegistryQueries(qc: QueryClient): void {
   void qc.invalidateQueries({ queryKey: ['companies'] });
   void qc.invalidateQueries({ queryKey: ['jobs'] });
 }
+
+// --- Job discovery (找工作) ---
+
+export function useDiscoverySources() {
+  return useQuery({
+    queryKey: ['discovery', 'sources'] as const,
+    queryFn: () => call((b) => b.listDiscoverySources()),
+    staleTime: 60000,
+  });
+}
+
+export function useDiscoveredJobs(limit = 50) {
+  return useQuery({
+    queryKey: ['discovery', 'jobs', limit] as const,
+    queryFn: () => call((b) => b.listDiscoveredJobs({ limit })),
+    staleTime: 3000,
+  });
+}

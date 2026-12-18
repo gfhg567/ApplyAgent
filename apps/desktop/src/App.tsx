@@ -15,6 +15,7 @@ import { ApplicationListsPage } from './pages/ApplicationListsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ChatPage } from './pages/ChatPage';
 import { CareerPage } from './pages/CareerPage';
+import { JobDiscoveryPage } from './pages/JobDiscoveryPage';
 import { isBridgeAvailable } from './api/bridge';
 import { FocusTaskContext } from './state/focusTask';
 import { useAppRoute, type AppRoute } from './state/route';
@@ -67,6 +68,8 @@ function renderPage(route: AppRoute) {
       return <ChatPage />;
     case 'career':
       return <CareerPage />;
+    case 'discovery':
+      return <JobDiscoveryPage />;
     case 'tasks':
       return route.taskId ? <TaskDetailPage taskId={route.taskId} /> : <TasksPage />;
     case 'lists':

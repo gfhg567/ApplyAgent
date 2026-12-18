@@ -134,6 +134,13 @@ class CareerAnalysisRequest(StrictModel):
     jd_text: str | None = Field(default=None, max_length=6000)
 
 
+class DiscoverySearchRequest(StrictModel):
+    keyword: str = Field(default="", max_length=60)
+    city: str = Field(default="", max_length=40)
+    source_ids: list[str] | None = Field(default=None, max_length=20)
+    limit: int = Field(default=20, ge=1, le=50)
+
+
 class ChatMessageSendRequest(StrictModel):
     content: str = Field(min_length=1, max_length=4000)
     conversation_id: str | None = Field(default=None, max_length=120)

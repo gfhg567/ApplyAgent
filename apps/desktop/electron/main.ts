@@ -12,7 +12,7 @@ import {
   shell,
   type WebContents,
 } from 'electron';
-import { readFile, realpath } from 'node:fs/promises';
+import { appendFile, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { AppEnvironment } from '../shared/protocol';
 import { BackendClient } from './backendClient';
@@ -212,12 +212,21 @@ if (!app.requestSingleInstanceLock()) {
       env.mockAtsBaseUrl = runtimeInfo.mockAtsBaseUrl;
 
       const client = new BackendClient(runtimeInfo.baseUrl, runtimeInfo.token);
+      const openExternalLog = process.env.APPLYAGENT_OPEN_EXTERNAL_LOG;
       ipcRegistration = registerIpcHandlers({
         ipcMain,
         client,
         env,
         maxUploadBytes: 5 * 1024 * 1024,
         getWindow: () => mainWindow,
+        openExternal: async (url) => {
+          // E2E/test hook: record validated links instead of launching the system browser.
+          if (openExternalLog) {
+            await appendFile(openExternalLog, `${url}\n`, 'utf-8');
+            return;
+          }
+          await shell.openExternal(url);
+        },
         onTakeoverRequired: (_taskId, kind) => {
           // Main-process desktop reminder for human login/captcha takeover (S05-02).
           try {

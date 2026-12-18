@@ -1,0 +1,356 @@
+"""DiscoveryService: unified read-only job search across mainstream recruitment sources.
+
+Search results are normalized into ``JobCard`` dicts, deduplicated and persisted into the
+local ``jobs`` registry (``source='discovery:<source_id>'``) so discovered jobs join the
+local job library used by recommendations and application lists. No application is ever
+created, filled or submitted by discovery; the UI only opens official links externally.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import quote_plus
+
+from backend.app.config import AppConfig
+from backend.app.discovery.catalog import (
+    DiscoverySource,
+    build_catalog,
+    default_search_source_ids,
+)
+from backend.app.discovery.collectors import (
+    CollectOutcome,
+    LoginBrowserCollector,
+    PublicHttpCollector,
+)
+from backend.app.discovery.extract import RawJobCard, clean_text
+from backend.app.domain.exceptions import ApplyAgentError, PolicyDeniedError
+from backend.app.policy.redaction import RedactionGuard
+from backend.app.registry.service import CompanyRegistryService, normalize_apply_url
+
+_SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_WS_RE = re.compile(r"\s+")
+_DISCOVERY_SOURCE_PREFIX = "discovery:"
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _card_id(apply_url: str) -> str:
+    digest = hashlib.sha1(apply_url.encode("utf-8")).hexdigest()[:12]
+    return f"disc-{digest}"
+
+
+class DiscoveryService:
+    """Read-only job discovery service backed by the local SQLite job registry."""
+
+    def __init__(
+        self,
+        *,
+        registry: CompanyRegistryService,
+        redaction: RedactionGuard,
+        config: AppConfig,
+        allow_loopback: bool = False,
+        sources: list[DiscoverySource] | None = None,
+        http_collector: PublicHttpCollector | None = None,
+        browser_collector: LoginBrowserCollector | None = None,
+    ) -> None:
+        self._registry = registry
+        self._redaction = redaction
+        self._config = config
+        self._allow_loopback = allow_loopback
+        self._sources = list(sources) if sources is not None else build_catalog(config)
+        self._sources_by_id = {s.id: s for s in self._sources}
+        self._default_ids = default_search_source_ids(self._sources)
+        self._http = http_collector or PublicHttpCollector(
+            timeout_s=config.discovery_http_timeout_seconds,
+            allow_loopback=allow_loopback,
+        )
+        self._browser = browser_collector or LoginBrowserCollector(
+            config=config,
+            headless=config.discovery_browser_headless,
+            wait_ms=config.discovery_browser_wait_ms,
+            allow_loopback=allow_loopback,
+        )
+        self._min_interval = config.discovery_min_interval_seconds
+        self._last_run_at: dict[str, float] = {}
+        self._search_lock = threading.Lock()
+
+    # --- public API ---
+
+    def list_sources(self) -> list[dict[str, Any]]:
+        defaults = set(self._default_ids)
+        items: list[dict[str, Any]] = []
+        for source in self._sources:
+            payload = source.to_public_dict()
+            payload["default_selected"] = source.id in defaults
+            items.append(payload)
+        return items
+
+    def search(
+        self,
+        *,
+        keyword: str = "",
+        city: str = "",
+        source_ids: list[str] | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        kw = self._clean_query(keyword, 60)
+        ct = self._clean_query(city, 40)
+        if not kw and not ct:
+            raise ApplyAgentError(
+                code="INVALID_INPUT",
+                safe_message="请输入岗位关键词或城市",
+                retryable=False,
+            )
+        lim = max(1, min(50, int(limit)))
+        selected = self._resolve_sources(source_ids)
+
+        with self._search_lock:
+            outcomes: dict[str, CollectOutcome] = {}
+            http_sources = [s for s in selected if s.searchable and s.access_mode == "http"]
+            browser_sources = [
+                s for s in selected if s.searchable and s.access_mode == "browser"
+            ]
+            manual_sources = [s for s in selected if not s.searchable]
+
+            for src in manual_sources:
+                outcomes[src.id] = CollectOutcome(
+                    "manual",
+                    "该渠道暂无统一搜索入口：请点击渠道名称打开官网自行搜索，或在「企业岗位」维护企业官网入口",
+                )
+
+            if http_sources:
+
+                def _run_http(src: DiscoverySource) -> tuple[str, CollectOutcome]:
+                    url = self._build_url(src, kw, ct)
+                    self._respect_rate_limit(src.id)
+                    return src.id, self._http.collect(src, url, limit=lim)
+
+                with ThreadPoolExecutor(max_workers=min(4, len(http_sources))) as pool:
+                    for source_id, outcome in pool.map(_run_http, http_sources):
+                        outcomes[source_id] = outcome
+
+            for src in browser_sources:
+                url = self._build_url(src, kw, ct)
+                self._respect_rate_limit(src.id)
+                try:
+                    outcomes[src.id] = self._browser.collect(src, url, limit=lim)
+                except Exception:
+                    outcomes[src.id] = CollectOutcome(
+                        "error", "只读浏览器检索失败（窗口可能已关闭或站点访问受限）"
+                    )
+
+            source_results: list[dict[str, Any]] = []
+            cards: list[dict[str, Any]] = []
+            seen_urls: set[str] = set()
+            saved_new = 0
+            for src in selected:
+                outcome = outcomes.get(src.id) or CollectOutcome("error", "未执行检索")
+                count = 0
+                if outcome.status == "ok":
+                    for raw_card in outcome.cards:
+                        if len(cards) >= lim:
+                            break
+                        card = self._normalize_card(src, raw_card, seen_urls)
+                        if card is None:
+                            continue
+                        seen_urls.add(card["_url_key"])
+                        imported = self._import_card(src, card)
+                        if imported is not None:
+                            job_id, observed_at, is_existing = imported
+                            if not is_existing:
+                                saved_new += 1
+                            card["job_id"] = job_id
+                            card["observed_at"] = observed_at
+                        card.pop("_url_key", None)
+                        cards.append(card)
+                        count += 1
+                status = outcome.status
+                message = outcome.message
+                if status == "ok" and count == 0:
+                    status = "empty"
+                    if outcome.cards:
+                        message = "岗位与其它渠道或已展示结果重复，已合并去重"
+                    else:
+                        message = "未获取到可展示的岗位结果"
+                source_results.append(
+                    {
+                        "source_id": src.id,
+                        "source_name": src.name,
+                        "group": src.group,
+                        "status": status,
+                        "message": self._redaction.sanitize_text(message)[:300],
+                        "count": count,
+                    }
+                )
+            return {
+                "query": {"keyword": kw, "city": ct},
+                "items": cards,
+                "sources": source_results,
+                "total": len(cards),
+                "saved_count": saved_new,
+                "generated_at": _iso_now(),
+            }
+
+    def list_saved_jobs(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        lim = max(1, min(100, int(limit)))
+        rows = self._registry.list_jobs_by_source_prefix(
+            _DISCOVERY_SOURCE_PREFIX, limit=lim
+        )
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            source_id = (
+                row.source[len(_DISCOVERY_SOURCE_PREFIX) :]
+                if row.source.startswith(_DISCOVERY_SOURCE_PREFIX)
+                else row.source
+            )
+            source = self._sources_by_id.get(source_id)
+            items.append(
+                {
+                    "id": _card_id(row.apply_url),
+                    "source_id": source_id,
+                    "source_name": source.name if source else source_id,
+                    "source_group": source.group if source else "public",
+                    "company_name": row.company_name,
+                    "title": row.title,
+                    "location": row.location,
+                    "batch_name": row.batch_name,
+                    "external_id": row.external_id,
+                    "apply_url": row.apply_url,
+                    "job_id": row.id,
+                    "login_required": bool(
+                        source and source.login_requirement == "required"
+                    ),
+                    "observed_at": row.observed_at,
+                }
+            )
+        return items
+
+    def close(self) -> None:
+        close_fn = getattr(self._browser, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
+
+    # --- internals ---
+
+    @staticmethod
+    def _clean_query(value: str, max_len: int) -> str:
+        cleaned = _CONTROL_RE.sub(" ", value or "")
+        cleaned = _WS_RE.sub(" ", cleaned).strip()
+        return cleaned[:max_len]
+
+    @staticmethod
+    def _build_url(source: DiscoverySource, keyword: str, city: str) -> str:
+        template = source.search_url_template or ""
+        try:
+            return template.format(keyword=quote_plus(keyword), city=quote_plus(city))
+        except (KeyError, IndexError, ValueError):
+            return template
+
+    def _resolve_sources(self, source_ids: list[str] | None) -> list[DiscoverySource]:
+        if source_ids:
+            if len(source_ids) > 20:
+                raise ApplyAgentError(
+                    code="INVALID_INPUT",
+                    safe_message="一次最多选择 20 个检索渠道",
+                    retryable=False,
+                )
+            resolved: list[DiscoverySource] = []
+            seen: set[str] = set()
+            for raw_id in source_ids:
+                sid = (raw_id or "").strip() if isinstance(raw_id, str) else ""
+                if not _SOURCE_ID_RE.fullmatch(sid) or sid not in self._sources_by_id:
+                    raise ApplyAgentError(
+                        code="INVALID_INPUT",
+                        safe_message=f"未知的检索渠道：{sid[:40]}",
+                        retryable=False,
+                    )
+                if sid in seen:
+                    continue
+                seen.add(sid)
+                resolved.append(self._sources_by_id[sid])
+            return resolved
+        return [
+            self._sources_by_id[sid]
+            for sid in self._default_ids
+            if sid in self._sources_by_id
+        ]
+
+    def _respect_rate_limit(self, source_id: str) -> None:
+        if self._min_interval <= 0:
+            self._last_run_at[source_id] = time.monotonic()
+            return
+        last = self._last_run_at.get(source_id)
+        now = time.monotonic()
+        if last is not None:
+            wait = self._min_interval - (now - last)
+            if wait > 0:
+                time.sleep(min(wait, self._min_interval))
+        self._last_run_at[source_id] = time.monotonic()
+
+    def _normalize_card(
+        self,
+        source: DiscoverySource,
+        raw: RawJobCard,
+        seen: set[str],
+    ) -> dict[str, Any] | None:
+        title = clean_text(raw.title, 200)
+        if not title:
+            return None
+        try:
+            _, normalized_url = normalize_apply_url(
+                raw.apply_url, allow_loopback=self._allow_loopback
+            )
+        except (PolicyDeniedError, ApplyAgentError):
+            return None
+        if len(normalized_url) > 2048 or normalized_url in seen:
+            return None
+        company = clean_text(raw.company_name, 200) or "企业待确认"
+        location = clean_text(raw.location, 120)
+        batch = clean_text(raw.batch_name, 120)
+        external_id = clean_text(raw.external_id, 120)
+        return {
+            "id": _card_id(normalized_url),
+            "source_id": source.id,
+            "source_name": source.name,
+            "source_group": source.group,
+            "company_name": company,
+            "title": title,
+            "location": location or None,
+            "batch_name": batch or None,
+            "external_id": external_id or None,
+            "apply_url": normalized_url,
+            "job_id": None,
+            "login_required": source.login_requirement == "required",
+            "observed_at": "",
+            "_url_key": normalized_url,
+        }
+
+    def _import_card(
+        self, source: DiscoverySource, card: dict[str, Any]
+    ) -> tuple[str, str, bool] | None:
+        try:
+            res = self._registry.import_job(
+                company_name=card["company_name"],
+                title=card["title"],
+                apply_url=card["apply_url"],
+                external_id=card["external_id"],
+                batch_name=card["batch_name"],
+                location=card["location"],
+                source=f"{_DISCOVERY_SOURCE_PREFIX}{source.id}",
+                allow_loopback=self._allow_loopback,
+            )
+        except (ApplyAgentError, PolicyDeniedError):
+            return None
+        return res.job.id, res.job.observed_at, res.is_existing_job

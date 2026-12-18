@@ -231,7 +231,12 @@ export class LocalRuntimeManager {
       '--app-data-dir',
       this.dataDir,
     ];
-    if (localMock) args.push('--allow-loopback-jobs');
+    if (localMock) {
+      args.push('--allow-loopback-jobs');
+      if (this.mockPort) {
+        args.push('--discovery-mock-base-url', `http://127.0.0.1:${this.mockPort}`);
+      }
+    }
     if (process.env.APPLYAGENT_REAL_SITE_PILOT === '1') args.push('--real-site-pilot');
     if (process.env.APPLYAGENT_HEADED === '1') args.push('--headed');
     const maxConcurrent = (process.env.APPLYAGENT_MAX_CONCURRENT_TASKS ?? '').trim();

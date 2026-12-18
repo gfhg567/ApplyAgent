@@ -10,6 +10,7 @@ import {
   OrderedListOutlined,
   ProjectOutlined,
   RobotOutlined,
+  SearchOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
 import type { ReactNode } from 'react';
@@ -47,6 +48,7 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
   {
     label: '发现与记录',
     items: [
+      { key: 'discovery', label: '找工作', icon: <SearchOutlined /> },
       { key: 'companies', label: '企业岗位', icon: <BankOutlined /> },
       { key: 'applications', label: '投递记录', icon: <AuditOutlined /> },
     ],

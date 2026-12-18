@@ -22,6 +22,10 @@ function createHarness(
   overrideRequest?: (method: string, path: string) => Promise<unknown>,
   onTakeoverRequired?: (taskId: string, kind: 'login' | 'captcha') => void,
   overrideOpenStream?: (path: string, opts: { signal: AbortSignal }) => Promise<Response>,
+  extra?: {
+    openExternal?: (url: string) => Promise<void> | void;
+    mode?: 'production' | 'local-mock';
+  },
 ) {
   const handlers = new Map<string, Handler>();
   const calls: RecordedCall[] = [];
@@ -48,7 +52,7 @@ function createHarness(
   };
   const env: AppEnvironment = {
     appVersion: '0.4.0',
-    mode: 'local-mock',
+    mode: extra?.mode ?? 'local-mock',
     mockAtsBaseUrl: 'http://127.0.0.1:9',
   };
   const registration = registerIpcHandlers({
@@ -58,6 +62,7 @@ function createHarness(
     maxUploadBytes: 5 * 1024 * 1024,
     getWindow: () => null,
     onTakeoverRequired,
+    openExternal: extra?.openExternal,
   });
   const invoke = async (channel: string, ...args: unknown[]): Promise<ApiEnvelope> => {
     const listener = handlers.get(channel);
@@ -90,7 +95,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(66);
+    expect(channels).toHaveLength(70);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -1126,6 +1131,155 @@ describe('IPC valid request mapping and envelope hygiene', () => {
       opts: { query: { limit: 5 } },
     });
     h.registration.dispose();
+  });
+
+  it('validates job-discovery search inputs and maps to fixed backend routes', async () => {
+    const h = createHarness();
+    for (const bad of [
+      null,
+      undefined,
+      [],
+      {},
+      { keyword: '', city: '' },
+      { keyword: '   ', city: '  ' },
+      { keyword: 'x'.repeat(61) },
+      { keyword: '后端', city: 'y'.repeat(41) },
+      { keyword: 123 },
+      { keyword: '后端', source_ids: 'mock-ats' },
+      { keyword: '后端', source_ids: [] },
+      { keyword: '后端', source_ids: Array.from({ length: 21 }, (_, i) => `src-${i}`) },
+      { keyword: '后端', source_ids: ['../evil'] },
+      { keyword: '后端', source_ids: ['UPPER'] },
+      { keyword: '后端', source_ids: ['mock-ats', 'mock-ats'] },
+      { keyword: '后端', source_ids: [123] },
+      { keyword: '后端', limit: 0 },
+      { keyword: '后端', limit: 51 },
+      { keyword: '后端', limit: 1.5 },
+      { keyword: '后端', limit: '10' },
+    ]) {
+      await expectInvalid(h, IPC.discoverySearch, bad);
+    }
+    for (const bad of [
+      { limit: 0 },
+      { limit: 101 },
+      { limit: 1.5 },
+      { limit: '10' },
+      'not-an-object',
+    ]) {
+      await expectInvalid(h, IPC.discoveryListJobs, bad);
+    }
+    expect(h.calls).toHaveLength(0);
+
+    await h.invoke(IPC.discoveryListSources);
+    expect(h.calls.at(-1)).toMatchObject({ method: 'GET', path: '/api/v1/discovery/sources' });
+
+    await h.invoke(IPC.discoveryListJobs, { limit: 30, evil_extra: 'x' });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/discovery/jobs',
+      opts: { query: { limit: 30 } },
+    });
+
+    await h.invoke(IPC.discoverySearch, {
+      keyword: '  后端  ',
+      city: ' 深圳 ',
+      source_ids: ['mock-ats', 'boss'],
+      limit: 25,
+      evil_extra: 'x',
+    });
+    const searchCall = h.calls.at(-1);
+    expect(searchCall).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/discovery/search',
+      opts: {
+        timeoutMs: 45000,
+        body: {
+          keyword: '后端',
+          city: '深圳',
+          source_ids: ['mock-ats', 'boss'],
+          limit: 25,
+        },
+      },
+    });
+    expect(JSON.stringify(searchCall)).not.toContain('evil_extra');
+
+    // Keyword-only and city-only searches are valid (empty optional fields allowed).
+    await h.invoke(IPC.discoverySearch, { keyword: '后端' });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/discovery/search',
+      opts: { body: { keyword: '后端', city: '' } },
+    });
+    await h.invoke(IPC.discoverySearch, { city: '深圳', limit: 12 });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/discovery/search',
+      opts: { body: { keyword: '', city: '深圳', limit: 12 } },
+    });
+    h.registration.dispose();
+  });
+
+  it('validates external links strictly and allows loopback only in local-mock mode', async () => {
+    const opened: string[] = [];
+    const local = createHarness(undefined, undefined, undefined, {
+      openExternal: (url) => {
+        opened.push(url);
+      },
+    });
+    for (const bad of [
+      null,
+      undefined,
+      123,
+      'short',
+      'ftp://example.com/jobs/1',
+      'javascript:alert(1)',
+      'file:///C:/Windows/win.ini',
+      'https://user:pass@example.com/jobs/1',
+      `https://example.com/${'a'.repeat(2100)}`,
+      'data:text/html,<script>alert(1)</script>',
+      'https://example.com/evil\nhttps://other.example',
+    ]) {
+      await expectInvalid(local, IPC.shellOpenExternal, bad);
+    }
+    expect(opened).toHaveLength(0);
+
+    // Local-mock mode permits loopback mock job links only.
+    const mockLink = 'http://127.0.0.1:18080/discovery/jobs/mock-backend';
+    const mockRes = await local.invoke(IPC.shellOpenExternal, mockLink);
+    expect(mockRes).toMatchObject({
+      ok: true,
+      status: 200,
+      data: { url: mockLink, opened: true },
+    });
+    expect(opened).toEqual([mockLink]);
+
+    const prodOpened: string[] = [];
+    const prod = createHarness(undefined, undefined, undefined, {
+      mode: 'production',
+      openExternal: (url) => {
+        prodOpened.push(url);
+      },
+    });
+    for (const privateUrl of [
+      'http://localhost:18080/discovery/jobs/1',
+      'http://127.0.0.1:18080/discovery/jobs/1',
+      'http://10.0.0.5/jobs/1',
+      'http://172.16.3.4/jobs/1',
+      'http://192.168.1.10/jobs/1',
+      'http://169.254.169.254/latest/meta-data',
+      'http://[::1]:8080/jobs/1',
+    ]) {
+      await expectInvalid(prod, IPC.shellOpenExternal, privateUrl);
+    }
+    await prod.invoke(IPC.shellOpenExternal, 'https://careers.example.com/jobs/1001');
+    expect(prodOpened).toEqual(['https://careers.example.com/jobs/1001']);
+    const res = await prod.invoke(IPC.shellOpenExternal, 'https://careers.example.com/jobs/1001');
+    expect(res).toMatchObject({
+      ok: true,
+      data: { url: 'https://careers.example.com/jobs/1001', opened: true },
+    });
+    local.registration.dispose();
+    prod.registration.dispose();
   });
 
   it('wraps unexpected client failures without leaking tokens or raw errors', async () => {
