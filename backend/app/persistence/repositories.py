@@ -1653,6 +1653,80 @@ class ApplicationListStore:
             ).fetchone()
             return ApplicationListRecord.from_row(list_row), created_items
 
+    def append_items(
+        self,
+        list_id: str,
+        *,
+        expected_revision: int,
+        items: list[dict[str, Any]],
+    ) -> ApplicationListRecord:
+        """Append new items after existing positions and bump the list revision."""
+        now = _iso_now()
+        with self._db.transaction(immediate=True) as con:
+            row = con.execute(
+                "SELECT * FROM application_lists WHERE id = ?;", (list_id,)
+            ).fetchone()
+            if row is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message="投递清单不存在或已被删除",
+                )
+            current = ApplicationListRecord.from_row(row)
+            if current.revision != expected_revision:
+                raise RevisionConflictError(
+                    f"Expected revision {expected_revision}, got {current.revision}"
+                )
+            position_row = con.execute(
+                "SELECT COALESCE(MAX(position), 0) AS max_pos"
+                " FROM application_list_items WHERE list_id = ?;",
+                (list_id,),
+            ).fetchone()
+            next_position = int(position_row["max_pos"])
+            for payload in items:
+                next_position += 1
+                item_id = f"aitem-{uuid.uuid4().hex[:12]}"
+                con.execute(
+                    """
+                    INSERT INTO application_list_items (
+                        id, list_id, position, apply_url, job_ref, task_id,
+                        resume_version_id, company_name, title, batch_name, external_id,
+                        state, error_code, error_message, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        item_id,
+                        list_id,
+                        next_position,
+                        payload["apply_url"],
+                        payload.get("job_ref"),
+                        payload.get("task_id"),
+                        payload.get("resume_version_id"),
+                        payload["company_name"],
+                        payload["title"],
+                        payload.get("batch_name"),
+                        payload.get("external_id"),
+                        payload.get("state", "invalid"),
+                        payload.get("error_code"),
+                        payload.get("error_message"),
+                        now,
+                        now,
+                    ),
+                )
+            cur = con.execute(
+                """
+                UPDATE application_lists
+                SET revision = revision + 1, updated_at = ?
+                WHERE id = ? AND revision = ?;
+                """,
+                (now, list_id, expected_revision),
+            )
+            if cur.rowcount != 1:
+                raise RevisionConflictError("Concurrent revision update on application list")
+            updated = con.execute(
+                "SELECT * FROM application_lists WHERE id = ?;", (list_id,)
+            ).fetchone()
+            return ApplicationListRecord.from_row(updated)
+
     def get_list(self, list_id: str) -> ApplicationListRecord:
         with self._db.read_connection() as con:
             row = con.execute(

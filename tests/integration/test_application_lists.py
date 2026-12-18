@@ -1178,3 +1178,133 @@ def test_list_control_revision_conflicts_and_not_found(tmp_path: Path) -> None:
         )
         assert foreign_skip.status_code == 404
         assert foreign_skip.json()["error"]["code"] == "RESOURCE_NOT_FOUND"
+
+
+def test_append_items_from_discovery_preserves_order_and_checks_revision(tmp_path: Path) -> None:
+    runtime = _make_runtime(tmp_path, None, allow_loopback=True)
+    with TestClient(create_app(runtime, allow_testserver_host=True)) as client:
+        headers = _headers(runtime)
+        created = client.post(
+            "/api/v1/application-lists",
+            headers=headers,
+            json={"name": "校招清单", "items": _items_for_urls(["1"])},
+        )
+        assert created.status_code == 201
+        list_id = created.json()["list_id"]
+        assert created.json()["revision"] == 0
+
+        appended = client.post(
+            f"/api/v1/application-lists/{list_id}/items",
+            headers=headers,
+            json={
+                "expected_revision": 0,
+                "site_authorized": False,
+                "auto_start": False,
+                "items": [
+                    {
+                        "apply_url": f"{_BASE}/apply/2",
+                        "company_name": "星海科技",
+                        "title": "前端工程师",
+                        "batch_name": "2027 春招",
+                        "external_id": "job-2",
+                    },
+                    {
+                        "apply_url": f"{_BASE}/apply/3",
+                        "company_name": "星海科技",
+                        "title": "测试工程师",
+                    },
+                ],
+            },
+        )
+        assert appended.status_code == 201, appended.text
+        detail = appended.json()
+        assert detail["total_count"] == 3
+        assert detail["revision"] == 1
+        assert [it["position"] for it in detail["items"]] == [1, 2, 3]
+        assert [it["title"] for it in detail["items"]] == [
+            "后端工程师 1",
+            "前端工程师",
+            "测试工程师",
+        ]
+        assert detail["items"][1]["task_id"] is not None
+        assert detail["items"][2]["task_id"] is not None
+
+        stale = client.post(
+            f"/api/v1/application-lists/{list_id}/items",
+            headers=headers,
+            json={
+                "expected_revision": 0,
+                "site_authorized": False,
+                "auto_start": False,
+                "items": [{"apply_url": f"{_BASE}/apply/4", "title": "算法工程师"}],
+            },
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "VERSION_CONFLICT"
+
+        runtime.list_store.update_list(
+            list_id, expected_revision=1, status="completed"
+        )
+        completed = client.post(
+            f"/api/v1/application-lists/{list_id}/items",
+            headers=headers,
+            json={
+                "expected_revision": 2,
+                "site_authorized": False,
+                "auto_start": False,
+                "items": [{"apply_url": f"{_BASE}/apply/4", "title": "算法工程师"}],
+            },
+        )
+        assert completed.status_code == 409
+        assert completed.json()["error"]["code"] == "STATE_CONFLICT"
+
+
+def test_append_items_requires_site_authorization_for_remote_origin(tmp_path: Path) -> None:
+    runtime = _make_runtime(
+        tmp_path, None, real_site_pilot=True, allow_loopback=False
+    )
+    with TestClient(create_app(runtime, allow_testserver_host=True)) as client:
+        headers = _headers(runtime)
+        created = client.post(
+            "/api/v1/application-lists",
+            headers=headers,
+            json={"items": [{"apply_url": "https://jobs.example.com/apply/1"}]},
+        )
+        assert created.status_code == 403
+        assert created.json()["error"]["code"] == "POLICY_DENIED"
+
+        # Authorized creation then unauthorized append of a new origin is rejected.
+        first = client.post(
+            "/api/v1/application-lists",
+            headers=headers,
+            json={
+                "site_authorized": True,
+                "items": [{"apply_url": "https://jobs.example.com/apply/1"}],
+            },
+        )
+        assert first.status_code == 201, first.text
+        list_id = first.json()["list_id"]
+        denied = client.post(
+            f"/api/v1/application-lists/{list_id}/items",
+            headers=headers,
+            json={
+                "expected_revision": 0,
+                "site_authorized": False,
+                "auto_start": False,
+                "items": [{"apply_url": "https://other.example.com/apply/2"}],
+            },
+        )
+        assert denied.status_code == 403
+        assert denied.json()["error"]["code"] == "POLICY_DENIED"
+        approved = client.post(
+            f"/api/v1/application-lists/{list_id}/items",
+            headers=headers,
+            json={
+                "expected_revision": 0,
+                "site_authorized": True,
+                "auto_start": False,
+                "items": [{"apply_url": "https://other.example.com/apply/2"}],
+            },
+        )
+        assert approved.status_code == 201, approved.text
+        assert approved.json()["total_count"] == 2

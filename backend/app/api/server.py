@@ -28,6 +28,7 @@ from backend.app.api.runtime import (
     sms_controls_meta,
 )
 from backend.app.api.schemas import (
+    ApplicationListAppendRequest,
     ApplicationListCreateRequest,
     ApplicationListReorderRequest,
     AuthorizedSiteRevokeRequest,
@@ -1401,6 +1402,16 @@ def create_app(
         }
 
     # --- Application Lists (投递清单批量导入、调度与控制) ---
+
+    @app.post("/api/v1/application-lists/{list_id}/items", status_code=201)
+    def append_application_list_items(list_id: str, req: ApplicationListAppendRequest):
+        return runtime.application_lists.append_items(
+            list_id,
+            items=[item.model_dump() for item in req.items],
+            expected_revision=req.expected_revision,
+            site_authorized=req.site_authorized,
+            auto_start=req.auto_start,
+        )
 
     @app.post("/api/v1/application-lists", status_code=201)
     def create_application_list(req: ApplicationListCreateRequest):

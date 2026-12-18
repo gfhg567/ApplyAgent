@@ -95,7 +95,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(70);
+    expect(channels).toHaveLength(71);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }

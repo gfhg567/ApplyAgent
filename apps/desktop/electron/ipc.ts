@@ -151,6 +151,26 @@ function parseApplicationListCreate(raw: unknown): Record<string, unknown> {
   };
 }
 
+function parseApplicationListAppend(raw: unknown): Record<string, unknown> {
+  const r = V.assertRecord(raw, 'application list append input');
+  const rawItems = r.items;
+  if (!Array.isArray(rawItems)) {
+    throw new V.BridgeValidationError('items must be an array');
+  }
+  if (rawItems.length < 1 || rawItems.length > MAX_APPLICATION_LIST_ITEMS) {
+    throw new V.BridgeValidationError('items length out of range');
+  }
+  return {
+    expected_revision: V.assertInt(r.expected_revision, 'expected_revision', {
+      min: 0,
+      max: MAX_REVISION,
+    }),
+    site_authorized: V.assertBoolean(r.site_authorized, 'site_authorized'),
+    auto_start: V.assertBoolean(r.auto_start, 'auto_start'),
+    items: rawItems.map((entry, index) => parseApplicationListItemCreate(entry, index)),
+  };
+}
+
 function parseApplicationListItemIds(raw: unknown): string[] {
   if (!Array.isArray(raw)) {
     throw new V.BridgeValidationError('item_ids must be an array');
@@ -1158,6 +1178,15 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
         body: parseApplicationListCreate(raw),
       }),
     ),
+  );
+
+  handle(IPC.applicationListsAppendItems, (_e, rawId, rawInput) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'listId');
+      return client.request('POST', `/api/v1/application-lists/${pathId(id)}/items`, {
+        body: parseApplicationListAppend(rawInput),
+      });
+    }),
   );
 
   for (const [channel, action] of [

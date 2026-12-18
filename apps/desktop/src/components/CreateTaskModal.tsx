@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, Checkbox, Form, Input, Modal, Select, Space, Tag } from 'antd';
 import { useQueryClient } from '@tanstack/react-query';
 import type { CreateTaskInput, FormType, LLMSettings } from '../../shared/protocol';
@@ -70,14 +70,22 @@ function describeAiStatus(settings: LLMSettings | undefined): string {
     : '混合模式尚未配置可用模型，请到「模型设置」检查。';
 }
 
+export interface CreateTaskPrefill {
+  apply_url: string;
+  company_name?: string;
+  title?: string;
+}
+
 export function CreateTaskModal({
   open,
   onClose,
   onCreated,
+  initialValues,
 }: {
   open: boolean;
   onClose: () => void;
   onCreated: (taskId: string) => void;
+  initialValues?: CreateTaskPrefill;
 }) {
   const { message } = App.useApp();
   const [form] = Form.useForm<CreateTaskFormValues>();
@@ -113,6 +121,24 @@ export function CreateTaskModal({
       (sitesQuery.data?.items ?? []).some((site) => site.origin === derivedOrigin),
   );
   const aiStatusText = describeAiStatus(llmQuery.data);
+
+  useEffect(() => {
+    if (!open) return;
+    setDuplicate(null);
+    setErrorText(null);
+    setRiskConfirmed(false);
+    attemptRef.current = null;
+    lastValuesRef.current = null;
+    if (initialValues) {
+      form.setFieldsValue({
+        apply_url: initialValues.apply_url,
+        company_name: initialValues.company_name || '未知企业',
+        title: initialValues.title || '校招岗位',
+        form_type: 'standard',
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialValues?.apply_url]);
 
   const applyDemoForm = (item: (typeof DEMO_FORMS)[number]) => {
     if (!demoBase) return;

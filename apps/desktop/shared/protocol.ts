@@ -700,6 +700,13 @@ export interface CreateApplicationListInput {
   items: ApplicationListCreateItemInput[];
 }
 
+export interface AppendApplicationListItemsInput {
+  expected_revision: number;
+  site_authorized: boolean;
+  auto_start: boolean;
+  items: ApplicationListCreateItemInput[];
+}
+
 export interface ApplicationListListParams {
   limit?: number;
 }
@@ -1052,6 +1059,10 @@ export interface ApplyAgentBridge {
   createApplicationList(
     input: CreateApplicationListInput,
   ): Promise<ApiResult<ApplicationListDetail>>;
+  appendApplicationListItems(
+    listId: string,
+    input: AppendApplicationListItemsInput,
+  ): Promise<ApiResult<ApplicationListDetail>>;
   startApplicationList(
     listId: string,
     input: ExpectedRevisionInput,
@@ -1150,6 +1161,7 @@ export const IPC = {
   applicationListsList: 'ag:applicationLists.list',
   applicationListsGet: 'ag:applicationLists.get',
   applicationListsCreate: 'ag:applicationLists.create',
+  applicationListsAppendItems: 'ag:applicationLists.appendItems',
   applicationListsStart: 'ag:applicationLists.start',
   applicationListsPause: 'ag:applicationLists.pause',
   applicationListsSkipItem: 'ag:applicationLists.skipItem',

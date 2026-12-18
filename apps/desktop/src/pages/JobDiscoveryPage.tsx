@@ -1,6 +1,25 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, App, Button, Empty, Input, Select, Skeleton, Tabs, Tag, Tooltip } from 'antd';
-import { ExportOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  Alert,
+  App,
+  Button,
+  Checkbox,
+  Empty,
+  Input,
+  Select,
+  Skeleton,
+  Space,
+  Tabs,
+  Tag,
+  Tooltip,
+} from 'antd';
+import {
+  ExportOutlined,
+  OrderedListOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  SendOutlined,
+} from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
   DiscoveryJobCard,
@@ -10,8 +29,12 @@ import type {
   DiscoverySourceStatus,
 } from '../../shared/protocol';
 import { PageHeader } from '../components/PageHeader';
+import { AddToApplicationListModal } from '../components/AddToApplicationListModal';
+import { CreateTaskModal } from '../components/CreateTaskModal';
 import { ApiClientError, describeApiError, getBridge } from '../api/bridge';
 import { useDiscoveredJobs, useDiscoverySources } from '../api/hooks';
+import { useFocusTask } from '../state/focusTask';
+import { navigate } from '../state/route';
 import { formatDateTime } from '../utils/format';
 
 const GROUP_ORDER: DiscoverySourceGroup[] = ['public', 'login', 'ats'];
@@ -35,6 +58,7 @@ const STATUS_META: Record<DiscoverySourceStatus, { label: string; color?: string
 export function JobDiscoveryPage() {
   const { message } = App.useApp();
   const qc = useQueryClient();
+  const { setFocusTaskId } = useFocusTask();
   const sourcesQuery = useDiscoverySources();
   const savedQuery = useDiscoveredJobs(200);
 
@@ -46,9 +70,32 @@ export function JobDiscoveryPage() {
   const [result, setResult] = useState<DiscoverySearchResult | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'results' | 'saved'>('results');
+  const [selectedUrls, setSelectedUrls] = useState<string[]>([]);
+  const [listTarget, setListTarget] = useState<DiscoveryJobCard[] | null>(null);
+  const [taskTarget, setTaskTarget] = useState<DiscoveryJobCard | null>(null);
 
   const sources = useMemo(() => sourcesQuery.data?.items ?? [], [sourcesQuery.data]);
   const savedItems = useMemo(() => savedQuery.data?.items ?? [], [savedQuery.data]);
+  const cardsByUrl = useMemo(() => {
+    const map = new Map<string, DiscoveryJobCard>();
+    for (const card of savedItems) map.set(card.apply_url, card);
+    for (const card of result?.items ?? []) map.set(card.apply_url, card);
+    return map;
+  }, [savedItems, result]);
+  const selectedCards = useMemo(
+    () =>
+      selectedUrls
+        .map((url) => cardsByUrl.get(url))
+        .filter((card): card is DiscoveryJobCard => Boolean(card)),
+    [selectedUrls, cardsByUrl],
+  );
+
+  const toggleSelected = (url: string, checked: boolean) => {
+    setSelectedUrls((prev) => {
+      if (checked) return prev.includes(url) ? prev : [...prev, url];
+      return prev.filter((item) => item !== url);
+    });
+  };
 
   // Default channels come from backend metadata (public HTTP channels; mock-only in demo mode).
   useEffect(() => {
@@ -85,6 +132,7 @@ export function JobDiscoveryPage() {
     if (searching) return;
     setSearching(true);
     setErrorText(null);
+    setSelectedUrls([]);
     try {
       const chosen = selectedIds && selectedIds.length > 0 ? selectedIds : undefined;
       const res = await getBridge().searchDiscoveryJobs({
@@ -127,6 +175,10 @@ export function JobDiscoveryPage() {
 
   const renderCard = (card: DiscoveryJobCard) => (
     <div className="ag-disc-card" key={card.id}>
+      <Checkbox
+        checked={selectedUrls.includes(card.apply_url)}
+        onChange={(event) => toggleSelected(card.apply_url, event.target.checked)}
+      />
       <div className="ag-disc-main">
         <div className="ag-disc-title">
           <span>{card.title}</span>
@@ -151,18 +203,88 @@ export function JobDiscoveryPage() {
           {card.observed_at ? <span>{formatDateTime(card.observed_at)}</span> : null}
         </div>
       </div>
-      <div className="ag-disc-actions">
+      <Space size={6} className="ag-disc-actions">
         <Button
           size="small"
-          type="primary"
           icon={<ExportOutlined />}
           onClick={() => void openLink(card.apply_url)}
         >
           查看
         </Button>
-      </div>
+        <Button
+          size="small"
+          icon={<OrderedListOutlined />}
+          onClick={() => setListTarget([card])}
+        >
+          加入清单
+        </Button>
+        <Button
+          size="small"
+          type="primary"
+          icon={<SendOutlined />}
+          onClick={() => setTaskTarget(card)}
+        >
+          发起投递
+        </Button>
+      </Space>
     </div>
   );
+
+  const renderCards = (cards: DiscoveryJobCard[], emptyDescription: string) => {
+    if (cards.length === 0) {
+      return (
+        <Empty
+          style={{ padding: '32px 16px' }}
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={emptyDescription}
+        />
+      );
+    }
+    const visibleUrls = cards.map((card) => card.apply_url);
+    const selectedVisibleCount = visibleUrls.filter((url) =>
+      selectedUrls.includes(url),
+    ).length;
+    const allSelected = selectedVisibleCount === visibleUrls.length;
+    const toggleAll = (checked: boolean) => {
+      setSelectedUrls((prev) => {
+        const next = new Set(prev);
+        for (const url of visibleUrls) {
+          if (checked) next.add(url);
+          else next.delete(url);
+        }
+        return Array.from(next);
+      });
+    };
+    return (
+      <>
+        <div className="ag-disc-toolbar">
+          <Checkbox
+            checked={allSelected}
+            indeterminate={selectedVisibleCount > 0 && !allSelected}
+            onChange={(event) => toggleAll(event.target.checked)}
+          >
+            全选本页
+          </Checkbox>
+          <span className="ag-muted">已选 {selectedCards.length} 条</span>
+          <Button
+            size="small"
+            type="primary"
+            icon={<OrderedListOutlined />}
+            disabled={selectedCards.length === 0}
+            onClick={() => setListTarget(selectedCards)}
+          >
+            批量加入投递清单
+          </Button>
+          {selectedCards.length > 0 ? (
+            <Button size="small" type="link" onClick={() => setSelectedUrls([])}>
+              清空选择
+            </Button>
+          ) : null}
+        </div>
+        <div className="ag-disc-list">{cards.map(renderCard)}</div>
+      </>
+    );
+  };
 
   const resultsPanel = (
     <div className="ag-panel ag-table-card">
@@ -228,14 +350,9 @@ export function JobDiscoveryPage() {
             {result.query.keyword ? ` · 关键词「${result.query.keyword}」` : ''}
             {result.query.city ? ` · 城市「${result.query.city}」` : ''}
           </div>
-          {result.items.length === 0 ? (
-            <Empty
-              style={{ padding: '32px 16px' }}
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description="本次检索没有获取到岗位。可查看上方渠道状态，或调整渠道后重试。"
-            />
-          ) : (
-            <div className="ag-disc-list">{result.items.map(renderCard)}</div>
+          {renderCards(
+            result.items,
+            '本次检索没有获取到岗位。可查看上方渠道状态，或调整渠道后重试。',
           )}
         </>
       ) : (
@@ -274,7 +391,7 @@ export function JobDiscoveryPage() {
           <div className="ag-disc-summary">
             本地岗位库共 {savedItems.length} 条已收录网申岗位（按采集时间倒序）
           </div>
-          <div className="ag-disc-list">{savedItems.map(renderCard)}</div>
+          {renderCards(savedItems, '还没有收录岗位。搜索后会自动按官方链接去重收录到本地岗位库。')}
         </>
       )}
     </div>
@@ -284,7 +401,7 @@ export function JobDiscoveryPage() {
     <>
       <PageHeader
         title="找工作"
-        subtitle="汇总主流招聘渠道的网申岗位：点击「查看」直接打开官方岗位链接；只读检索，不代替登录、不自动投递。"
+        subtitle="汇总主流招聘渠道的网申岗位：可直接「加入投递清单」或「发起投递」；只读检索，不代替登录、不自动提交。"
         actions={
           <Button
             icon={<ReloadOutlined />}
@@ -421,6 +538,32 @@ export function JobDiscoveryPage() {
             children: savedPanel,
           },
         ]}
+      />
+
+      <AddToApplicationListModal
+        open={listTarget !== null}
+        jobs={listTarget ?? []}
+        onClose={() => setListTarget(null)}
+        onAdded={() => setSelectedUrls([])}
+      />
+
+      <CreateTaskModal
+        open={taskTarget !== null}
+        initialValues={
+          taskTarget
+            ? {
+                apply_url: taskTarget.apply_url,
+                company_name: taskTarget.company_name,
+                title: taskTarget.title,
+              }
+            : undefined
+        }
+        onClose={() => setTaskTarget(null)}
+        onCreated={(taskId) => {
+          setTaskTarget(null);
+          setFocusTaskId(taskId);
+          navigate(`tasks/${taskId}`);
+        }}
       />
     </>
   );

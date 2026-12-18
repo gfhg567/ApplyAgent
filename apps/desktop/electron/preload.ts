@@ -79,6 +79,7 @@ const CH = {
   applicationListsList: 'ag:applicationLists.list',
   applicationListsGet: 'ag:applicationLists.get',
   applicationListsCreate: 'ag:applicationLists.create',
+  applicationListsAppendItems: 'ag:applicationLists.appendItems',
   applicationListsStart: 'ag:applicationLists.start',
   applicationListsPause: 'ag:applicationLists.pause',
   applicationListsSkipItem: 'ag:applicationLists.skipItem',
@@ -193,6 +194,8 @@ const api: ApplyAgentBridge = {
   listApplicationLists: (params) => invoke(CH.applicationListsList, params ?? {}),
   getApplicationList: (listId) => invoke(CH.applicationListsGet, listId),
   createApplicationList: (input) => invoke(CH.applicationListsCreate, input),
+  appendApplicationListItems: (listId, input) =>
+    invoke(CH.applicationListsAppendItems, listId, input),
   startApplicationList: (listId, input) => invoke(CH.applicationListsStart, listId, input),
   pauseApplicationList: (listId, input) => invoke(CH.applicationListsPause, listId, input),
   skipApplicationListItem: (listId, itemId, input) =>

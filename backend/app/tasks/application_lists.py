@@ -140,6 +140,57 @@ class ApplicationListService:
                 return self.start_list(record.id, expected_revision=record.revision)
             return self._build_detail(record)
 
+    def append_items(
+        self,
+        list_id: str,
+        *,
+        items: list[dict[str, Any]],
+        expected_revision: int,
+        site_authorized: bool = False,
+        auto_start: bool = False,
+    ) -> dict[str, Any]:
+        """Append job items to an existing list (e.g. from discovery results)."""
+        if not items:
+            raise ApplyAgentError(
+                code="INVALID_INPUT", safe_message="请至少选择一个岗位加入清单"
+            )
+        if len(items) > 100:
+            raise ApplyAgentError(
+                code="INVALID_INPUT", safe_message="单次最多添加 100 条岗位链接"
+            )
+        with self._lock:
+            record = self._list_store.get_list(list_id)
+            self._assert_revision(record, expected_revision)
+            if record.status == "completed":
+                raise InvalidStateTransitionError("投递清单已完成，不能继续添加条目")
+            existing_count = len(self._list_store.list_items(list_id))
+            if existing_count + len(items) > 100:
+                raise ApplyAgentError(
+                    code="INVALID_INPUT",
+                    safe_message="单个投递清单最多 100 条岗位，请新建清单后再添加",
+                )
+            for raw in items:
+                url = str(raw.get("apply_url") or "").strip()
+                if not url:
+                    continue
+                try:
+                    origin, _ = normalize_apply_url(
+                        url, allow_loopback=self._allow_loopback
+                    )
+                except ApplyAgentError:
+                    continue
+                self._enforce_site_policy(origin, site_authorized=site_authorized)
+            payloads = [self._process_item(raw) for raw in items]
+            updated = self._list_store.append_items(
+                list_id, expected_revision=expected_revision, items=payloads
+            )
+            if updated.status == "running":
+                self._launch_queued_items_locked(list_id)
+                updated = self._reconcile_status_locked(updated)
+            elif auto_start and updated.status in ("draft", "paused"):
+                return self.start_list(list_id, expected_revision=updated.revision)
+            return self._build_detail(updated)
+
     def list_summaries(self, *, limit: int = 30) -> list[dict[str, Any]]:
         with self._lock:
             records = self._list_store.list_lists(limit=limit)

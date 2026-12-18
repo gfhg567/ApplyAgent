@@ -2074,3 +2074,14 @@ select {
 .ag-disc-actions {
   flex: none;
 }
+.ag-disc-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--ag-border);
+  background: rgba(128, 128, 128, 0.04);
+}
+.ag-disc-toolbar .ag-muted {
+  font-size: 12px;
+}

@@ -170,6 +170,13 @@ class ApplicationListCreateRequest(StrictModel):
     items: list[ApplicationListItemCreateRequest] = Field(min_length=1, max_length=100)
 
 
+class ApplicationListAppendRequest(StrictModel):
+    expected_revision: int = Field(ge=0)
+    site_authorized: bool = False
+    auto_start: bool = False
+    items: list[ApplicationListItemCreateRequest] = Field(min_length=1, max_length=100)
+
+
 class ApplicationListReorderRequest(StrictModel):
     expected_revision: int = Field(ge=0)
     item_ids: list[str] = Field(min_length=1, max_length=100)
