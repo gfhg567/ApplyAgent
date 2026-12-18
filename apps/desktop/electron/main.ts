@@ -227,6 +227,43 @@ if (!app.requestSingleInstanceLock()) {
           }
           await shell.openExternal(url);
         },
+        appDataDir: dataDir,
+        recentLogs: () => runtimeManager?.recentLogs ?? [],
+        dialog: {
+          saveFile: async (defaultFileName, filters) => {
+            const options = { defaultPath: defaultFileName, filters: filters ?? [] };
+            const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+            const res = owner
+              ? await dialog.showSaveDialog(owner, options)
+              : await dialog.showSaveDialog(options);
+            if (res.canceled || !res.filePath) return null;
+            return res.filePath;
+          },
+          openFile: async (filters) => {
+            const options = { properties: ['openFile' as const], filters: filters ?? [] };
+            const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+            const res = owner
+              ? await dialog.showOpenDialog(owner, options)
+              : await dialog.showOpenDialog(options);
+            if (res.canceled || res.filePaths.length === 0) return null;
+            return res.filePaths[0];
+          },
+        },
+        relaunch: async () => {
+          try {
+            ipcRegistration?.dispose();
+            ipcRegistration = null;
+          } catch {
+            // ignore dispose errors during restart
+          }
+          try {
+            await runtimeManager?.stop();
+          } catch {
+            // ignore stop errors during restart
+          }
+          app.relaunch();
+          app.exit(0);
+        },
         onTakeoverRequired: (_taskId, kind) => {
           // Main-process desktop reminder for human login/captcha takeover (S05-02).
           try {

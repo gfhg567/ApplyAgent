@@ -32,6 +32,7 @@ from backend.app.api.schemas import (
     ApplicationListCreateRequest,
     ApplicationListReorderRequest,
     AuthorizedSiteRevokeRequest,
+    BackupRestoreRequest,
     BrowserProfileClearRequest,
     CareerAnalysisRequest,
     ChatMessageSendRequest,
@@ -384,6 +385,29 @@ def create_app(
             model=req.model,
             api_key=req.api_key,
         )
+
+    # --- Local maintenance: diagnostics, backups/restore and data cleanup ---
+
+    @app.get("/api/v1/maintenance/diagnostics")
+    def get_maintenance_diagnostics():
+        return runtime.diagnostics_report()
+
+    @app.get("/api/v1/maintenance/backups")
+    def list_maintenance_backups():
+        return {"items": runtime.list_backups()}
+
+    @app.post("/api/v1/maintenance/backups", status_code=201)
+    def create_maintenance_backup():
+        backup = runtime.create_backup()
+        return {"backup": backup, "items": runtime.list_backups()}
+
+    @app.post("/api/v1/maintenance/restore", status_code=202)
+    def restore_maintenance_backup(req: BackupRestoreRequest):
+        return runtime.restore_backup_from_staged(req.staged_name)
+
+    @app.post("/api/v1/maintenance/clear-browser-profiles", status_code=202)
+    def clear_all_browser_profiles():
+        return runtime.clear_browser_profiles()
 
     # --- Authorized real sites (explicit per-origin consent, revocable) ---
 

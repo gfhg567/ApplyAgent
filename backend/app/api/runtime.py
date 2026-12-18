@@ -7,8 +7,10 @@ import threading
 from typing import Any
 from urllib.parse import urlsplit
 
+from backend.app import maintenance
 from backend.app.agent.graph import make_langgraph_worker_runner
 from backend.app.api.security import generate_session_token
+from backend.app.browser.profiles import validate_profile_name
 from backend.app.chat.agent import ChatToolKit, run_tool_chat_agent
 from backend.app.chat.commands import detect_task_command, execute_task_command
 from backend.app.chat.context import build_chat_context_summary
@@ -211,6 +213,91 @@ class AppRuntime:
             register_task_urls=self.register_task_urls,
             allow_loopback=self.allow_explicit_loopback,
         )
+
+    # --- Local maintenance: diagnostics, backups/restore and data cleanup ---
+
+    def diagnostics_report(self) -> dict[str, Any]:
+        llm_public = self.llm_settings.get_public()
+        runtime_info: dict[str, Any] = {
+            "worker_running": self.worker.is_running,
+            "active_task_count": self.worker.active_task_count,
+            "pending_task_count": self.worker.pending_task_count,
+            "max_concurrent_tasks": self.worker.max_concurrent_tasks,
+            "allow_explicit_loopback": self.allow_explicit_loopback,
+            "llm": {
+                key: llm_public.get(key)
+                for key in (
+                    "mode",
+                    "local_model",
+                    "cloud_model",
+                    "local_ready",
+                    "cloud_ready",
+                    "ready",
+                    "has_cloud_api_key",
+                    "last_test",
+                )
+            },
+        }
+        return maintenance.build_diagnostics_report(self.config, runtime_info=runtime_info)
+
+    def create_backup(self) -> dict[str, Any]:
+        return maintenance.create_backup_archive(self.config)
+
+    def list_backups(self) -> list[dict[str, Any]]:
+        return maintenance.list_backups(self.config)
+
+    def restore_backup_from_staged(self, staged_name: str) -> dict[str, Any]:
+        if not maintenance.STAGED_RESTORE_RE.fullmatch(staged_name or ""):
+            raise ApplyAgentError(
+                code="INVALID_INPUT", safe_message="恢复文件名称无效", retryable=False
+            )
+        incoming = (self.config.app_data_dir.resolve() / maintenance.INCOMING_DIRNAME).resolve()
+        staged = (incoming / staged_name).resolve()
+        if staged.parent != incoming:
+            raise PolicyDeniedError("恢复文件路径无效")
+        return maintenance.perform_restore(
+            self.config, staged, before_apply=self._quiesce_for_restore
+        )
+
+    def _quiesce_for_restore(self) -> None:
+        """Stop background writers/browser and close checkpoint DB before replacing files."""
+        try:
+            self.worker.stop()
+        except Exception:
+            pass
+        try:
+            self.discovery.close()
+        except Exception:
+            pass
+        try:
+            self.checkpoints.close()
+        except Exception:
+            pass
+
+    def clear_browser_profiles(self) -> dict[str, Any]:
+        """Queue deletion of every local isolated browser profile (login sessions/cookies)."""
+        profiles: set[str] = set()
+        base = self.config.browser_profiles_dir
+        if base.is_dir():
+            for child in base.iterdir():
+                if not child.is_dir():
+                    continue
+                try:
+                    profiles.add(validate_profile_name(child.name))
+                except ValueError:
+                    continue
+        if self.config.persistent_browser_profile:
+            profiles.add(self.config.persistent_browser_profile)
+        profiles.add(self.config.discovery_profile_name)
+        queued: list[str] = []
+        failed: list[str] = []
+        for profile in sorted(profiles):
+            try:
+                self.worker.request_clear_browser_profile(profile)
+                queued.append(profile)
+            except Exception:
+                failed.append(profile)
+        return {"queued": queued, "failed": failed, "count": len(queued)}
 
     def enforce_real_site_policy(
         self, origin: str, *, site_authorized: bool = False

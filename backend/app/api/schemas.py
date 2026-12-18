@@ -182,6 +182,10 @@ class ApplicationListReorderRequest(StrictModel):
     item_ids: list[str] = Field(min_length=1, max_length=100)
 
 
+class BackupRestoreRequest(StrictModel):
+    staged_name: str = Field(pattern=r"^restore-[a-f0-9]{12}\.zip$", max_length=64)
+
+
 class VerificationCodeSendRequest(StrictModel):
     request_id: str | None = Field(default=None, max_length=120)
     expected_revision: int | None = Field(default=None, ge=0)

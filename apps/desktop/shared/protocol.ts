@@ -120,6 +120,45 @@ export interface AuthorizedSiteRevokeResult {
   revoked: boolean;
 }
 
+// --- Local maintenance (diagnostics, backup/restore, data cleanup) ---
+
+export interface BackupMeta {
+  backup_id: string;
+  file_name: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface BackupListResult {
+  items: BackupMeta[];
+}
+
+export interface CreateBackupResult {
+  backup: BackupMeta;
+  items: BackupMeta[];
+}
+
+export interface FileExportResult {
+  saved: boolean;
+  cancelled?: boolean;
+  file_name: string | null;
+}
+
+export interface RestoreBackupResult {
+  restored: boolean;
+  cancelled?: boolean;
+  needs_restart?: boolean;
+  restored_at?: string;
+  files_restored?: string[];
+  safety_backup?: BackupMeta;
+}
+
+export interface ClearBrowserProfilesResult {
+  queued: string[];
+  failed: string[];
+  count: number;
+}
+
 // --- AI Assistant Chat ---
 
 export interface ChatConversation {
@@ -971,6 +1010,13 @@ export interface ApplyAgentBridge {
   getAuthorizedSites(): Promise<ApiResult<AuthorizedSiteList>>;
   revokeAuthorizedSite(origin: string): Promise<ApiResult<AuthorizedSiteRevokeResult>>;
 
+  listBackups(): Promise<ApiResult<BackupListResult>>;
+  createBackup(): Promise<ApiResult<CreateBackupResult>>;
+  exportBackup(backupId: string): Promise<ApiResult<FileExportResult>>;
+  restoreBackup(): Promise<ApiResult<RestoreBackupResult>>;
+  exportDiagnostics(): Promise<ApiResult<FileExportResult>>;
+  clearBrowserProfiles(): Promise<ApiResult<ClearBrowserProfilesResult>>;
+
   listChatConversations(params?: { limit?: number }): Promise<ApiResult<{ items: ChatConversation[] }>>;
   getChatConversation(conversationId: string): Promise<ApiResult<ChatConversationDetail>>;
   sendChatMessage(input: SendChatMessageInput): Promise<ApiResult<SendChatMessageResult>>;
@@ -1115,6 +1161,12 @@ export const IPC = {
   settingsTestLlm: 'ag:settings.testLlm',
   sitesListAuthorized: 'ag:sites.listAuthorized',
   sitesRevokeAuthorized: 'ag:sites.revokeAuthorized',
+  dataListBackups: 'ag:data.listBackups',
+  dataCreateBackup: 'ag:data.createBackup',
+  dataExportBackup: 'ag:data.exportBackup',
+  dataRestoreBackup: 'ag:data.restoreBackup',
+  dataExportDiagnostics: 'ag:data.exportDiagnostics',
+  dataClearBrowserProfiles: 'ag:data.clearBrowserProfiles',
   chatListConversations: 'ag:chat.listConversations',
   chatGetConversation: 'ag:chat.getConversation',
   chatSendMessage: 'ag:chat.sendMessage',

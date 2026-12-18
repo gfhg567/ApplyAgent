@@ -1,5 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { mkdtemp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { IPC, type AppEnvironment } from '../shared/protocol';
 import { registerIpcHandlers } from '../electron/ipc';
 
@@ -19,12 +22,22 @@ interface RecordedCall {
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
 
 function createHarness(
-  overrideRequest?: (method: string, path: string) => Promise<unknown>,
+  overrideRequest?: (method: string, path: string, opts?: Record<string, unknown>) => Promise<unknown>,
   onTakeoverRequired?: (taskId: string, kind: 'login' | 'captcha') => void,
   overrideOpenStream?: (path: string, opts: { signal: AbortSignal }) => Promise<Response>,
   extra?: {
     openExternal?: (url: string) => Promise<void> | void;
     mode?: 'production' | 'local-mock';
+    appDataDir?: string;
+    dialog?: {
+      saveFile: (
+        defaultFileName: string,
+        filters?: Array<{ name: string; extensions: string[] }>,
+      ) => Promise<string | null>;
+      openFile: (filters?: Array<{ name: string; extensions: string[] }>) => Promise<string | null>;
+    };
+    recentLogs?: () => string[];
+    relaunch?: () => Promise<void> | void;
   },
 ) {
   const handlers = new Map<string, Handler>();
@@ -40,7 +53,7 @@ function createHarness(
   const client = {
     async request(method: string, path: string, opts: Record<string, unknown> = {}) {
       calls.push({ method, path, opts });
-      if (overrideRequest) return overrideRequest(method, path);
+      if (overrideRequest) return overrideRequest(method, path, opts);
       return { ok: true, status: 200, data: { path } };
     },
     async openStream(_path: string, opts: { signal: AbortSignal }) {
@@ -63,6 +76,10 @@ function createHarness(
     getWindow: () => null,
     onTakeoverRequired,
     openExternal: extra?.openExternal,
+    appDataDir: extra?.appDataDir,
+    dialog: extra?.dialog,
+    recentLogs: extra?.recentLogs,
+    relaunch: extra?.relaunch,
   });
   const invoke = async (channel: string, ...args: unknown[]): Promise<ApiEnvelope> => {
     const listener = handlers.get(channel);
@@ -95,7 +112,7 @@ describe('IPC handler whitelist', () => {
       .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(71);
+    expect(channels).toHaveLength(77);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }
@@ -1298,6 +1315,149 @@ describe('IPC valid request mapping and envelope hygiene', () => {
     const serialized = JSON.stringify(res);
     expect(serialized).not.toContain('super-secret-session-token');
     expect(serialized).not.toContain('Bearer');
+    h.registration.dispose();
+  });
+});
+
+describe('IPC maintenance: backups, diagnostics and cleanup', () => {
+  it('rejects malformed backup ids before touching the filesystem', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'ag-maint-'));
+    const h = createHarness(undefined, undefined, undefined, {
+      appDataDir: tmp,
+      dialog: {
+        saveFile: async () => null,
+        openFile: async () => null,
+      },
+    });
+    for (const bad of ['../business.sqlite', 'applyagent-backup-x.zip', 'evil.zip', '', 123, null]) {
+      await expectInvalid(h, IPC.dataExportBackup, bad);
+    }
+    expect(h.calls).toHaveLength(0);
+    await h.invoke(IPC.dataListBackups);
+    expect(h.calls.at(-1)).toMatchObject({ method: 'GET', path: '/api/v1/maintenance/backups' });
+    await h.invoke(IPC.dataCreateBackup);
+    expect(h.calls.at(-1)).toMatchObject({ method: 'POST', path: '/api/v1/maintenance/backups' });
+    await h.invoke(IPC.dataClearBrowserProfiles);
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/maintenance/clear-browser-profiles',
+    });
+    h.registration.dispose();
+  });
+
+  it('copies backup exports to the chosen path and handles cancel', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'ag-maint-'));
+    const backupsDir = path.join(tmp, 'backups');
+    await mkdir(backupsDir, { recursive: true });
+    const backupId = 'applyagent-backup-20261218-120000.zip';
+    await writeFile(path.join(backupsDir, backupId), 'zip-bytes');
+    const outPath = path.join(tmp, 'exported.zip');
+    const h = createHarness(undefined, undefined, undefined, {
+      appDataDir: tmp,
+      dialog: {
+        saveFile: async () => outPath,
+        openFile: async () => null,
+      },
+    });
+    const res = await h.invoke(IPC.dataExportBackup, backupId);
+    expect(res).toMatchObject({
+      ok: true,
+      data: { saved: true, cancelled: false, file_name: 'exported.zip' },
+    });
+    expect(await readFile(outPath, 'utf-8')).toBe('zip-bytes');
+
+    const cancelled = createHarness(undefined, undefined, undefined, {
+      appDataDir: tmp,
+      dialog: {
+        saveFile: async () => null,
+        openFile: async () => null,
+      },
+    });
+    const cancelRes = await cancelled.invoke(IPC.dataExportBackup, backupId);
+    expect(cancelRes).toMatchObject({
+      ok: true,
+      data: { saved: false, cancelled: true, file_name: null },
+    });
+    h.registration.dispose();
+    cancelled.registration.dispose();
+  });
+
+  it('stages a selected restore file, calls the restore route and cleans staging', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'ag-maint-'));
+    const selected = path.join(tmp, 'chosen-backup.zip');
+    await writeFile(selected, 'backup-bytes');
+    let stagedNameSeen = '';
+    const h = createHarness(
+      async (method, route, opts) => {
+        if (route === '/api/v1/maintenance/restore') {
+          const body = (opts?.body ?? {}) as Record<string, unknown>;
+          stagedNameSeen = String(body.staged_name ?? '');
+          const incomingFiles = await readdir(path.join(tmp, 'incoming'));
+          expect(incomingFiles).toContain(stagedNameSeen);
+        }
+        return {
+          ok: true,
+          status: 200,
+          data: { path: route, method, restored: true, needs_restart: true },
+        };
+      },
+      undefined,
+      undefined,
+      {
+        appDataDir: tmp,
+        dialog: {
+          saveFile: async () => null,
+          openFile: async () => selected,
+        },
+      },
+    );
+    const res = await h.invoke(IPC.dataRestoreBackup);
+    expect(res).toMatchObject({
+      ok: true,
+      data: { restored: true, needs_restart: true },
+    });
+    expect(stagedNameSeen).toMatch(/^restore-[a-f0-9]{12}\.zip$/);
+    expect(await readdir(path.join(tmp, 'incoming'))).toEqual([]);
+    h.registration.dispose();
+  });
+
+  it('exports diagnostics with environment, report and redacted runtime logs', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'ag-maint-'));
+    const outPath = path.join(tmp, 'diag.json');
+    const h = createHarness(
+      async () => ({
+        ok: true,
+        status: 200,
+        data: { app_version: '0.4.0', table_counts: { tasks: 2 } },
+      }),
+      undefined,
+      undefined,
+      {
+        appDataDir: tmp,
+        recentLogs: () => ['[applyagent] backend ready'],
+        dialog: {
+          saveFile: async () => outPath,
+          openFile: async () => null,
+        },
+      },
+    );
+    const res = await h.invoke(IPC.dataExportDiagnostics);
+    expect(res).toMatchObject({
+      ok: true,
+      data: { saved: true, file_name: 'diag.json' },
+    });
+    expect(h.calls.at(-1)).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/maintenance/diagnostics',
+    });
+    const saved = JSON.parse(await readFile(outPath, 'utf-8')) as {
+      report: Record<string, unknown>;
+      runtime_logs: string[];
+      environment: Record<string, unknown>;
+    };
+    expect(saved.report.table_counts).toEqual({ tasks: 2 });
+    expect(saved.runtime_logs).toEqual(['[applyagent] backend ready']);
+    expect(saved.environment.mode).toBe('local-mock');
     h.registration.dispose();
   });
 });

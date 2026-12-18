@@ -5,16 +5,28 @@
  * All renderer-provided arguments are validated before touching the backend.
  */
 
+import { copyFile, mkdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
 import type { BrowserWindow, IpcMain } from 'electron';
 import {
   IPC,
   type ApiResult,
   type AppEnvironment,
+  type FileExportResult,
   type TaskSummary,
 } from '../shared/protocol';
 import type { BackendClient } from './backendClient';
 import { TaskEventStreamManager } from './streamManager';
 import * as V from './validation';
+
+export interface MaintenanceDialog {
+  saveFile(
+    defaultFileName: string,
+    filters?: Array<{ name: string; extensions: string[] }>,
+  ): Promise<string | null>;
+  openFile(filters?: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
+}
 
 export interface IpcDeps {
   ipcMain: IpcMain;
@@ -26,6 +38,14 @@ export interface IpcDeps {
   onTakeoverRequired?: (taskId: string, kind: 'login' | 'captcha') => void;
   /** Main-process shell opener for validated external job links (injected for tests). */
   openExternal?: (url: string) => Promise<void> | void;
+  /** Local app-data directory used by backup export/restore helpers. */
+  appDataDir?: string;
+  /** Native save/open dialogs (injected for tests). */
+  dialog?: MaintenanceDialog;
+  /** Redacted runtime log tail included in exported diagnostics. */
+  recentLogs?: () => string[];
+  /** Restart the desktop app after a backup restore (injected for tests). */
+  relaunch?: () => Promise<void> | void;
 }
 
 export interface IpcRegistration {
@@ -62,6 +82,8 @@ function parseLimit(raw: unknown, max = 100): number | undefined {
 }
 
 const MAX_REVISION = 1_000_000_000;
+const BACKUP_ID_RE = /^applyagent-backup-\d{8}-\d{6}(?:-[a-z0-9]{4})?\.zip$/;
+const MAX_RESTORE_BYTES = 200 * 1024 * 1024;
 
 function parseExpectedRevision(raw: unknown): number {
   const rec = V.assertRecord(raw, 'control input');
@@ -655,6 +677,143 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
         body: { origin },
       });
     }),
+  );
+
+  // --- Local maintenance: diagnostics, backups, restore and browser cleanup ---
+
+  handle(IPC.dataListBackups, () =>
+    wrap(() => client.request('GET', '/api/v1/maintenance/backups')),
+  );
+
+  handle(IPC.dataCreateBackup, () =>
+    wrap(() =>
+      client.request('POST', '/api/v1/maintenance/backups', {
+        body: {},
+        timeoutMs: 60000,
+      }),
+    ),
+  );
+
+  handle(IPC.dataExportBackup, (_e, rawId) =>
+    wrap<FileExportResult>(async () => {
+      const backupId = V.assertString(rawId, 'backupId', { min: 8, max: 120 });
+      if (!BACKUP_ID_RE.test(backupId)) {
+        throw new V.BridgeValidationError('backupId has an invalid format');
+      }
+      if (!deps.appDataDir || !deps.dialog) {
+        throw new Error('maintenance bridge unavailable');
+      }
+      const source = path.join(deps.appDataDir, 'backups', backupId);
+      const info = await stat(source);
+      if (!info.isFile() || info.size > MAX_RESTORE_BYTES) {
+        throw new Error('backup file unavailable');
+      }
+      const target = await deps.dialog.saveFile(backupId, [
+        { name: 'ApplyAgent 备份', extensions: ['zip'] },
+      ]);
+      if (!target) {
+        return {
+          ok: true as const,
+          status: 200,
+          data: { saved: false, cancelled: true, file_name: null },
+        };
+      }
+      if (path.resolve(target) !== path.resolve(source)) {
+        await copyFile(source, target);
+      }
+      return {
+        ok: true as const,
+        status: 200,
+        data: { saved: true, cancelled: false, file_name: path.basename(target) },
+      };
+    }),
+  );
+
+  handle(IPC.dataRestoreBackup, () =>
+    wrap(async () => {
+      if (!deps.appDataDir || !deps.dialog) {
+        throw new Error('maintenance bridge unavailable');
+      }
+      const selected = await deps.dialog.openFile([
+        { name: 'ApplyAgent 备份', extensions: ['zip'] },
+      ]);
+      if (!selected) {
+        return {
+          ok: true as const,
+          status: 200,
+          data: { restored: false, cancelled: true },
+        };
+      }
+      const info = await stat(selected);
+      if (!info.isFile() || info.size <= 0 || info.size > MAX_RESTORE_BYTES) {
+        throw new V.BridgeValidationError('backup file is invalid or too large');
+      }
+      const incomingDir = path.join(deps.appDataDir, 'incoming');
+      await mkdir(incomingDir, { recursive: true });
+      const stagedName = `restore-${randomBytes(6).toString('hex')}.zip`;
+      const stagedPath = path.join(incomingDir, stagedName);
+      await copyFile(selected, stagedPath);
+      try {
+        const res = await client.request('POST', '/api/v1/maintenance/restore', {
+          body: { staged_name: stagedName },
+          timeoutMs: 120000,
+        });
+        if (res.ok && deps.relaunch) {
+          setTimeout(() => {
+            void Promise.resolve(deps.relaunch?.()).catch(() => {});
+          }, 1500);
+        }
+        return res;
+      } finally {
+        await unlink(stagedPath).catch(() => {});
+      }
+    }),
+  );
+
+  handle(IPC.dataExportDiagnostics, () =>
+    wrap<FileExportResult>(async () => {
+      if (!deps.dialog) {
+        throw new Error('maintenance bridge unavailable');
+      }
+      const res = await client.request<Record<string, unknown>>(
+        'GET',
+        '/api/v1/maintenance/diagnostics',
+        { timeoutMs: 30000 },
+      );
+      if (!res.ok) return res as ApiResult<FileExportResult>;
+      const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15);
+      const defaultName = `applyagent-diagnostics-${stamp}.json`;
+      const target = await deps.dialog.saveFile(defaultName, [
+        { name: 'JSON 诊断文件', extensions: ['json'] },
+      ]);
+      if (!target) {
+        return {
+          ok: true as const,
+          status: 200,
+          data: { saved: false, cancelled: true, file_name: null },
+        };
+      }
+      const payload = {
+        exported_at: new Date().toISOString(),
+        environment: deps.env,
+        report: res.data,
+        runtime_logs: deps.recentLogs ? deps.recentLogs() : [],
+      };
+      await writeFile(target, JSON.stringify(payload, null, 2), 'utf-8');
+      return {
+        ok: true as const,
+        status: 200,
+        data: { saved: true, cancelled: false, file_name: path.basename(target) },
+      };
+    }),
+  );
+
+  handle(IPC.dataClearBrowserProfiles, () =>
+    wrap(() =>
+      client.request('POST', '/api/v1/maintenance/clear-browser-profiles', {
+        body: {},
+      }),
+    ),
   );
 
   // --- AI assistant chat ---

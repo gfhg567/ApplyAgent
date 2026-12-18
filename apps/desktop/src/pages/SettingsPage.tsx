@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Alert, App, Button, Checkbox, Input, Popconfirm, Radio, Skeleton, Space, Tag } from 'antd';
-import { ApiOutlined, SaveOutlined } from '@ant-design/icons';
+import { Alert, App, Button, Checkbox, Input, Modal, Popconfirm, Radio, Skeleton, Space, Tag } from 'antd';
+import { ApiOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import type {
   AuthorizedSite,
+  BackupMeta,
   LLMConnectionTestResult,
   LLMMode,
   LLMSettings,
@@ -75,6 +76,13 @@ const CLOUD_PRESETS: Array<{
 ];
 
 const OLLAMA_DOWNLOAD_URL = 'https://ollama.com/download';
+
+function formatBytes(size: number): string {
+  if (!Number.isFinite(size) || size < 0) return '—';
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function activeModelLabel(settings: LLMSettings): string {
   if (settings.mode === 'cloud') return `云端 API · ${settings.cloud_model}`;
@@ -177,6 +185,143 @@ export function SettingsPage() {
   const [sitesLoading, setSitesLoading] = useState(true);
   const [sitesError, setSitesError] = useState<string | null>(null);
   const [revokingOrigin, setRevokingOrigin] = useState<string | null>(null);
+  const [backups, setBackups] = useState<BackupMeta[]>([]);
+  const [backupsLoading, setBackupsLoading] = useState(true);
+  const [dataBusy, setDataBusy] = useState<string | null>(null);
+  const [dataError, setDataError] = useState<string | null>(null);
+
+  const loadBackups = async () => {
+    setBackupsLoading(true);
+    setDataError(null);
+    try {
+      const res = await getBridge().listBackups();
+      if (!res.ok) {
+        setDataError(describeApiError(new ApiClientError(res.status, res.error)));
+        return;
+      }
+      setBackups(res.data.items);
+    } catch (exc) {
+      setDataError(describeApiError(exc));
+    } finally {
+      setBackupsLoading(false);
+    }
+  };
+
+  const createBackup = async () => {
+    if (dataBusy) return;
+    setDataBusy('create');
+    setDataError(null);
+    try {
+      const res = await getBridge().createBackup();
+      if (!res.ok) {
+        setDataError(describeApiError(new ApiClientError(res.status, res.error)));
+        return;
+      }
+      setBackups(res.data.items);
+      message.success(`本地备份已创建：${res.data.backup.file_name}`);
+    } catch (exc) {
+      setDataError(describeApiError(exc));
+    } finally {
+      setDataBusy(null);
+    }
+  };
+
+  const exportBackup = async (backupId: string) => {
+    if (dataBusy) return;
+    setDataBusy(`export:${backupId}`);
+    setDataError(null);
+    try {
+      const res = await getBridge().exportBackup(backupId);
+      if (!res.ok) {
+        setDataError(describeApiError(new ApiClientError(res.status, res.error)));
+        return;
+      }
+      if (!res.data.cancelled) {
+        message.success(`备份已导出为：${res.data.file_name}`);
+      }
+    } catch (exc) {
+      setDataError(describeApiError(exc));
+    } finally {
+      setDataBusy(null);
+    }
+  };
+
+  const restoreBackup = () => {
+    if (dataBusy) return;
+    Modal.confirm({
+      title: '从备份文件恢复本地数据？',
+      content:
+        '恢复会覆盖当前本地数据库、任务、简历档案与模型设置，并在完成后自动重启应用；恢复前会自动创建一份安全备份。浏览器登录状态不会受影响。',
+      okText: '选择备份文件并恢复',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        setDataBusy('restore');
+        setDataError(null);
+        try {
+          const res = await getBridge().restoreBackup();
+          if (!res.ok) {
+            setDataError(describeApiError(new ApiClientError(res.status, res.error)));
+            return;
+          }
+          if (res.data.cancelled) return;
+          message.success('恢复完成，应用即将自动重启…');
+        } catch (exc) {
+          setDataError(describeApiError(exc));
+        } finally {
+          setDataBusy(null);
+        }
+      },
+    });
+  };
+
+  const exportDiagnostics = async () => {
+    if (dataBusy) return;
+    setDataBusy('diagnostics');
+    setDataError(null);
+    try {
+      const res = await getBridge().exportDiagnostics();
+      if (!res.ok) {
+        setDataError(describeApiError(new ApiClientError(res.status, res.error)));
+        return;
+      }
+      if (!res.data.cancelled) {
+        message.success(`诊断文件已保存为：${res.data.file_name}`);
+      }
+    } catch (exc) {
+      setDataError(describeApiError(exc));
+    } finally {
+      setDataBusy(null);
+    }
+  };
+
+  const clearBrowserProfiles = () => {
+    if (dataBusy) return;
+    Modal.confirm({
+      title: '清除浏览器登录状态？',
+      content:
+        '将删除本机保存的各招聘网站浏览器登录会话（Cookie 等），下次打开真实招聘网站时需要重新由你本人登录；不会删除投递任务、简历与本地资料。',
+      okText: '清除登录状态',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        setDataBusy('clear-browser');
+        setDataError(null);
+        try {
+          const res = await getBridge().clearBrowserProfiles();
+          if (!res.ok) {
+            setDataError(describeApiError(new ApiClientError(res.status, res.error)));
+            return;
+          }
+          message.success(`已提交清理 ${res.data.count} 个浏览器登录状态`);
+        } catch (exc) {
+          setDataError(describeApiError(exc));
+        } finally {
+          setDataBusy(null);
+        }
+      },
+    });
+  };
 
   const loadSites = async () => {
     setSitesLoading(true);
@@ -234,6 +379,7 @@ export function SettingsPage() {
   useEffect(() => {
     void load();
     void loadSites();
+    void loadBackups();
   }, []);
 
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => {
@@ -717,6 +863,117 @@ export function SettingsPage() {
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+
+          <div className="ag-panel" style={{ marginTop: 14 }}>
+            <div className="ag-panel-head">
+              <h2 className="ag-panel-title">数据与诊断</h2>
+              <span className="ag-panel-meta">本地备份 · 诊断导出 · 数据清理</span>
+            </div>
+            <div className="ag-panel-body">
+              <div className="ag-hint" style={{ marginBottom: 12 }}>
+                备份包含本地数据库、任务检查点、加密资料库文件与模型设置，不包含 API Key 明文和浏览器登录会话。同机同一系统用户恢复可保留加密资料；换电脑恢复时加密资料可能需要重新录入。
+              </div>
+              {dataError ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  message="操作失败"
+                  description={dataError}
+                  style={{ marginBottom: 12 }}
+                />
+              ) : null}
+
+              <Space wrap style={{ marginBottom: 12 }}>
+                <Button
+                  type="primary"
+                  loading={dataBusy === 'create'}
+                  disabled={dataBusy !== null}
+                  onClick={() => void createBackup()}
+                >
+                  立即备份
+                </Button>
+                <Button
+                  danger
+                  loading={dataBusy === 'restore'}
+                  disabled={dataBusy !== null}
+                  onClick={restoreBackup}
+                >
+                  从备份恢复…
+                </Button>
+                <Button
+                  loading={dataBusy === 'diagnostics'}
+                  disabled={dataBusy !== null}
+                  onClick={() => void exportDiagnostics()}
+                >
+                  导出诊断文件
+                </Button>
+                <Button
+                  loading={dataBusy === 'clear-browser'}
+                  disabled={dataBusy !== null}
+                  onClick={clearBrowserProfiles}
+                >
+                  清除浏览器登录状态
+                </Button>
+                <Button
+                  icon={<ReloadOutlined />}
+                  loading={backupsLoading}
+                  disabled={dataBusy !== null}
+                  onClick={() => void loadBackups()}
+                >
+                  刷新备份列表
+                </Button>
+              </Space>
+
+              {backupsLoading && backups.length === 0 ? (
+                <Skeleton active paragraph={{ rows: 2 }} />
+              ) : backups.length === 0 ? (
+                <div className="ag-muted">
+                  还没有本地备份。点击「立即备份」创建，可导出为 ZIP 文件保存到其他位置。
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {backups.slice(0, 5).map((backup) => (
+                    <div
+                      key={backup.backup_id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        border: '1px solid rgba(128, 128, 128, 0.22)',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, wordBreak: 'break-all' }}>
+                          {backup.file_name}
+                        </div>
+                        <div className="ag-hint">
+                          {formatBytes(backup.size_bytes)} · 创建于{' '}
+                          {formatDateTime(backup.created_at)}
+                        </div>
+                      </div>
+                      <Button
+                        size="small"
+                        loading={dataBusy === `export:${backup.backup_id}`}
+                        disabled={dataBusy !== null}
+                        onClick={() => void exportBackup(backup.backup_id)}
+                      >
+                        导出到文件…
+                      </Button>
+                    </div>
+                  ))}
+                  {backups.length > 5 ? (
+                    <div className="ag-hint">仅显示最近 5 份备份，旧备份会自动保留最近 5 份。</div>
+                  ) : null}
+                </div>
+              )}
+              <div className="ag-hint" style={{ marginTop: 10 }}>
+                诊断文件包含运行环境、数据表数量、配置开关与脱敏运行日志，不包含简历、个人资料原文或密钥，便于排查问题时提供给支持人员。
+              </div>
             </div>
           </div>
         </>
