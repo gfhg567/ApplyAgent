@@ -68,6 +68,7 @@ from backend.app.providers.schemas import (
     parse_action_plan,
     verify_ready_for_review,
 )
+from backend.app.tasks.agent_activity import FIELD_LABELS_ZH
 from backend.app.tasks.executor import SEMANTIC_FIELD_MAP, ExecutionOutcome
 from backend.app.tasks.review import ReviewManager
 from backend.app.tasks.site_experience import SiteExperienceService
@@ -244,7 +245,7 @@ class HybridLangGraphAgent:
         self._config = config or AppConfig()
         self._provider = provider
         self._context_builder = ContextBuilder(
-            redaction=redaction, max_chars=12_000 if self._config.real_site_pilot else 8_000
+            redaction=redaction, max_chars=12_000 if self._config.real_site_pilot else 10_000
         )
         self._field_map = dict(field_map) if field_map is not None else dict(SEMANTIC_FIELD_MAP)
         self._fill_context = fill_context
@@ -562,6 +563,7 @@ class HybridLangGraphAgent:
                         FactRefSummary(
                             ref=ref,
                             field_key=field_key,
+                            label=FIELD_LABELS_ZH.get(field_key, field_key),
                             sensitivity="private",
                             masked_preview=f"attachment:{att.display_name}",
                         )
@@ -581,6 +583,7 @@ class HybridLangGraphAgent:
                     FactRefSummary(
                         ref=ref,
                         field_key=field_key,
+                        label=FIELD_LABELS_ZH.get(field_key, field_key),
                         sensitivity=field.sensitivity.value,
                         masked_preview=preview,
                     )
@@ -599,6 +602,7 @@ class HybridLangGraphAgent:
                     FactRefSummary(
                         ref=req.answer_ref,
                         field_key=req.field_key,
+                        label=req.field_label or FIELD_LABELS_ZH.get(req.field_key, req.field_key),
                         sensitivity=field.sensitivity.value,
                         masked_preview=preview,
                     )
@@ -624,6 +628,7 @@ class HybridLangGraphAgent:
                         FactRefSummary(
                             ref=binding.ref,
                             field_key=f"{binding.entity_key}.{entry_field}",
+                            label=FIELD_LABELS_ZH.get(entry_field, entry_field),
                             sensitivity=field.sensitivity.value,
                             masked_preview=preview,
                         )
@@ -641,6 +646,7 @@ class HybridLangGraphAgent:
                         FactRefSummary(
                             ref=ref,
                             field_key=field_key,
+                            label=FIELD_LABELS_ZH.get(field_key, field_key),
                             sensitivity=sensitivity,
                             masked_preview=self._redaction.sanitize_text(preview),
                         )

@@ -29,10 +29,10 @@ import { formatClock, taskAttentionReason } from '../utils/format';
 import { PendingRequestCard } from './PendingRequestCard';
 
 const QUICK_PROMPTS = [
-  '帮我看看个人资料还缺什么？',
+  '帮我盘点资料完整度，还缺哪些关键信息？',
+  '我最近的投递任务进度怎么样？有哪些待我处理？',
   '帮我写一段自我介绍/自我评价',
-  '帮我分析当前任务为什么停下来了',
-  '帮我写一段岗位申请理由',
+  '帮我做一次求职复盘并给出下一步行动清单',
 ];
 
 const TASK_QUICK_PROMPTS = ['哪些字段还没填？', '现在进度怎么样？', '下一步我该做什么？'];
@@ -44,6 +44,9 @@ const TOOL_LABELS: Record<string, string> = {
   get_current_page: '当前网页',
   get_page_screenshot: '页面截图',
   scroll_page: '滚动网页',
+  list_tasks: '投递任务',
+  get_profile_overview: '资料完整度',
+  list_application_lists: '投递清单',
   search_profile_memory: '资料与记忆',
   analyze_job_match: '岗位匹配',
   optimize_resume: '简历优化',

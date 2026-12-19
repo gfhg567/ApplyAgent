@@ -8,6 +8,7 @@ keys, and keeps the strict ActionPlan schema + outbound canary firewall.
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -70,6 +71,22 @@ def _content_to_text(content: Any) -> str:
     return str(content or "")
 
 
+def _messages_outbound_text(messages: list[dict[str, Any]]) -> str:
+    """Flatten message contents plus assistant tool-call arguments for canary scanning."""
+    parts: list[str] = []
+    for message in messages:
+        text = _content_to_text(message.get("content", ""))
+        if text:
+            parts.append(text)
+        tool_calls = message.get("tool_calls")
+        if tool_calls:
+            try:
+                parts.append(json.dumps(tool_calls, ensure_ascii=False))
+            except (TypeError, ValueError):
+                parts.append(str(tool_calls))
+    return "\n".join(parts)
+
+
 def _has_image_parts(messages: list[dict[str, Any]]) -> bool:
     for message in messages:
         content = message.get("content")
@@ -130,7 +147,7 @@ class OpenAICompatibleProvider:
         model: str,
         redaction: RedactionGuard,
         timeout_s: float = 30.0,
-        max_schema_retries: int = 1,
+        max_schema_retries: int = 2,
         http_client: httpx.Client | None = None,
     ) -> None:
         self._base_url = validate_provider_base_url(base_url)
@@ -328,6 +345,146 @@ class OpenAICompatibleProvider:
             if self._redaction.find_leaks(clean):
                 raise PolicyDeniedError("AI chat reply leaked sensitive canary")
             return clean[:12000]
+        finally:
+            if close_client:
+                client.close()
+
+    def tool_chat_completion(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int = 2000,
+        tool_choice: str = "auto",
+    ) -> dict[str, Any]:
+        """Native OpenAI-compatible function calling for the AI assistant agent.
+
+        Returns ``{"content": str, "tool_calls": [{"id", "name", "arguments"}]}``.
+        Raises ``MODEL_TOOL_CALL_UNSUPPORTED`` when the endpoint rejects tool calling so
+        the caller can transparently fall back to the JSON ReAct protocol.
+        """
+        outbound_text = system_prompt + "\n" + _messages_outbound_text(messages)
+        if self._redaction.find_leaks(outbound_text):
+            raise PolicyDeniedError(
+                "Refusing outbound AI tool request: sensitive canary detected in context"
+            )
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        request_messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+            *messages,
+        ]
+        has_images = _has_image_parts(request_messages)
+        image_fallback_attempted = False
+        client = self._http_client or httpx.Client(timeout=self._timeout_s)
+        close_client = self._http_client is None
+        try:
+            while True:
+                payload: dict[str, object] = {
+                    "model": self._model,
+                    "temperature": 0.2,
+                    "max_tokens": max_tokens,
+                    "messages": request_messages,
+                    "tools": tools,
+                    "tool_choice": tool_choice,
+                }
+                try:
+                    resp = client.post(
+                        f"{self._base_url}/chat/completions",
+                        headers=headers,
+                        json=payload,
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    break
+                except httpx.HTTPStatusError as exc:
+                    status_code = exc.response.status_code
+                    if (
+                        status_code in (400, 422)
+                        and has_images
+                        and not image_fallback_attempted
+                    ):
+                        stripped, changed = _strip_image_parts(request_messages)
+                        if changed:
+                            request_messages = stripped
+                            has_images = False
+                            image_fallback_attempted = True
+                            continue
+                    if status_code in (400, 404, 422):
+                        raise ApplyAgentError(
+                            code="MODEL_TOOL_CALL_UNSUPPORTED",
+                            safe_message=f"模型服务不支持工具调用（{status_code}）",
+                            retryable=False,
+                        ) from exc
+                    raise ApplyAgentError(
+                        code="MODEL_REQUEST_FAILED",
+                        safe_message=f"Provider HTTP error: {status_code}",
+                        retryable=status_code >= 500 or status_code == 429,
+                    ) from exc
+                except (httpx.HTTPError, ValueError) as exc:
+                    raise ApplyAgentError(
+                        code="MODEL_REQUEST_FAILED",
+                        safe_message=f"Provider request failed: {type(exc).__name__}",
+                        retryable=True,
+                    ) from exc
+
+            choices = data.get("choices") if isinstance(data, dict) else None
+            if not isinstance(choices, list) or not choices:
+                raise ApplyAgentError(
+                    code="MODEL_INVALID_OUTPUT",
+                    safe_message="Provider returned no chat choices",
+                    retryable=False,
+                )
+            message = choices[0].get("message") if isinstance(choices[0], dict) else None
+            if not isinstance(message, dict):
+                raise ApplyAgentError(
+                    code="MODEL_INVALID_OUTPUT",
+                    safe_message="Provider returned invalid chat message",
+                    retryable=False,
+                )
+            raw_content = message.get("content")
+            content = raw_content.strip() if isinstance(raw_content, str) else ""
+            normalized_calls: list[dict[str, Any]] = []
+            raw_calls = message.get("tool_calls")
+            if isinstance(raw_calls, list):
+                for index, raw_call in enumerate(raw_calls[:8]):
+                    if not isinstance(raw_call, dict):
+                        continue
+                    function = (
+                        raw_call.get("function")
+                        if isinstance(raw_call.get("function"), dict)
+                        else {}
+                    )
+                    name = str(function.get("name") or raw_call.get("name") or "").strip()
+                    if not name:
+                        continue
+                    raw_args = function.get("arguments", raw_call.get("arguments"))
+                    args: dict[str, Any] = {}
+                    if isinstance(raw_args, dict):
+                        args = raw_args
+                    elif isinstance(raw_args, str) and raw_args.strip():
+                        try:
+                            parsed_args = json.loads(raw_args)
+                            if isinstance(parsed_args, dict):
+                                args = parsed_args
+                        except (ValueError, TypeError):
+                            args = {}
+                    normalized_calls.append(
+                        {
+                            "id": str(raw_call.get("id") or f"call_{index + 1}"),
+                            "name": name,
+                            "arguments": args,
+                        }
+                    )
+            serialized = json.dumps(
+                {"content": content, "tool_calls": normalized_calls},
+                ensure_ascii=False,
+            )
+            if self._redaction.find_leaks(serialized):
+                raise PolicyDeniedError("AI tool reply leaked sensitive canary")
+            return {"content": content[:12000], "tool_calls": normalized_calls}
         finally:
             if close_client:
                 client.close()

@@ -18,10 +18,10 @@ import { navigate } from '../state/route';
 import { formatRelative } from '../utils/format';
 
 const QUICK_PROMPTS = [
-  '帮我看看个人资料还缺什么？',
+  '帮我盘点资料完整度，还缺哪些关键信息？',
+  '我最近的投递任务进度怎么样？有哪些待我处理？',
   '帮我写一段自我介绍/自我评价',
-  '帮我分析当前任务为什么停下来了',
-  '帮我写一段岗位申请理由',
+  '帮我做一次求职复盘并给出下一步行动清单',
 ];
 
 function describeModel(settings: LLMSettings | null): {
@@ -339,8 +339,7 @@ export function ChatPage() {
                 </div>
                 <h3>你好，我是你的 AI 求职助手</h3>
                 <p>
-                  可以问我简历与资料怎么补、开放题怎么答、任务为什么暂停、下一步该做什么。我会读取本地脱敏后的资料、AI
-                  记忆与最近任务摘要，私密/机密内容不会发给模型。
+                  我会像求职顾问一样调用工具查询你的资料完整度、投递任务、投递清单与岗位匹配情况，帮你写文案、做复盘并给出下一步行动建议。私密/机密内容不会发给模型。
                 </p>
                 <div className="ag-chat-prompts">
                   {QUICK_PROMPTS.map((prompt) => (

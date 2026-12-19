@@ -98,6 +98,7 @@ def build_chat_context_summary(
     vault: Any | None = None,
     task_id: str | None = None,
     site_experience: Any | None = None,
+    application_lists: Any | None = None,
 ) -> str:
     """Return a concise, sanitized summary of confirmed profile/memories/tasks for chat."""
     sections: list[str] = []
@@ -199,6 +200,22 @@ def build_chat_context_summary(
             sections.append("[最近投递任务]\n" + "\n".join(lines))
     except Exception:
         pass
+
+    if application_lists is not None:
+        try:
+            summaries = application_lists.list_summaries(limit=8)
+            lines = []
+            for item in summaries:
+                lines.append(
+                    f"- {item.get('name') or '投递清单'}（{item.get('status')}）："
+                    f"共 {item.get('total_count', 0)} 条，成功 {item.get('succeeded_count', 0)}，"
+                    f"进行中 {item.get('active_count', 0)}，待人工 {item.get('waiting_count', 0)}，"
+                    f"失败 {item.get('failed_count', 0)}"
+                )
+            if lines:
+                sections.append("[投递清单]\n" + "\n".join(lines))
+        except Exception:
+            pass
 
     if vault is not None:
         try:

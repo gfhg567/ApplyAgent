@@ -64,3 +64,44 @@ class FallbackPlannerProvider:
                 messages=messages,
                 max_tokens=max_tokens,
             )
+
+    def tool_chat_completion(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, object]],
+        tools: list[dict[str, object]],
+        max_tokens: int = 2000,
+        tool_choice: str = "auto",
+    ) -> dict[str, object]:
+        """Native tool calling with local-first / cloud-fallback semantics."""
+        try:
+            method = getattr(self._primary, "tool_chat_completion", None)
+            if not callable(method):
+                raise AttributeError("primary provider does not support tool calling")
+            return method(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                max_tokens=max_tokens,
+                tool_choice=tool_choice,
+            )
+        except PolicyDeniedError:
+            raise
+        except (ApplyAgentError, AttributeError):
+            if self._fallback is None:
+                raise
+            method = getattr(self._fallback, "tool_chat_completion", None)
+            if not callable(method):
+                raise ApplyAgentError(
+                    code="MODEL_TOOL_CALL_UNSUPPORTED",
+                    safe_message="当前模型不支持工具调用",
+                    retryable=False,
+                )
+            return method(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                max_tokens=max_tokens,
+                tool_choice=tool_choice,
+            )

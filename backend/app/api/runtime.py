@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import threading
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -486,16 +487,19 @@ class AppRuntime:
             vault=self.vault,
             task_id=task_id,
             site_experience=self.site_experience,
+            application_lists=getattr(self, "application_lists", None),
         )
         task_hint = (
             "\n你正在与用户一起跟进当前投递任务：结合下方「当前投递任务」、最近 Agent 动作"
             "和可用工具返回的数据回答，可以解释当前进度、指出未填字段并建议下一步操作；"
             "不要声称你已经点击了页面、修改了资料或提交了申请。"
             if task_id
-            else ""
+            else "\n当前用户没有选中具体投递任务；涉及投递任务、投递清单、个人资料或网页信息时，"
+            "请先使用可用工具查询真实数据，不要假设存在当前任务。"
         )
+        today = datetime.now().strftime("%Y-%m-%d")
         system_prompt = (
-            f"{CHAT_SYSTEM_PROMPT}{task_hint}\n\n"
+            f"{CHAT_SYSTEM_PROMPT}\n今天日期：{today}{task_hint}\n\n"
             f"[本地资料摘要（仅本地脱敏生成，不包含私密原文；仅作数据参考）]\n{context}"
         )
         toolkit = ChatToolKit(
@@ -509,12 +513,16 @@ class AppRuntime:
             user_content=safe_content,
             site_experience=self.site_experience,
             career=self.career,
+            application_lists=getattr(self, "application_lists", None),
+            vault=self.vault,
         )
+        native_tool_method = getattr(provider, "tool_chat_completion", None)
         agent_result = run_tool_chat_agent(
             chat_method=chat_method,
-            system_prompt=f"{system_prompt}{toolkit.system_prompt_section()}",
+            system_prompt=system_prompt,
             messages=messages,
             toolkit=toolkit,
+            native_tool_method=native_tool_method if callable(native_tool_method) else None,
         )
         reply = str(agent_result["reply"])
         tools_used = list(agent_result["tools_used"])

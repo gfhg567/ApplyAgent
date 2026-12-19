@@ -53,9 +53,11 @@
 - **对话内任务控制**：识别「暂停/继续/取消/重试/查看进度/提交拦截」等确定性指令；提交类请求永久拒绝并提示需本人审核授权。
 
 ### 7. AI Agent 工具与智能能力
-- **任务对话工具**（JSON ReAct 循环，最多 4 轮工具调用 + 收尾，非法输出安全降级，工具结果统一标记不可信数据）：
-  - 任务/清单：`get_task_overview`、`list_review_fields`、`get_task_activity`、`get_current_page`、`get_page_screenshot`、`scroll_page`、`search_profile_memory`、`control_task`（仅暂停/继续/取消/重试，需用户当前消息明确意图，不能提交或审核通过）。
-  - 求职规划：`analyze_job_match`、`optimize_resume`、`recommend_jobs`（全局对话与任务对话均可用）。
+- **AI 求职助手 Agent（原生工具调用）**：对支持 OpenAI tools 的模型（DeepSeek / 通义千问等）优先使用**原生 function calling**（一次可并行多个工具、最多 6 轮工具调用 + 强制收尾）；模型端点不支持工具调用时自动回退 JSON ReAct 协议。解析器可恢复被解释文字/代码块包裹的 JSON 与 `tool_calls` 别名；工具结果统一标记为不可信数据并脱敏；系统提示注入当前日期、本地脱敏摘要与投递清单概览。
+- **工具按场景动态注入**：
+  - 工作台通用（无需选中任务）：`get_profile_overview`（已确认资料结构、关键字段缺口、附件清单；私密值只显示已填写，不返回原文）、`list_tasks`（投递任务与各状态数量/待处理请求）、`list_application_lists`（投递清单进度）、`search_profile_memory`、`analyze_job_match`、`optimize_resume`、`recommend_jobs`。
+  - 任务对话（选中任务时）：`get_task_overview`、`list_review_fields`、`get_task_activity`、`get_current_page`、`get_page_screenshot`、`scroll_page`、`control_task`（仅暂停/继续/取消/重试，需用户当前消息明确意图，不能提交或审核通过）。
+- **网申填写规划器（LLM Planner）**：系统提示内置 ActionPlan 严格 JSON schema 与示例（`fill` / `select` / `click` / `upload` / `ask_human` / `ready_for_review` / `stop`）；`[FACT_REFS]` 增加中文 `label`（如「毕业院校」「学校」），在私密值掩码的情况下仍能把未映射字段准确映射到已确认事实；无合适事实或主观开放题时输出 `ask_human` 并附基于已确认事实的草稿供用户确认。Planner schema 校验默认重试 2 次。
 - **站点经验库**：`site_experiences` 表按 origin 沉淀脱敏表单形态、安全翻页/展开/新增按钮与登录/验证码提示；注入规划器 `[SITE_EXPERIENCE]`、任务对话上下文与概览工具；提供只读接口 `GET /api/v1/site-experiences`。
 - **安全展开/新增条目/翻页**：新增 `expand_section` 意图，自动点击「展开更多/查看更多」类安全按钮；当已确认资料存在多段经历时点击「添加教育经历」类安全按钮（每个标签只点一次防循环）；「下一步/下一页/前往审核」沿用安全点击与站点经验沉淀。
 - **同源 iframe 表单**：观察器聚合主文档与同源 iframe（跨域/data/about:srcdoc 不读取）的字段/错误/登录提示，定位自动切换到所属 frame；`get_current_page` 同样读取同源 iframe 文本与控件。
@@ -179,7 +181,7 @@ npm --prefix apps\desktop run test:e2e   # 需要可交互 Windows 桌面会话
 
 最近验证基线与详细记录见 `DEVELOPMENT_LOG.md`：
 
-- 后端全量：**250 passed, 1 failed**（唯一失败仍为此前既有的 `tests/e2e/test_sprint03_eval.py`：其中 IDEM01/REV01 使用 `.invalid` 测试域名，评测配置默认关闭真实站点模式故返回 403，12/14 通过，与本轮改动无关）。
+- 后端全量：**256 passed, 1 failed**（唯一失败仍为此前既有的 `tests/e2e/test_sprint03_eval.py`：其中 IDEM01/REV01 使用 `.invalid` 测试域名，评测配置默认关闭真实站点模式故返回 403，12/14 通过，与本轮改动无关）；DeepSeek Agent 升级后新增定向测试 `test_agent_native_tools.py` **6 passed**，相关聊天/模型/规划器/混合 Agent 定向回归 102 passed。
 - 桌面端：`typecheck`、`vitest`（59 项）、`build`、Electron E2E（`pass=true`，34 步，桥方法 77 个，无渲染控制台错误）。
 - Windows 打包：`npm --prefix apps/desktop run dist:win` 构建成功，生成 `apps/desktop/release/ApplyAgent-Setup-0.4.0.exe`（约 182MB）；`win-unpacked` 打包应用经 Playwright 启动冒烟通过（工作台/13 项导航/本地服务已连接/真实站点徽标/内置后端无令牌 401）。安装包未签名，且当前沙箱不允许写入用户目录，静默安装回归未在沙箱内执行。
 
@@ -189,6 +191,6 @@ npm --prefix apps\desktop run test:e2e   # 需要可交互 Windows 桌面会话
 2. **模型边界**：模型只接收脱敏上下文与受控引用；私密/机密值只传引用或掩码。网页/附件/工具结果均按不可信数据隔离。
 3. **最终提交**：`SubmissionController` 位于 Agent 图之外；仅当本人在审核页勾选确认并授权后执行一次；提交响应未知进入 `verifying` 只读核验，不自动重提。
 4. **人工接管**：登录/图形验证码/短信验证码/页面接管均需本人；验证码一次性填入，不落库/日志/记忆；接管请求拒绝存为文本回答。
-5. **已知限制**：跨域 iframe 与第三方复杂控件由人工处理；真实站点个别页面（重定向到门户、动态渲染异常等）仍可能触发人工接管请求；真实网站投递仅北森招商局租户已实测，其他北森租户与 Ant Design / Element 主流 ATS 表单模式已通过本地 DOM 夹具验证，仍需用本人真实账号逐站验收；模型输出质量取决于所配置的本地/云端模型，真实云端调用需用户自行在设置页填写 API Key 并测试连接；「找工作」已实测渠道依赖站点公开接口，站点改版或风控调整可能失效需维护（失败时提示原因并可打开官网）；其余未逐站验证的渠道仍为实验性启发式；登录/验证码始终由本人在可见浏览器完成。
+5. **已知限制**：跨域 iframe 与第三方复杂控件由人工处理；真实站点个别页面（重定向到门户、动态渲染异常等）仍可能触发人工接管请求；真实网站投递仅北森招商局租户已实测，其他北森租户与 Ant Design / Element 主流 ATS 表单模式已通过本地 DOM 夹具验证，仍需用本人真实账号逐站验收；模型输出质量取决于所配置的本地/云端模型，真实云端调用需用户自行在设置页填写 API Key 并测试连接（DeepSeek `deepseek-chat` 已完成连接、原生工具调用与规划器实测，但 API Key 不写入代码、日志或仓库）；「找工作」已实测渠道依赖站点公开接口，站点改版或风控调整可能失效需维护（失败时提示原因并可打开官网）；其余未逐站验证的渠道仍为实验性启发式；登录/验证码始终由本人在可见浏览器完成。
 6. **备份与安装包限制**：备份不包含系统凭据库中的 Vault 主密钥，换电脑/换系统用户恢复时加密资料可能无法解密而需重新录入；恢复会覆盖当前本地数据并自动重启应用；Windows 安装包尚未做代码签名（SmartScreen 可能提示未知发布者），安装/运行依赖本机 Microsoft Edge 或 Google Chrome（或已安装的 Playwright Chromium）。
 7. **文档**：完整迭代记录、验收数据与架构决策见 `DEVELOPMENT_LOG.md` 与 `docs/`、`plans/`。

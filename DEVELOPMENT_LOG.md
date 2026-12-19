@@ -832,3 +832,29 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 桌面端：`typecheck` 通过、`vitest` **59 passed**、`build` 通过、Electron E2E **pass=true（34 步，桥方法 77 个，无渲染控制台错误）**。
   - 打包：完整 `npm --prefix apps/desktop run dist:win` 退出码 0，生成 `apps/desktop/release/ApplyAgent-Setup-0.4.0.exe`（约 182MB）；最终 `win-unpacked` 经 Playwright 冒烟通过（标题 ApplyAgent、13 个导航、本地服务已连接、真实站点徽标、内置后端健康接口无令牌 401）。
   - 说明：Electron 40 中 `app.isPackaged` 在 `electron .` 开发启动下也会返回 true，已改用 `!process.defaultApp` 判定打包态并复测开发 E2E 与打包冒烟；PyInstaller 构建脚本改为逐文件复制规避 Node `cpSync` 在中文工作目录下的 EIO 问题。
+
+### AI Agent 升级：DeepSeek 原生工具调用、求职助手能力扩展与规划器 schema 修复（2026-12-19）
+
+- **背景**：用户提供 DeepSeek API Key，要求接入并「做成 agent，测一下效果」（反馈此前不够智能）。实现与实测中未把 Key 写入代码、日志、测试夹具或仓库；仅在用户明确确认后保存到本机桌面应用数据（系统凭据库加密的 Vault）。
+- **根因定位（用真实 DeepSeek 临时环境实测）**：
+  - 此前任务聊天走「JSON ReAct 文本协议」，模型偶发把 JSON 包在解释文字/代码块中即被判非法并降级为固定道歉语；且无任务时仍会调用任务工具。
+  - 核心问题在网申填写规划器：`SYSTEM_PROMPT_V1` 只描述「符合 ActionPlan schema」却未给出 schema/示例，DeepSeek 返回 `MODEL_INVALID_OUTPUT`（实测基线的未知字段/开放题均报错失败）。
+  - 规划器 `[FACT_REFS]` 对私密字段仅显示 `[SENSITIVE_MASKED]`，缺少中文标签，模型难以把「毕业院校」等中文标签映射到 `university` 等事实键。
+  - 聊天助手缺少工作台通用工具：未选中任务时无法查询全部任务、资料结构/关键缺口与投递清单，只能根据摘要泛泛回答。
+- **实现**：
+  - `providers/openai_compatible.py`：新增 `tool_chat_completion`（OpenAI 兼容原生 function calling，支持 tools/tool_choice、tool_calls 归一化、图片自动降级重试、canary 出站/回显检查；端点拒绝工具时抛出 `MODEL_TOOL_CALL_UNSUPPORTED`）；`plan_next_action` 默认 schema 重试 1 → 2。
+  - `providers/router.py`：`FallbackPlannerProvider` 新增 `tool_chat_completion`（本地优先/云端兜底，策略拒绝不降级）。
+  - `chat/agent.py`：新增原生工具调用 ReAct 循环（最多 6 轮，超限强制 `tool_choice=none` 收尾；工具调用结果以 `role=tool` + `tool_call_id` 回传，非法/不可用工具返回错误给模型）；无原生能力自动回退 JSON ReAct；解析器可从解释文字/代码围栏中恢复 JSON 对象并兼容 `tool_calls`、字符串 arguments；工具按场景动态启用（无任务不注入任务工具）。
+  - 新增工作台工具：`list_tasks`（状态筛选/各状态数量/待处理请求数）、`get_profile_overview`（已确认资料模块、关键字段缺口、附件；私密值仅显示已填写）、`list_application_lists`（清单与进度统计）；`runtime.chat_with_ai` 传入 `application_lists`/`vault`、注入当前日期、无任务提示与投递清单摘要；`CHAT_SYSTEM_PROMPT` 强化「先查工具再下结论、结论先行、给可执行步骤与可用文案、不得编造」。
+  - `providers/context_builder.py`：`SYSTEM_PROMPT_V1` 写入紧凑 ActionPlan JSON schema 与示例（总长 1463 字符 < 1800）；`FactRefSummary` 新增中文 `label` 并渲染到 `[FACT_REFS]`；硬截断逻辑优先保留 `[UNTRUSTED_PAGE_DATA_START]` 与页面数据；`agent/graph.py` 为字段/人工答案/多段经历/记忆事实补齐中文 label，并将非真实站点上下文预算 8000 → 10000 避免大表单页面 JSON 被截断。
+  - 桌面端：`RightPanel` 工具标签补充「投递任务/资料完整度/投递清单」；`ChatPage`/`RightPanel` 快捷提问改为资料完整度、投递进度、自我介绍、求职复盘，引导工具型对话。
+- **真实 DeepSeek 实测（`deepseek-chat`，临时实例，Key 仅经环境变量传入）**：
+  - 连接探针成功（约 344ms）；保存到本机桌面应用后再次连接测试成功（约 359ms，`last_test.ok=true`）。
+  - 聊天 1「帮我盘点资料完整度，还缺哪些关键信息？」：调用 `get_profile_overview`，给出已确认 9 项、缺失 3 项（项目经历/实习经历/可到岗时间）、附件为 0 与下一步建议；
+  - 聊天 2「我最近的投递任务进度怎么样？有哪些待我处理？」：调用 `list_tasks` + `list_application_lists`，列出 2 个排队任务、1 条待处理请求与清单统计；
+  - 聊天 3「写一段 1 分钟自我介绍，基于真实资料不要编造」：调用 `get_profile_overview` + `search_profile_memory`，给出 200 字草稿并明确列出不能编造的缺口；
+  - 聊天 4（任务上下文）「这个任务卡在哪？下一步我该做什么？」：调用 `get_task_overview` + `list_review_fields` + `search_profile_memory` + `get_task_activity`，定位「可到岗时间」缺口并给出操作步骤；
+  - 完整 API 链路（`/api/v1/chat/messages`，临时运行时注入 DeepSeek provider）：首轮 7.58s 调用 5 个工具（资料/任务/岗位推荐/搜索/简历优化）输出匹配度 28%、缺口排序与今日计划；追问 5.05s 调用 1 个工具输出逐字段可填写示例，对话持久化正常。
+  - 规划器：开放题「为什么申请这个岗位」输出 `ask_human` + 基于专业事实的 `suggested_answer`；未映射字段「毕业院校」正确输出 `fill` 并引用 `live:university`（基线同类请求此前均 `MODEL_INVALID_OUTPUT`）。
+- **本机启用**：经用户确认后，已将桌面端应用数据（`%APPDATA%/applyagent-desktop/app-data`）模型切换为云端 `https://api.deepseek.com/v1` / `deepseek-chat`，API Key 加密保存于 Vault，`last_test` 记录连接成功；未把 Key 写入仓库/日志/诊断包。
+- **自动化测试**：新增 `tests/integration/test_agent_native_tools.py`（原生工具调用运行时链路、工作台新工具脱敏与结果、端点不支持时降级 JSON、解析器恢复包裹 JSON、OpenAI 兼容 provider tools 契约、规划器 schema 与中文 label）6 passed；后端聊天/模型/规划器/混合 Agent/真实站点/职业分析定向回归 102 passed；完整 `pytest -q` **256 passed, 1 failed**（唯一失败仍为既有 `tests/e2e/test_sprint03_eval.py` 的 12/14 评测夹具问题）；桌面 `typecheck` 通过、`vitest` 59 passed、`build` 通过；`compileall` 通过；已确认仓库跟踪文件中不含真实 API Key。
