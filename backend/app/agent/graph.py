@@ -89,6 +89,7 @@ _VERIFICATION_SEND_EXCLUDE_RE = re.compile(
 )
 _PHONE_INPUT_RE = re.compile(r"(手机|电话|phone|mobile|tel)", re.IGNORECASE)
 _EMAIL_INPUT_RE = re.compile(r"(邮箱|电子邮件|e-?mail|mailbox)", re.IGNORECASE)
+_GENERIC_SELECT_OPTION_RE = re.compile(r"^(其他|其它|other)", re.IGNORECASE)
 
 
 def detect_takeover_interaction(
@@ -846,6 +847,32 @@ class HybridLangGraphAgent:
                     None,
                 )
                 if matched is None:
+                    if el.required:
+                        # Enumerated required select with a catch-all "其他": when the confirmed
+                        # value is not listed (e.g. 2028届 vs 2025届/2026届/其他), "其他" is the
+                        # only truthful category instead of ping-ponging the question to the user.
+                        generic = next(
+                            (
+                                opt
+                                for opt in el.options
+                                if _GENERIC_SELECT_OPTION_RE.match((opt.label or "").strip())
+                            ),
+                            None,
+                        )
+                        if generic is not None:
+                            return (
+                                SelectToolCall(
+                                    tool="select",
+                                    arguments=SelectArgs(
+                                        observation_id=obs.observation_id,
+                                        element_id=el.element_id,
+                                        option_id=generic.option_id,
+                                    ),
+                                    rationale=f"选择已知下拉字段 {field_key}（原值不在选项内，选择其他）",
+                                ),
+                                False,
+                                None,
+                            )
                     if el.required and missing_known_required is None:
                         missing_known_required = (field_key, label or el.element_id)
                     if self._config.real_site_pilot:

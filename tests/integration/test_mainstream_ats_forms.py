@@ -704,3 +704,116 @@ def test_phoenix_date_picker_selects_chinese_date_and_verifies(tmp_path: Path) -
             runtime.checkpoints.close()
         except Exception:
             pass
+
+
+GENERIC_OPTION_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>绑定</title></head>
+<body>
+<form onsubmit="return false;">
+  <div class="form-item form-item--phoenix">
+    <div class="form-item__title"><a class="form-item__required"></a><label class="form-item__text">毕业届别</label></div>
+    <div class="form-item__control">
+      <div class="phoenix-select phoenix-select--editable">
+        <div class="phoenix-select__placeHolder">请选择</div>
+        <ul class="phoenix-select__content">
+          <li class="phoenix-select__inputWrapper"><input class="phoenix-select__input" value="" /></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="phoenix-selectList" style="display:none;position:absolute;left:20px;top:80px;width:260px;">
+    <div class="phoenix-selectList__contentWraper">
+      <ul class="phoenix-selectList__list">
+        <li class="phoenix-selectList__listItem"><span class="phoenix-selectList__singleLabel">2025届</span></li>
+        <li class="phoenix-selectList__listItem"><span class="phoenix-selectList__singleLabel">2026届</span></li>
+        <li class="phoenix-selectList__listItem"><span class="phoenix-selectList__singleLabel">其他</span></li>
+      </ul>
+    </div>
+  </div>
+</form>
+<script>
+  const sel = document.querySelector('.phoenix-select');
+  const list = document.querySelector('.phoenix-selectList');
+  const input = document.querySelector('.phoenix-select__input');
+  sel.addEventListener('click', () => { list.style.display = 'block'; });
+  list.addEventListener('click', (event) => {
+    const li = event.target.closest('.phoenix-selectList__listItem');
+    if (!li) return;
+    const text = li.innerText.trim();
+    input.value = text;
+    document.querySelector('.phoenix-select__placeHolder').textContent = text;
+    list.style.display = 'none';
+  });
+</script>
+</body></html>"""
+
+
+class _GenericOptionHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        data = GENERIC_OPTION_HTML.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def test_required_select_falls_back_to_other_when_value_not_listed(tmp_path: Path) -> None:
+    runtime = AppRuntime(
+        config=AppConfig(app_data_dir=tmp_path / "app-data"),
+        keyring_store=InMemoryKeyringStore(),
+        allow_explicit_loopback=False,
+    )
+    runtime.profile.upsert_confirmed_field(
+        field_key="graduation_year", value="2028届", entity_key="self"
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _GenericOptionHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "browser",
+        headless=True,
+        bypass_proxy_for_loopback=True,
+    )
+    runtime.resolver.register_url("url:generic", base_url)
+    policy = PolicyGateway(
+        allowed_origins={base_url},
+        resolver=runtime.resolver,
+        config=cfg,
+        allow_explicit_loopback=True,
+    )
+    session = BrowserSession(policy=policy, config=cfg)
+    session.start()
+    observer = PageObserver(session=session, redaction=runtime.redaction)
+    tools = BrowserTools(
+        session=session,
+        observer=observer,
+        policy=policy,
+        resolver=runtime.resolver,
+        redaction=runtime.redaction,
+    )
+    try:
+        assert tools.navigate(NavigateArgs(approved_url_ref="url:generic")).status == "ok"
+        obs = tools.observe()
+        element = next(el for el in obs.elements if el.label == "毕业届别")
+        assert element.input_type == "custom_select"
+        result = tools.fill(
+            FillArgs(
+                observation_id=obs.observation_id,
+                element_id=element.element_id,
+                value_ref="live:graduation_year",
+            )
+        )
+        assert result.status == "ok", (result.code, result.safe_message)
+        assert session.page.locator(".phoenix-select__input").input_value() == "其他"
+    finally:
+        session.close()
+        server.shutdown()
+        server.server_close()
+        try:
+            runtime.checkpoints.close()
+        except Exception:
+            pass

@@ -838,3 +838,73 @@ def test_repeated_missing_field_after_resume_opens_new_pending_request(
         assert pending[0].field_key == "preferred_city"
         assert pending[0].id != req1.id
         assert len(store.list_human_requests(task.id)) == 2
+
+
+def test_required_native_select_falls_back_to_other_when_value_not_listed(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from backend.app.domain.models import (
+        ObservedElement,
+        OptionDescriptor,
+        PageKind,
+        PageObservation,
+    )
+    from backend.app.providers.schemas import SelectToolCall
+
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", headless=True)
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    resolver.register_field("live:graduation_year", "2028届")
+    store = TaskStore(db, redaction=redaction)
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        task = store.create_task(
+            job_ref="job-select",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:select",
+            allowed_origin="https://example.com:443",
+            form_type="standard",
+            application_key="select-other",
+        )
+        agent = HybridLangGraphAgent(
+            store=store,
+            tools=SimpleNamespace(),  # type: ignore[arg-type]
+            resolver=resolver,
+            review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+            field_map={"毕业届别": ("graduation_year", "live:graduation_year")},
+        )
+        element = ObservedElement(
+            element_id="e1",
+            label="毕业届别",
+            role="combobox",
+            tag="select",
+            name_attr="graduation_year",
+            required=True,
+            visible=True,
+            dom_uid="aa_g",
+            options=[
+                OptionDescriptor(option_id="opt_1_1", label="2025届", value_hash="a"),
+                OptionDescriptor(option_id="opt_1_2", label="2026届", value_hash="b"),
+                OptionDescriptor(option_id="opt_1_3", label="其他", value_hash="c"),
+            ],
+        )
+        obs = PageObservation(
+            observation_id="obs_1",
+            page_kind=PageKind.APPLICATION_FORM,
+            origin="https://example.com:443",
+            url_path="/apply",
+            title="在线申请",
+            page_fingerprint="fp",
+            elements=[element],
+        )
+        plan, _, missing = agent._deterministic_plan(task.id, obs)
+        assert isinstance(plan, SelectToolCall)
+        assert plan.arguments.option_id == "opt_1_3"
+        assert missing is None

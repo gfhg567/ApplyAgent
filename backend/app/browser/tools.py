@@ -88,6 +88,7 @@ _READ_CUSTOM_CONTROL_JS = r"""
 _DATE_VALUE_RE = re.compile(
     r"^(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*日?$"
 )
+_GENERIC_OPTION_RE = re.compile(r"^(其他|其它|other)", re.IGNORECASE)
 
 
 def _norm_choice(value: str) -> str:
@@ -569,10 +570,25 @@ class BrowserTools:
                     match = self._pick_choice(target_value, [text for text, _ in entries])
                     if match is not None:
                         break
-        if match is None and allow_single_fallback and len(entries) == 1:
-            # Required custom select with exactly one available option (e.g. a job with a
-            # single work location): there is no choice to guess, so select the sole option.
-            match = entries[0][0]
+        if match is None and allow_single_fallback:
+            if len(entries) == 1:
+                # Required custom select with exactly one available option (e.g. a job with a
+                # single work location): there is no choice to guess, so select the sole option.
+                match = entries[0][0]
+            else:
+                # Enumerated options often end with a catch-all "其他" (e.g. 毕业届别 only lists
+                # 2025届/2026届/其他 while the user graduates in 2028): when the confirmed value
+                # is not listed, "其他" is the only truthful category rather than a guess.
+                generic = next(
+                    (
+                        text
+                        for text, _ in entries
+                        if _GENERIC_OPTION_RE.match(text.strip())
+                    ),
+                    None,
+                )
+                if generic is not None:
+                    match = generic
         if match is None:
             try:
                 page.keyboard.press("Escape")
