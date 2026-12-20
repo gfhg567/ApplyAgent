@@ -1239,3 +1239,127 @@ def test_missing_field_uses_model_followup_question_and_grounded_suggestion(
         assert applied is not None
         assert applied["pending_question"] == "请确认你的户口所在地（省/市，例如 福建省/漳州市）"
         assert applied["pending_suggestion"] == "福建省/漳州市"
+
+
+def test_model_ask_about_filled_field_is_redirected_to_actual_missing_field(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from backend.app.domain.models import (
+        ObservedElement,
+        PageKind,
+        PageObservation,
+        ToolResult,
+    )
+    from backend.app.providers.schemas import AskHumanAction
+
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", headless=True)
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    store = TaskStore(db, redaction=redaction)
+    seen_missing: list[dict[str, object]] = []
+
+    class _DistractedProvider:
+        provider_name = "offline:distracted_model"
+
+        def plan_next_action(self, context):
+            return AskHumanAction(
+                kind="ask_human",
+                field_key="preferred_city",
+                field_label="意向工作地点",
+                reason_code="CITY_MISMATCH",
+                question="表单已填长沙，但意向是深圳，请确认保留长沙还是改为深圳？",
+                suggested_answer="深圳",
+                request_kind="missing_field",
+            )
+
+        def suggest_missing_field(self, **kwargs):
+            seen_missing.append(kwargs)
+            return {
+                "question": "请填写你的英语等级（如 CET-4、CET-6、雅思 6.5）",
+                "suggested_answer": "",
+                "reason": "资料中没有英语等级",
+            }
+
+        def choose_option(self, **kwargs):
+            return None
+
+    obs = PageObservation(
+        observation_id="obs_1",
+        page_kind=PageKind.APPLICATION_FORM,
+        origin="https://example.com:443",
+        url_path="/apply",
+        title="在线申请",
+        page_fingerprint="fp-d",
+        elements=[
+            ObservedElement(
+                element_id="e1",
+                label="意向工作地点",
+                role="combobox",
+                tag="input",
+                input_type="custom_select",
+                name_attr="preferred_city",
+                required=True,
+                visible=True,
+                filled=True,
+                dom_uid="aa_city",
+            ),
+            ObservedElement(
+                element_id="e2",
+                label="英语等级",
+                role="textbox",
+                tag="input",
+                input_type="text",
+                name_attr="english_level_raw",
+                required=True,
+                visible=True,
+                dom_uid="aa_en",
+            ),
+        ],
+    )
+
+    class _StubTools:
+        def observe_settled(self, timeout_ms: int = 0) -> PageObservation:
+            return obs
+
+        def verify_field(self, args) -> ToolResult:
+            return ToolResult(
+                status="ok",
+                code="FIELD_VERIFIED",
+                observation_id=args.observation_id,
+                evidence_ref="local:verified",
+                safe_message="Field matches expected value_ref",
+            )
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        task = store.create_task(
+            job_ref="job-redirect-missing",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:redirect-missing",
+            allowed_origin="https://example.com:443",
+            form_type="standard",
+            application_key="redirect-missing",
+        )
+        agent = HybridLangGraphAgent(
+            store=store,
+            tools=_StubTools(),  # type: ignore[arg-type]
+            resolver=resolver,
+            review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+            provider=_DistractedProvider(),  # type: ignore[arg-type]
+            field_map={"意向工作地点": ("preferred_city", "fixture:profile:preferred_city")},
+        )
+        out = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+        assert out.task.state == TaskState.WAITING_HUMAN
+        req = store.list_human_requests(task.id, status="pending")[0]
+        assert req.field_label == "英语等级"
+        assert "英语等级" in str(req.question_schema.get("question"))
+        assert "长沙" not in str(req.question_schema.get("question"))
+        assert not req.question_schema.get("suggested_answer")
+        assert seen_missing and seen_missing[0]["field_label"] == "英语等级"

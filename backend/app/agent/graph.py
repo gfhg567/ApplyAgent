@@ -1427,6 +1427,19 @@ class HybridLangGraphAgent:
                 fkey = plan.field_key
                 if self._config.real_site_pilot:
                     fkey = self._canonical_ask_field_key(obs, plan, missing_req)
+                if missing_req is not None and fkey != missing_req[0]:
+                    # A filled field's exact value vs a stated preference mismatch (e.g. a
+                    # single-option job location) can distract the model into re-asking an
+                    # already-resolved field while another required field is still missing.
+                    # Prefer asking about the actually missing field instead.
+                    target_filled = any(
+                        (not el.disabled)
+                        and el.filled
+                        and self._semantic_field_key(obs, el)[0] == fkey
+                        for el in obs.elements
+                    )
+                    if target_filled:
+                        return _human_update_for_missing(*missing_req)
                 label = (plan.field_label or "").strip() or plan.question or fkey
                 return {
                     "pending_request_kind": plan.request_kind,
