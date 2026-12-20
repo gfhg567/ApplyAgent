@@ -385,9 +385,8 @@ def test_beisen_zhiye_adapter_resolves_city_and_builds_detail_links() -> None:
     assert first.location == "广东省·深圳市"
     assert first.batch_name == "校园招聘"
     assert first.external_id == "123456"
-    assert first.apply_url.startswith("https://cmhk.zhiye.com/custom/xq?")
+    assert first.apply_url.startswith("https://cmhk.zhiye.com/campus/detail?")
     assert "jobAdId=11111111-2222-3333-4444-555555555555" in first.apply_url
-    assert "jc=2" in first.apply_url
     second = outcome.cards[1]
     assert second.company_name == "示例数科"
     assert "共 5 条，展示前 2 条" in outcome.message
@@ -537,8 +536,9 @@ def test_beisen_zhiye_adapter_auto_discovers_portal_id_from_portal_page() -> Non
     # Empty Org/Classification falls back to the configured tenant name.
     assert card.company_name == "三一集团"
     assert card.batch_name == "实习生招聘"
-    assert "jc=3" in card.apply_url
-    assert card.apply_url.startswith("https://sany.zhiye.com/custom/xq?")
+    assert card.apply_url == (
+        "https://sany.zhiye.com/intern/detail?jobAdId=99999999-2222-3333-4444-555555555555"
+    )
 
 
 def test_beisen_zhiye_adapter_reports_missing_portal_configuration() -> None:

@@ -567,21 +567,11 @@ def _search_beisen_zhiye(
                     classification_two = clean_text(
                         item.get("ClassificationTwo"), 120
                     )
+                    category_text = clean_text(item.get("Category"), 120)
                     category_id = item.get("CategoryId")
-                    jc = (
-                        str(category_id)
-                        if category_id not in (None, "")
-                        else str(categories[0])
-                    )
-                    query = urlencode(
-                        {
-                            "hideAll": "true",
-                            "jc": clean_text(jc, 8),
-                            "ClassificationTwo": classification_two,
-                            "jobAdId": item_id,
-                        }
-                    )
-                    apply_url = f"{base}/custom/xq?{query}"
+                    is_intern = str(category_id).strip() == "3" or "实习" in category_text
+                    detail_path = "intern/detail" if is_intern else "campus/detail"
+                    apply_url = f"{base}/{detail_path}?{urlencode({'jobAdId': item_id})}"
                     if apply_url in seen:
                         continue
                     seen.add(apply_url)

@@ -209,7 +209,7 @@ def test_real_adapters_search_save_and_dedupe_local_jobs(tmp_path: Path) -> None
 
         beisen = by_title["算法工程师（校招）"]
         assert beisen["company_name"] == "示例集团数科"
-        assert beisen["apply_url"].startswith("https://cmhk.zhiye.com:443/custom/xq?")
+        assert beisen["apply_url"].startswith("https://cmhk.zhiye.com:443/campus/detail?")
         assert "jobAdId=11111111-2222-3333-4444-555555555555" in beisen["apply_url"]
         assert beisen["job_id"].startswith("job-")
 
