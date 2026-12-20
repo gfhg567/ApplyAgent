@@ -40,6 +40,23 @@ class FallbackPlannerProvider:
                 raise
             return self._fallback.plan_next_action(context)
 
+    def choose_option(self, **kwargs: object) -> dict[str, object] | None:
+        """Model-assisted option matching with the same local-first/cloud-fallback semantics."""
+        try:
+            method = getattr(self._primary, "choose_option", None)
+            if not callable(method):
+                raise AttributeError("primary provider does not support option matching")
+            return method(**kwargs)
+        except PolicyDeniedError:
+            raise
+        except (ApplyAgentError, AttributeError):
+            if self._fallback is None:
+                return None
+            method = getattr(self._fallback, "choose_option", None)
+            if not callable(method):
+                return None
+            return method(**kwargs)
+
     def chat_completion(
         self,
         *,

@@ -90,6 +90,15 @@ _VERIFICATION_SEND_EXCLUDE_RE = re.compile(
 _PHONE_INPUT_RE = re.compile(r"(手机|电话|phone|mobile|tel)", re.IGNORECASE)
 _EMAIL_INPUT_RE = re.compile(r"(邮箱|电子邮件|e-?mail|mailbox)", re.IGNORECASE)
 _GENERIC_SELECT_OPTION_RE = re.compile(r"^(其他|其它|other)", re.IGNORECASE)
+_AVAILABLE_OPTIONS_RE = re.compile(r"页面可选项：([^）]+)")
+
+
+def parse_available_options(message: str) -> list[str]:
+    """Extract the option labels embedded in a custom-select failure message, if any."""
+    matched = _AVAILABLE_OPTIONS_RE.search(message or "")
+    if not matched:
+        return []
+    return [part.strip() for part in matched.group(1).split("、") if part.strip()]
 
 
 def detect_takeover_interaction(
@@ -1126,6 +1135,125 @@ class HybridLangGraphAgent:
             return missing_req[0]
         return raw or label or "unknown_field"
 
+    def _llm_option_match_plan(
+        self,
+        task: TaskRecord,
+        obs: PageObservation,
+        state: AgentState,
+        missing_req: tuple[str, str],
+    ) -> FillToolCall | SelectToolCall | None:
+        """Ask the model to match a confirmed public fact to one of the page's real options."""
+        chooser = getattr(self._provider, "choose_option", None)
+        if not callable(chooser):
+            return None
+        field_key, field_label = missing_req
+        target_el: ObservedElement | None = None
+        default_ref: str | None = None
+        for el in obs.elements:
+            if el.disabled or el.is_submit_like or not el.visible or el.filled:
+                continue
+            candidate_key, candidate_ref = self._semantic_field_key(obs, el)
+            if candidate_key == field_key:
+                target_el = el
+                default_ref = candidate_ref
+                break
+        if target_el is None:
+            return None
+        latest: dict[str, str] | None = None
+        for item in reversed(state["recent_results"]):
+            if item.get("field_key") == field_key:
+                latest = item
+                break
+        if latest is not None and latest.get("ai_option") == "1":
+            # A model-picked option already failed for this field: fall back to the human.
+            return None
+        options: list[str] = []
+        failure_message = ""
+        if target_el.input_type == "custom_select":
+            if latest is None or latest.get("status") != "error":
+                return None
+            options = [
+                part.strip()
+                for part in str(latest.get("options") or "").split("、")
+                if part.strip()
+            ]
+            failure_message = str(latest.get("message") or "")
+        elif target_el.role == "combobox" and target_el.options:
+            options = [opt.label for opt in target_el.options if (opt.label or "").strip()]
+            failure_message = "用户的确认值不在页面下拉选项中"
+        else:
+            return None
+        if not options:
+            return None
+        value_ref = self._lookup_value_ref(task.id, field_key, default_ref)
+        if value_ref is None:
+            return None
+        try:
+            field = self._resolver.resolve_field(value_ref)
+        except Exception:
+            return None
+        if field.sensitivity.value != "public":
+            # Never send private/secret values to the model for option matching.
+            return None
+        try:
+            decision = chooser(
+                field_label=field_label,
+                current_value=field.value,
+                options=options[:40],
+                failure_message=failure_message[:200],
+            )
+        except (ApplyAgentError, PolicyDeniedError):
+            return None
+        except Exception:
+            return None
+        if not isinstance(decision, dict):
+            return None
+        if str(decision.get("action") or "").strip().lower() != "choose":
+            return None
+        chosen = str(decision.get("option") or "").strip()
+        if chosen not in options:
+            return None
+        reason = self._redaction.sanitize_text(str(decision.get("reason") or ""))[:120]
+        rationale = f"AI匹配选项：{chosen}" + (f"（{reason}）" if reason else "")
+        try:
+            self._store.append_event(
+                task_id=task.id,
+                event_type="agent.ai_decision",
+                payload={
+                    "field_key": field_key,
+                    "field_label": self._redaction.sanitize_text(field_label)[:120],
+                    "chosen": self._redaction.sanitize_text(chosen)[:80],
+                    "reason": reason,
+                },
+            )
+        except Exception:
+            pass
+        if target_el.input_type == "custom_select":
+            return FillToolCall(
+                tool="fill",
+                arguments=FillArgs(
+                    observation_id=obs.observation_id,
+                    element_id=target_el.element_id,
+                    value_ref=value_ref,
+                    option_label=chosen,
+                ),
+                rationale=rationale[:240],
+            )
+        matched_option = next(
+            (opt for opt in target_el.options if opt.label == chosen), None
+        )
+        if matched_option is None:
+            return None
+        return SelectToolCall(
+            tool="select",
+            arguments=SelectArgs(
+                observation_id=obs.observation_id,
+                element_id=target_el.element_id,
+                option_id=matched_option.option_id,
+            ),
+            rationale=rationale[:240],
+        )
+
     def _plan_node_body(self, state: AgentState) -> dict[str, object]:
         task = self._store.get_task(state["task_id"])
         obs = self._live_obs[task.id]
@@ -1139,6 +1267,17 @@ class HybridLangGraphAgent:
                 "plan_action_json": det_plan.model_dump_json(),
                 "next_route": "execute",
             }
+
+        # 1a. AI option analysis: when a required select/dropdown has real page options but
+        # the confirmed value did not literally match any of them, let the configured model
+        # reason about semantic equivalence / category fallback before interrupting the human.
+        if missing_req is not None and self._provider is not None:
+            llm_option_plan = self._llm_option_match_plan(task, obs, state, missing_req)
+            if llm_option_plan is not None:
+                return {
+                    "plan_action_json": llm_option_plan.model_dump_json(),
+                    "next_route": "execute",
+                }
 
         # 1b. Safe expand/add-entry controls reveal hidden sections/fields before concluding.
         if missing_req is None:
@@ -1445,15 +1584,25 @@ class HybridLangGraphAgent:
                 used_att.append(plan.arguments.attachment_ref)
 
         recent = list(state["recent_results"])[-5:]
-        recent.append(
-            {
-                "op": op,
-                "field_key": field_key,
-                "status": res.status,
-                "code": res.code,
-                "message": self._redaction.sanitize_text(res.safe_message)[:160],
-            }
-        )
+        recent_entry: dict[str, str] = {
+            "op": op,
+            "field_key": field_key,
+            "status": res.status,
+            "code": res.code,
+            "message": self._redaction.sanitize_text(res.safe_message)[:320],
+        }
+        available_options = parse_available_options(res.safe_message)
+        if available_options:
+            recent_entry["options"] = self._redaction.sanitize_text(
+                "、".join(available_options)
+            )[:200]
+        if isinstance(plan, FillToolCall) and plan.arguments.option_label:
+            recent_entry["option_label"] = self._redaction.sanitize_text(
+                plan.arguments.option_label
+            )[:80]
+        if str(plan.rationale or "").startswith("AI匹配选项"):
+            recent_entry["ai_option"] = "1"
+        recent.append(recent_entry)
 
         fcounts = dict(state["failure_counts"])
         if res.status == "ok":

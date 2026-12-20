@@ -844,9 +844,14 @@ class BrowserTools:
             if element.input_type in ("custom_select", "custom_radio"):
                 try:
                     if element.input_type == "custom_select":
+                        target_text = (
+                            validated.option_label.strip()
+                            if validated.option_label
+                            else field.value
+                        )
                         self._choose_custom_select(
                             locator,
-                            field.value,
+                            target_text,
                             allow_single_fallback=bool(element.required),
                         )
                     else:

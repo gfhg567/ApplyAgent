@@ -908,3 +908,205 @@ def test_required_native_select_falls_back_to_other_when_value_not_listed(
         assert isinstance(plan, SelectToolCall)
         assert plan.arguments.option_id == "opt_1_3"
         assert missing is None
+
+
+def test_llm_option_match_plan_uses_model_choice_for_public_select(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from backend.app.domain.models import (
+        ObservedElement,
+        PageKind,
+        PageObservation,
+        SensitivityLevel,
+    )
+    from backend.app.providers.schemas import FillToolCall
+
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", headless=True)
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    resolver.register_field("live:political_status", "预备党员")
+    resolver.register_field(
+        "live:id_number", "CANARY-ID-9988776655", sensitivity=SensitivityLevel.SECRET
+    )
+    store = TaskStore(db, redaction=redaction)
+    seen: list[dict[str, object]] = []
+
+    class _OptionProvider:
+        provider_name = "offline:option_model"
+
+        def plan_next_action(self, context):  # pragma: no cover - unused here
+            raise AssertionError("plan_next_action should not be called")
+
+        def choose_option(self, **kwargs):
+            seen.append(kwargs)
+            if kwargs.get("field_label") == "证件号码":
+                raise AssertionError("private fields must never be sent to the model")
+            return {"action": "choose", "option": "中共党员", "reason": "预备党员属于党员类别"}
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        task = store.create_task(
+            job_ref="job-model-option",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:model-option",
+            allowed_origin="https://example.com:443",
+            form_type="standard",
+            application_key="model-option",
+        )
+        agent = HybridLangGraphAgent(
+            store=store,
+            tools=SimpleNamespace(),  # type: ignore[arg-type]
+            resolver=resolver,
+            review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+            provider=_OptionProvider(),  # type: ignore[arg-type]
+            field_map={
+                "political_status": ("political_status", "live:political_status"),
+                "证件号码": ("id_number", "live:id_number"),
+            },
+        )
+        element = ObservedElement(
+            element_id="e1",
+            label="政治面貌",
+            role="combobox",
+            tag="input",
+            input_type="custom_select",
+            name_attr="political_status",
+            required=True,
+            visible=True,
+            dom_uid="aa_p",
+        )
+        obs = PageObservation(
+            observation_id="obs_1",
+            page_kind=PageKind.APPLICATION_FORM,
+            origin="https://example.com:443",
+            url_path="/apply",
+            title="在线申请",
+            page_fingerprint="fp",
+            elements=[element],
+        )
+        state = {
+            "recent_results": [
+                {
+                    "op": "fill",
+                    "field_key": "political_status",
+                    "status": "error",
+                    "code": "VALIDATION_FAILED",
+                    "message": "Custom dropdown has no matching option for '预备党员'（页面可选项：中共党员、共青团员、群众）",
+                    "options": "中共党员、共青团员、群众",
+                }
+            ]
+        }
+        plan = agent._llm_option_match_plan(  # type: ignore[arg-type]
+            task, obs, state, ("political_status", "政治面貌")
+        )
+        assert isinstance(plan, FillToolCall)
+        assert plan.arguments.value_ref == "live:political_status"
+        assert plan.arguments.option_label == "中共党员"
+        assert plan.rationale.startswith("AI匹配选项：中共党员")
+        ai_events = [e for e in store.list_events(task.id) if e.type == "agent.ai_decision"]
+        assert ai_events and ai_events[-1].payload.get("chosen") == "中共党员"
+        assert seen and seen[0]["current_value"] == "预备党员"
+        assert seen[0]["options"] == ["中共党员", "共青团员", "群众"]
+
+        # Private/secret facts must never be sent to the model for option matching.
+        private_element = ObservedElement(
+            element_id="e2",
+            label="证件号码",
+            role="combobox",
+            tag="input",
+            input_type="custom_select",
+            name_attr="id_number",
+            required=True,
+            visible=True,
+            dom_uid="aa_id",
+        )
+        private_obs = obs.model_copy(update={"elements": [private_element]})
+        private_state = {
+            "recent_results": [
+                {
+                    "op": "fill",
+                    "field_key": "id_number",
+                    "status": "error",
+                    "code": "VALIDATION_FAILED",
+                    "message": "no match（页面可选项：A、B）",
+                    "options": "A、B",
+                }
+            ]
+        }
+        assert (
+            agent._llm_option_match_plan(  # type: ignore[arg-type]
+                task, private_obs, private_state, ("id_number", "证件号码")
+            )
+            is None
+        )
+        # A model-picked option that already failed must fall back to the human (no loop).
+        retried_state = {
+            "recent_results": [
+                {
+                    "op": "fill",
+                    "field_key": "political_status",
+                    "status": "error",
+                    "code": "VALIDATION_FAILED",
+                    "message": "again",
+                    "options": "中共党员、共青团员、群众",
+                    "ai_option": "1",
+                }
+            ]
+        }
+        assert (
+            agent._llm_option_match_plan(  # type: ignore[arg-type]
+                task, obs, retried_state, ("political_status", "政治面貌")
+            )
+            is None
+        )
+
+
+def test_openai_provider_choose_option_validates_against_real_options(tmp_path: Path) -> None:
+    import json
+
+    from backend.app.providers.openai_compatible import OpenAICompatibleProvider
+
+    _, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    provider = OpenAICompatibleProvider(
+        base_url="https://api.deepseek.com/v1",
+        api_key="test-key",
+        model="deepseek-chat",
+        redaction=redaction,
+    )
+    captured: list[dict[str, object]] = []
+
+    def fake_chat(**kwargs):
+        captured.append(kwargs)
+        return json.dumps(
+            {"action": "choose", "option": "其他", "reason": "2028届不在列表中"},
+            ensure_ascii=False,
+        )
+
+    provider.chat_completion = fake_chat  # type: ignore[method-assign]
+    result = provider.choose_option(
+        field_label="毕业届别",
+        current_value="2028届",
+        options=["2025届", "2026届", "其他"],
+        failure_message="no matching option",
+    )
+    assert result == {"action": "choose", "option": "其他", "reason": "2028届不在列表中"}
+    assert captured and "2028届" in str(captured[0]["messages"])
+
+    provider.chat_completion = lambda **kwargs: json.dumps(  # type: ignore[method-assign]
+        {"action": "choose", "option": "2099届"}, ensure_ascii=False
+    )
+    assert (
+        provider.choose_option(
+            field_label="毕业届别",
+            current_value="2028届",
+            options=["2025届", "2026届", "其他"],
+        )
+        is None
+    )

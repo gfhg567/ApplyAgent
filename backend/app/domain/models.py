@@ -114,6 +114,7 @@ class FillArgs(StrictModel):
     observation_id: str = Field(min_length=1)
     element_id: str = Field(min_length=1)
     value_ref: str = Field(min_length=1)
+    option_label: str | None = Field(default=None, max_length=120)
 
 
 class SelectArgs(StrictModel):
