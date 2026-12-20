@@ -57,6 +57,23 @@ class FallbackPlannerProvider:
                 return None
             return method(**kwargs)
 
+    def suggest_missing_field(self, **kwargs: object) -> dict[str, object] | None:
+        """Model-drafted missing-field follow-up with local-first/cloud-fallback semantics."""
+        try:
+            method = getattr(self._primary, "suggest_missing_field", None)
+            if not callable(method):
+                raise AttributeError("primary provider does not support missing-field drafting")
+            return method(**kwargs)
+        except PolicyDeniedError:
+            raise
+        except (ApplyAgentError, AttributeError):
+            if self._fallback is None:
+                return None
+            method = getattr(self._fallback, "suggest_missing_field", None)
+            if not callable(method):
+                return None
+            return method(**kwargs)
+
     def chat_completion(
         self,
         *,

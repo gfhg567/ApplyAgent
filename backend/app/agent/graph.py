@@ -1141,11 +1141,15 @@ class HybridLangGraphAgent:
         obs: PageObservation,
         state: AgentState,
         missing_req: tuple[str, str],
-    ) -> FillToolCall | SelectToolCall | None:
-        """Ask the model to match a confirmed public fact to one of the page's real options."""
+    ) -> tuple[FillToolCall | SelectToolCall | None, str | None]:
+        """Ask the model to match a confirmed public fact to one of the page's real options.
+
+        Returns ``(plan_or_none, ask_human_question)``; the question is set when the model
+        explicitly asked for a human follow-up instead of choosing an option.
+        """
         chooser = getattr(self._provider, "choose_option", None)
         if not callable(chooser):
-            return None
+            return None, None
         field_key, field_label = missing_req
         target_el: ObservedElement | None = None
         default_ref: str | None = None
@@ -1158,7 +1162,7 @@ class HybridLangGraphAgent:
                 default_ref = candidate_ref
                 break
         if target_el is None:
-            return None
+            return None, None
         latest: dict[str, str] | None = None
         for item in reversed(state["recent_results"]):
             if item.get("field_key") == field_key:
@@ -1166,12 +1170,12 @@ class HybridLangGraphAgent:
                 break
         if latest is not None and latest.get("ai_option") == "1":
             # A model-picked option already failed for this field: fall back to the human.
-            return None
+            return None, None
         options: list[str] = []
         failure_message = ""
         if target_el.input_type == "custom_select":
             if latest is None or latest.get("status") != "error":
-                return None
+                return None, None
             options = [
                 part.strip()
                 for part in str(latest.get("options") or "").split("、")
@@ -1182,19 +1186,19 @@ class HybridLangGraphAgent:
             options = [opt.label for opt in target_el.options if (opt.label or "").strip()]
             failure_message = "用户的确认值不在页面下拉选项中"
         else:
-            return None
+            return None, None
         if not options:
-            return None
+            return None, None
         value_ref = self._lookup_value_ref(task.id, field_key, default_ref)
         if value_ref is None:
-            return None
+            return None, None
         try:
             field = self._resolver.resolve_field(value_ref)
         except Exception:
-            return None
+            return None, None
         if field.sensitivity.value != "public":
             # Never send private/secret values to the model for option matching.
-            return None
+            return None, None
         try:
             decision = chooser(
                 field_label=field_label,
@@ -1203,16 +1207,22 @@ class HybridLangGraphAgent:
                 failure_message=failure_message[:200],
             )
         except (ApplyAgentError, PolicyDeniedError):
-            return None
+            return None, None
         except Exception:
-            return None
+            return None, None
         if not isinstance(decision, dict):
-            return None
-        if str(decision.get("action") or "").strip().lower() != "choose":
-            return None
+            return None, None
+        action = str(decision.get("action") or "").strip().lower()
+        if action == "ask_human":
+            question = self._redaction.sanitize_text(
+                str(decision.get("question") or "")
+            ).strip()[:300]
+            return None, question or None
+        if action != "choose":
+            return None, None
         chosen = str(decision.get("option") or "").strip()
         if chosen not in options:
-            return None
+            return None, None
         reason = self._redaction.sanitize_text(str(decision.get("reason") or ""))[:120]
         rationale = f"AI匹配选项：{chosen}" + (f"（{reason}）" if reason else "")
         try:
@@ -1230,29 +1240,101 @@ class HybridLangGraphAgent:
         except Exception:
             pass
         if target_el.input_type == "custom_select":
-            return FillToolCall(
-                tool="fill",
-                arguments=FillArgs(
-                    observation_id=obs.observation_id,
-                    element_id=target_el.element_id,
-                    value_ref=value_ref,
-                    option_label=chosen,
+            return (
+                FillToolCall(
+                    tool="fill",
+                    arguments=FillArgs(
+                        observation_id=obs.observation_id,
+                        element_id=target_el.element_id,
+                        value_ref=value_ref,
+                        option_label=chosen,
+                    ),
+                    rationale=rationale[:240],
                 ),
-                rationale=rationale[:240],
+                None,
             )
         matched_option = next(
             (opt for opt in target_el.options if opt.label == chosen), None
         )
         if matched_option is None:
-            return None
-        return SelectToolCall(
-            tool="select",
-            arguments=SelectArgs(
-                observation_id=obs.observation_id,
-                element_id=target_el.element_id,
-                option_id=matched_option.option_id,
+            return None, None
+        return (
+            SelectToolCall(
+                tool="select",
+                arguments=SelectArgs(
+                    observation_id=obs.observation_id,
+                    element_id=target_el.element_id,
+                    option_id=matched_option.option_id,
+                ),
+                rationale=rationale[:240],
             ),
-            rationale=rationale[:240],
+            None,
+        )
+
+    def _llm_missing_field_update(
+        self,
+        task: TaskRecord,
+        obs: PageObservation,
+        missing_req: tuple[str, str],
+        *,
+        question_hint: str | None = None,
+    ) -> dict[str, object] | None:
+        """Let the model draft a friendly follow-up question (and grounded suggestion) for a gap."""
+        field_key, field_label = missing_req
+        if question_hint:
+            return self._human_missing_update(
+                field_key, field_label, question=question_hint
+            )
+        suggester = getattr(self._provider, "suggest_missing_field", None)
+        if not callable(suggester):
+            return None
+        facts: list[str] = []
+        try:
+            for fact in self._build_safe_fact_refs(task.id):
+                preview = fact.masked_preview or ""
+                if fact.sensitivity in ("private", "secret"):
+                    preview = "[SENSITIVE_MASKED]"
+                if fact.label:
+                    facts.append(f"{fact.label}：{preview}")
+        except Exception:
+            facts = []
+        try:
+            result = suggester(
+                field_label=field_label,
+                field_key=field_key,
+                known_facts=facts[:12],
+                page_path=obs.url_path,
+            )
+        except (ApplyAgentError, PolicyDeniedError):
+            return None
+        except Exception:
+            return None
+        if not isinstance(result, dict):
+            return None
+        question = self._redaction.sanitize_text(str(result.get("question") or ""))[:300]
+        if not question:
+            return None
+        suggestion = self._redaction.sanitize_text(
+            str(result.get("suggested_answer") or "")
+        )[:2000]
+        try:
+            self._store.append_event(
+                task_id=task.id,
+                event_type="action.started",
+                payload={
+                    "action_key": f"ai_question:{field_key}",
+                    "operation": "ai_question",
+                    "field_label": self._redaction.sanitize_text(field_label)[:120],
+                    "question": question[:160],
+                },
+            )
+        except Exception:
+            pass
+        return self._human_missing_update(
+            field_key,
+            field_label,
+            question=question,
+            suggestion=suggestion or None,
         )
 
     def _plan_node_body(self, state: AgentState) -> dict[str, object]:
@@ -1272,8 +1354,11 @@ class HybridLangGraphAgent:
         # 1a. AI option analysis: when a required select/dropdown has real page options but
         # the confirmed value did not literally match any of them, let the configured model
         # reason about semantic equivalence / category fallback before interrupting the human.
+        human_question_hint: str | None = None
         if missing_req is not None and self._provider is not None:
-            llm_option_plan = self._llm_option_match_plan(task, obs, state, missing_req)
+            llm_option_plan, human_question_hint = self._llm_option_match_plan(
+                task, obs, state, missing_req
+            )
             if llm_option_plan is not None:
                 return {
                     "plan_action_json": llm_option_plan.model_dump_json(),
@@ -1409,9 +1494,18 @@ class HybridLangGraphAgent:
                     "next_route": "execute",
                 }
 
-        # 3. Missing required fact (never guess!) -> human interrupt
+        # 3. Missing required fact (never guess!) -> model-drafted follow-up -> human interrupt
         if missing_req is not None:
             fkey, flabel = missing_req
+            if self._provider is not None:
+                llm_update = self._llm_missing_field_update(
+                    task,
+                    obs,
+                    (fkey, flabel),
+                    question_hint=human_question_hint,
+                )
+                if llm_update is not None:
+                    return llm_update
             return self._human_missing_update(fkey, flabel)
 
         # Never treat an unrecognized/empty page as ready for review.

@@ -147,6 +147,9 @@ def _describe_action(payload: dict[str, Any]) -> tuple[str, str]:
         if reason:
             text = f"{text}（{reason}）"
         return text[:160], "key"
+    if operation == "ai_question":
+        label = _str(payload, "field_label") or _field_label_from_key(action_key) or "字段"
+        return f"AI 正在组织追问：{label}", "key"
     if operation == "navigate":
         label = "招聘页面"
         if intent:

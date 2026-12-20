@@ -1001,10 +1001,11 @@ def test_llm_option_match_plan_uses_model_choice_for_public_select(tmp_path: Pat
                 }
             ]
         }
-        plan = agent._llm_option_match_plan(  # type: ignore[arg-type]
+        plan, hint = agent._llm_option_match_plan(  # type: ignore[arg-type]
             task, obs, state, ("political_status", "政治面貌")
         )
         assert isinstance(plan, FillToolCall)
+        assert hint is None
         assert plan.arguments.value_ref == "live:political_status"
         assert plan.arguments.option_label == "中共党员"
         assert plan.rationale.startswith("AI匹配选项：中共党员")
@@ -1042,12 +1043,9 @@ def test_llm_option_match_plan_uses_model_choice_for_public_select(tmp_path: Pat
                 }
             ]
         }
-        assert (
-            agent._llm_option_match_plan(  # type: ignore[arg-type]
-                task, private_obs, private_state, ("id_number", "证件号码")
-            )
-            is None
-        )
+        assert agent._llm_option_match_plan(  # type: ignore[arg-type]
+            task, private_obs, private_state, ("id_number", "证件号码")
+        ) == (None, None)
         # A model-picked option that already failed must fall back to the human (no loop).
         retried_state = {
             "recent_results": [
@@ -1062,12 +1060,9 @@ def test_llm_option_match_plan_uses_model_choice_for_public_select(tmp_path: Pat
                 }
             ]
         }
-        assert (
-            agent._llm_option_match_plan(  # type: ignore[arg-type]
-                task, obs, retried_state, ("political_status", "政治面貌")
-            )
-            is None
-        )
+        assert agent._llm_option_match_plan(  # type: ignore[arg-type]
+            task, obs, retried_state, ("political_status", "政治面貌")
+        ) == (None, None)
 
 
 def test_openai_provider_choose_option_validates_against_real_options(tmp_path: Path) -> None:
@@ -1114,3 +1109,133 @@ def test_openai_provider_choose_option_validates_against_real_options(tmp_path: 
         )
         is None
     )
+
+    provider.chat_completion = lambda **kwargs: json.dumps(  # type: ignore[method-assign]
+        {"question": "请填写你的身高（厘米，例如 175）", "suggested_answer": "", "reason": "资料中没有身高"},
+        ensure_ascii=False,
+    )
+    drafted = provider.suggest_missing_field(
+        field_label="身高",
+        field_key="height",
+        known_facts=["姓名：林知夏", "证件号码：[SENSITIVE_MASKED]"],
+    )
+    assert drafted == {
+        "question": "请填写你的身高（厘米，例如 175）",
+        "suggested_answer": "",
+        "reason": "资料中没有身高",
+    }
+    provider.chat_completion = lambda **kwargs: json.dumps(  # type: ignore[method-assign]
+        {"question": "", "suggested_answer": "175"}, ensure_ascii=False
+    )
+    assert provider.suggest_missing_field(field_label="身高", field_key="height") is None
+
+
+def test_missing_field_uses_model_followup_question_and_grounded_suggestion(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from backend.app.domain.models import ObservedElement, PageKind, PageObservation
+
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", headless=True)
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    store = TaskStore(db, redaction=redaction)
+    seen: list[dict[str, object]] = []
+
+    class _MissingFieldProvider:
+        provider_name = "offline:missing_model"
+
+        def plan_next_action(self, context):  # pragma: no cover - should not be needed
+            raise AssertionError("general planner should not be called for a known missing field")
+
+        def suggest_missing_field(self, **kwargs):
+            seen.append(kwargs)
+            if kwargs.get("field_label") == "身高":
+                return {
+                    "question": "请填写你的身高（厘米，例如 175）",
+                    "suggested_answer": "",
+                    "reason": "资料中没有身高",
+                }
+            return {
+                "question": "请确认你的户口所在地（省/市，例如 福建省/漳州市）",
+                "suggested_answer": "福建省/漳州市",
+                "reason": "资料籍贯为福建省漳州市",
+            }
+
+    class _StubTools:
+        def __init__(self, elements: list[ObservedElement]) -> None:
+            self._obs = PageObservation(
+                observation_id="obs_1",
+                page_kind=PageKind.APPLICATION_FORM,
+                origin="https://example.com:443",
+                url_path="/apply",
+                title="在线申请",
+                page_fingerprint="fp-1",
+                elements=elements,
+            )
+
+        def observe_settled(self, timeout_ms: int = 0) -> PageObservation:
+            return self._obs
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        task = store.create_task(
+            job_ref="job-missing-model",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:missing-model",
+            allowed_origin="https://example.com:443",
+            form_type="standard",
+            application_key="missing-model",
+        )
+        agent = HybridLangGraphAgent(
+            store=store,
+            tools=_StubTools(
+                [
+                    ObservedElement(
+                        element_id="e1",
+                        label="身高",
+                        role="textbox",
+                        tag="input",
+                        input_type="text",
+                        name_attr="height",
+                        required=True,
+                        visible=True,
+                        dom_uid="aa_h",
+                    )
+                ]
+            ),  # type: ignore[arg-type]
+            resolver=resolver,
+            review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+            provider=_MissingFieldProvider(),  # type: ignore[arg-type]
+            field_map={
+                "身高": ("height", "live:height"),
+                "姓名": ("full_name", "fixture:profile:full_name"),
+            },
+        )
+        out = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+        assert out.task.state == TaskState.WAITING_HUMAN
+        req = store.list_human_requests(task.id, status="pending")[0]
+        assert req.field_key == "height"
+        assert req.field_label == "身高"
+        assert req.question_schema.get("question") == "请填写你的身高（厘米，例如 175）"
+        assert not req.question_schema.get("suggested_answer")
+        assert seen and "姓名" in " ".join(seen[0].get("known_facts", []))
+        events = [e for e in store.list_events(task.id) if e.payload.get("operation") == "ai_question"]
+        assert events and events[-1].payload.get("field_label") == "身高"
+
+        # A model suggestion that is grounded in confirmed facts is stored on the request,
+        # never auto-filled: the user still confirms it in the panel.
+        applied = agent._llm_missing_field_update(
+            task,
+            agent._live_obs[task.id],
+            ("household_registration", "户口所在地"),
+        )
+        assert applied is not None
+        assert applied["pending_question"] == "请确认你的户口所在地（省/市，例如 福建省/漳州市）"
+        assert applied["pending_suggestion"] == "福建省/漳州市"
