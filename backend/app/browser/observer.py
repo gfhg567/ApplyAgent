@@ -45,6 +45,7 @@ _EXTRACT_JS = r"""
   }
   const selector = 'input:not([type="hidden"]), textarea, select, button, a[href], .phoenix-radio-group, .ant-radio-group, .el-radio-group, .arco-radio-group, .ivu-radio-group, [role="radiogroup"], [class*="radio-group"], [class*="radioGroup"], [role="combobox"]:not(select)';
   const nodes = Array.from(document.querySelectorAll(selector));
+  const extraClickable = new Set();
 
   function isVisible(el) {
     const style = window.getComputedStyle(el);
@@ -78,7 +79,7 @@ _EXTRACT_JS = r"""
     }
     const parentLabel = el.closest && el.closest('label');
     if (parentLabel && normText(parentLabel)) return normText(parentLabel);
-    if (el.tagName === 'BUTTON' || el.tagName === 'A') {
+    if (el.tagName === 'BUTTON' || el.tagName === 'A' || extraClickable.has(el)) {
       return normText(el);
     }
     return (el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || el.getAttribute('name') || el.id || '').trim();
@@ -194,6 +195,26 @@ _EXTRACT_JS = r"""
     return '';
   }
 
+  // Some portals render clickable actions as plain spans/divs (e.g. Beisen "获取验证码").
+  // Include short, leaf-like clickable send-code controls so they can be observed as buttons.
+  const SEND_CODE_TEXT_RE = /^(获取验证码|发送验证码|重新发送|重新获取|获取短信验证码|发送短信|发送动态码|获取动态码|获取邮箱验证码|发送邮箱验证码|获取语音验证码)(\s*[（(]?\s*\d+\s*[sS秒]?\s*[)）]?)?$/;
+  for (const el of Array.from(document.querySelectorAll('span, div, label, strong, a'))) {
+    if (el.tagName === 'A' && el.hasAttribute('href')) continue;
+    const rawText = el.textContent || '';
+    if (!rawText || rawText.length > 80) continue;
+    const text = rawText.replace(/\s+/g, ' ').trim();
+    if (!text || text.length > 24 || !SEND_CODE_TEXT_RE.test(text)) continue;
+    if (Array.from(el.children).some(child => (child.textContent || '').replace(/\s+/g, ' ').trim() === text)) continue;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') continue;
+    const roleAttr = (el.getAttribute('role') || '').toLowerCase();
+    const clickable = style.cursor === 'pointer' || roleAttr === 'button' || el.hasAttribute('onclick');
+    if (!clickable) continue;
+    if (el.closest && el.closest('#apply-agent-panel-root')) continue;
+    extraClickable.add(el);
+    nodes.push(el);
+  }
+
   const elements = [];
   for (const el of nodes) {
     const tag = el.tagName.toLowerCase();
@@ -229,7 +250,7 @@ _EXTRACT_JS = r"""
     }
 
     const explicitRole = el.getAttribute('role');
-    let role = explicitRole;
+    let role = extraClickable.has(el) ? 'button' : explicitRole;
     if (inputType === 'custom_select' || inputType === 'custom_radio') {
       role = 'combobox';
     } else if (!role) {

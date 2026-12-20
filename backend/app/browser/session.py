@@ -16,7 +16,11 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
-from backend.app.browser.channel import browser_channel_kwargs, browser_launch_available
+from backend.app.browser.channel import (
+    BROWSER_STEALTH_ARGS,
+    browser_channel_kwargs,
+    browser_launch_available,
+)
 from backend.app.browser.guards import SUBMIT_GUARD_INIT_SCRIPT, strip_url_query
 from backend.app.browser.profiles import ensure_profile_dir
 from backend.app.config import AppConfig
@@ -219,7 +223,7 @@ class BrowserSession:
         if self.is_open:
             return self.page
 
-        launch_args: list[str] = []
+        launch_args: list[str] = list(BROWSER_STEALTH_ARGS)
         if self._config.bypass_proxy_for_loopback:
             # Prevent Windows HTTP_PROXY from hijacking localhost Mock ATS traffic
             launch_args.extend(["--no-proxy-server", "--proxy-bypass-list=<-loopback>"])

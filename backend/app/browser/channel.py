@@ -18,6 +18,11 @@ from typing import Any
 
 VALID_BROWSER_CHANNELS = ("msedge", "chrome")
 
+# Hide Chromium's WebDriver marker so risk-control SDKs (e.g. GeeTest) treat the visible
+# browser like a normal user browser instead of forcing stricter interactive challenges.
+# CAPTCHAs are still completed manually by the user; this is not a captcha bypass.
+BROWSER_STEALTH_ARGS: tuple[str, ...] = ("--disable-blink-features=AutomationControlled",)
+
 
 def playwright_browser_roots() -> list[Path]:
     env_path = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()

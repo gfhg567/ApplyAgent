@@ -37,10 +37,10 @@
 - **脱敏上下文与防火墙**：`ContextBuilder` 双向脱敏、预算裁剪、出站 canary 防火墙；严格 `ActionPlan` schema 禁止 `submit`、任意脚本与越权操作。
 - **LangGraph Hybrid Agent**：确定性字段映射优先，未映射/复杂控件交脱敏模型规划；`interrupt()`/`Command` 管理人工等待与恢复；独立 `verify_ready_for_review` 门禁阻止过早审核；支持多步翻页、Phoenix/Beisen 自定义下拉与地区选择器、自定义单选、文件上传、找回已填草稿并回读核验。
 - **主流 ATS 表单适配**：观察器/工具已支持 Phoenix/Beisen、Ant Design、Element UI/Plus、Arco、iView 及通用 ARIA 表单：识别框架表单项标题/必填/校验错误，自定义下拉（含可搜索筛选与虚拟列表滚动）与自定义单选组（`.phoenix-radio-group` / `.ant-radio-group` / `.el-radio-group` / `[role="radiogroup"]` 等）的点击选择、回读核验与 `verify_field` 校验；长标签/重复标签/同源 iframe 规则保持适用。
-- **真实站点模式**：开发模式通过 `--real-site-pilot`（桌面 `desktop:real`）启用；打包安装后的桌面应用默认启用真实站点模式。创建任务时确认站点授权；授权站点记录可查看/撤销；撤销后需重新授权才能创建任务。浏览器优先使用 Playwright Chromium，未安装时自动回退到本机 Microsoft Edge / Google Chrome（可通过 `--browser-channel msedge|chrome` 强制指定）。
+- **真实站点模式**：开发模式通过 `--real-site-pilot`（桌面 `desktop:real`）启用；打包安装后的桌面应用默认启用真实站点模式。创建任务时确认站点授权；授权站点记录可查看/撤销；撤销后需重新授权才能创建任务。浏览器优先使用 Playwright Chromium，未安装时自动回退到本机 Microsoft Edge / Google Chrome（可通过 `--browser-channel msedge|chrome` 强制指定）；任务浏览器启动统一隐藏 WebDriver 自动化标记，降低站点风控（如极验 GeeTest）误判，验证码仍始终由本人在可见浏览器完成。
 
 ### 5. 人工接管、审核与提交闭环
-- **登录/验证码人工接管**：登录页、图形验证码由本人在可见浏览器完成后确认；短信验证码可在右侧卡片/网页浮层中由本人输入（仅一次性填入页面，不落库/日志/记忆），支持点击页面「发送验证码」按钮与 60 秒倒计时；验证码页面永不采集输入值的预览/哈希。
+- **登录/验证码人工接管**：登录页、图形验证码由本人在可见浏览器完成后确认；短信/邮箱验证码可在右侧卡片/网页浮层中由本人输入（仅一次性填入页面，不落库/日志/记忆），支持识别并点击页面「发送验证码/获取验证码」按钮（含北森等非 `<button>` 的可点击文本控件）与 60 秒倒计时；点击后若页面弹出图形/滑块验证，会提示先在可见网页中由本人完成验证再重试；助手面板自身 Shadow DOM 内控件不会被误点/误填；验证码页面永不采集输入值的预览/哈希。
 - **落地页守卫与 `goto` 恢复**：已登录访问 `/login?goto=...` 被重定向到门户/搜索页时自动跟随同源已授权 `goto` 目标；若仍落在首页/搜索页，不会误判为申请表单进入审核，而是请求人工在可见浏览器中打开正确申请页面后确认。
 - **投递清单**：批量粘贴岗位链接创建清单，自动校验/去重/标记无效条目，队列复用任务调度器，支持开始/暂停/跳过/重试/排序与进度展示。
 - **提交前审核**：生成脱敏审核清单（字段、附件摘要、页面指纹）；必须本人核对并授权后由独立控制层提交；授权 ≠ 提交成功；响应丢失进入 `verifying` 只读核验且绝不自动重提。
@@ -181,7 +181,7 @@ npm --prefix apps\desktop run test:e2e   # 需要可交互 Windows 桌面会话
 
 最近验证基线与详细记录见 `DEVELOPMENT_LOG.md`：
 
-- 后端全量：**256 passed, 1 failed**（唯一失败仍为此前既有的 `tests/e2e/test_sprint03_eval.py`：其中 IDEM01/REV01 使用 `.invalid` 测试域名，评测配置默认关闭真实站点模式故返回 403，12/14 通过，与本轮改动无关）；DeepSeek Agent 升级后新增定向测试 `test_agent_native_tools.py` **6 passed**，相关聊天/模型/规划器/混合 Agent 定向回归 102 passed。
+- 后端全量：**260 passed, 1 failed**（唯一失败仍为此前既有的 `tests/e2e/test_sprint03_eval.py`：其中 IDEM01/REV01 使用 `.invalid` 测试域名，评测配置默认关闭真实站点模式故返回 403，12/14 通过，与本轮改动无关）；验证码发送/面板隔离/风控参数相关定向回归 25 passed，登录接管/真实站点授权/主流 ATS/面板浮层/投递清单回归 24 passed。
 - 桌面端：`typecheck`、`vitest`（59 项）、`build`、Electron E2E（`pass=true`，34 步，桥方法 77 个，无渲染控制台错误）。
 - Windows 打包：`npm --prefix apps/desktop run dist:win` 构建成功，生成 `apps/desktop/release/ApplyAgent-Setup-0.4.0.exe`（约 182MB）；`win-unpacked` 打包应用经 Playwright 启动冒烟通过（工作台/13 项导航/本地服务已连接/真实站点徽标/内置后端无令牌 401）。安装包未签名，且当前沙箱不允许写入用户目录，静默安装回归未在沙箱内执行。
 

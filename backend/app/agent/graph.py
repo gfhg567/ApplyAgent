@@ -88,6 +88,7 @@ _VERIFICATION_SEND_EXCLUDE_RE = re.compile(
     re.IGNORECASE,
 )
 _PHONE_INPUT_RE = re.compile(r"(手机|电话|phone|mobile|tel)", re.IGNORECASE)
+_EMAIL_INPUT_RE = re.compile(r"(邮箱|电子邮件|e-?mail|mailbox)", re.IGNORECASE)
 
 
 def detect_takeover_interaction(
@@ -138,10 +139,17 @@ def detect_takeover_interaction(
         label = (code_input.label or "短信验证码").strip()[:40]
         if "码" not in label:
             label = "短信验证码"
+        has_email_input = any(
+            el.visible
+            and el.tag in ("input", "textarea")
+            and _EMAIL_INPUT_RE.search(" ".join(filter(None, [el.label, el.name_attr])))
+            for el in obs.elements
+        )
+        receive_via = "邮箱" if has_email_input and not has_phone_input else "手机"
         return (
             "sms_code",
             label,
-            f"请输入手机收到的验证码（{label}），验证码仅用于本次页面填写，不会保存到记忆或日志",
+            f"请输入{receive_via}收到的验证码（{label}），验证码仅用于本次页面填写，不会保存到记忆或日志",
         )
     return (
         "manual",

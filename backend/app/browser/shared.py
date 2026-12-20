@@ -26,7 +26,7 @@ from playwright.async_api import (
     async_playwright,
 )
 
-from backend.app.browser.channel import browser_channel_kwargs
+from backend.app.browser.channel import BROWSER_STEALTH_ARGS, browser_channel_kwargs
 from backend.app.browser.guards import SUBMIT_GUARD_INIT_SCRIPT, strip_url_query
 from backend.app.browser.profiles import ensure_profile_dir
 from backend.app.config import AppConfig
@@ -197,7 +197,7 @@ class SharedBrowserHost:
         return self._bridge
 
     def _launch_args(self) -> list[str]:
-        args: list[str] = []
+        args: list[str] = list(BROWSER_STEALTH_ARGS)
         if self._config.bypass_proxy_for_loopback:
             args.extend(["--no-proxy-server", "--proxy-bypass-list=<-loopback>"])
         return args

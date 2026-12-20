@@ -34,6 +34,268 @@ _SEND_CODE_EXCLUDE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Shared JS helpers: only ever touch elements in the page's main document. Playwright's
+# locators pierce open shadow roots, so without this filter the injected task panel's own
+# "发送验证码"/"提交验证码" controls or verification-code input could be matched by mistake.
+_PANEL_JS_HELPERS = r"""
+  const inMainDocument = (el) => {
+    if (!el || el.getRootNode() !== document) return false;
+    if (el.closest && el.closest('#apply-agent-panel-root')) return false;
+    return true;
+  };
+  const isVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const normText = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+"""
+
+_FIND_CODE_INPUT_JS = (
+    r"""
+(codePattern) => {
+  const RE = new RegExp(codePattern, 'i');
+"""
+    + _PANEL_JS_HELPERS
+    + r"""
+  const inputs = document.querySelectorAll(
+    'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file])'
+  );
+  for (const el of Array.from(inputs)) {
+    if (!inMainDocument(el) || !isVisible(el) || el.disabled) continue;
+    const labels = el.labels && el.labels.length
+      ? Array.from(el.labels).map(l => l.innerText || '').join(' ')
+      : '';
+    let parentText = '';
+    const p = el.closest('.form-item, .form-item__content, .field, td, .ant-form-item');
+    if (p) parentText = (p.innerText || '').slice(0, 120);
+    const meta = [
+      el.getAttribute('placeholder') || '',
+      el.getAttribute('name') || '',
+      el.getAttribute('id') || '',
+      el.getAttribute('aria-label') || '',
+      labels,
+      parentText,
+    ].join(' ');
+    if (RE.test(meta)) {
+      el.setAttribute('data-apply-agent-code-target', '1');
+      return true;
+    }
+  }
+  return false;
+}
+"""
+)
+
+_FIND_CONFIRM_BTN_JS = (
+    r"""
+() => {
+  const CONFIRM_RE = /^(登录|登录\/注册|验证|验证码登录|确定|确认|继续|下一步|sign\s*in|verify|confirm|continue|next)$/i;
+  const BAD_RE = /(发送|获取|重新|send|resend)/i;
+"""
+    + _PANEL_JS_HELPERS
+    + r"""
+  let best = null;
+  const nodes = document.querySelectorAll(
+    'button, input[type=submit], input[type=button], [role=button], a, span, div'
+  );
+  for (const el of Array.from(nodes)) {
+    if (!inMainDocument(el)) continue;
+    const tag = el.tagName.toLowerCase();
+    const roleAttr = (el.getAttribute('role') || '').toLowerCase();
+    const primary = (tag === 'button' || tag === 'input' || roleAttr === 'button')
+      ? 0
+      : (tag === 'a' ? 1 : 2);
+    if (tag !== 'input') {
+      const quickRaw = el.textContent || '';
+      if (!quickRaw || quickRaw.length > 40) continue;
+      const quick = quickRaw.replace(/\s+/g, ' ').trim();
+      if (!quick || quick.length > 12) continue;
+      if (BAD_RE.test(quick)) continue;
+      if (!CONFIRM_RE.test(quick) && !(quick.length <= 8 && /(登录|验证|确定|确认)/.test(quick))) continue;
+    }
+    if (!isVisible(el)) continue;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+    const raw = tag === 'input'
+      ? (el.value || el.getAttribute('value') || '')
+      : (el.innerText || el.textContent || '');
+    const text = normText(raw);
+    if (!text || text.length > 12) continue;
+    if (BAD_RE.test(text)) continue;
+    if (!CONFIRM_RE.test(text) && !(text.length <= 8 && /(登录|验证|确定|确认)/.test(text))) continue;
+    if (primary === 2) {
+      const style = window.getComputedStyle(el);
+      if (!(style && style.cursor === 'pointer') && !el.hasAttribute('onclick')) continue;
+    }
+    if (primary > 0) {
+      const childSame = Array.from(el.children || []).some(
+        child => normText(child.innerText || child.textContent || '') === text
+      );
+      if (childSame) continue;
+    }
+    if (!best || primary < best.primary || (primary === best.primary && text.length < best.len)) {
+      best = { el, primary, len: text.length };
+    }
+  }
+  if (!best) return false;
+  best.el.setAttribute('data-apply-agent-confirm-target', '1');
+  return true;
+}
+"""
+)
+
+_FIND_SEND_BTN_JS = (
+    r"""
+({ pattern, excludePattern }) => {
+  const RE = new RegExp(pattern, 'i');
+  const EX = new RegExp(excludePattern, 'i');
+"""
+    + _PANEL_JS_HELPERS
+    + r"""
+  const scored = [];
+  const nodes = document.querySelectorAll(
+    'button, a, [role=button], input[type=button], span, div, label, strong'
+  );
+  for (const el of Array.from(nodes)) {
+    if (!inMainDocument(el)) continue;
+    const tag = el.tagName.toLowerCase();
+    const roleAttr = (el.getAttribute('role') || '').toLowerCase();
+    const nativeClickable = tag === 'button' || tag === 'input' || tag === 'a' || roleAttr === 'button';
+    if (tag !== 'input') {
+      const quickRaw = el.textContent || '';
+      if (!quickRaw || quickRaw.length > 120) continue;
+      const quick = quickRaw.replace(/\s+/g, ' ').trim();
+      if (!quick || quick.length > 40) continue;
+      if (!RE.test(quick) || EX.test(quick)) continue;
+    }
+    if (!isVisible(el)) continue;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+    const style = window.getComputedStyle(el);
+    if (style && style.pointerEvents === 'none') continue;
+    const raw = tag === 'input'
+      ? (el.value || el.getAttribute('value') || '')
+      : (el.innerText || el.textContent || '');
+    const text = normText(raw);
+    if (!text || text.length > 40) continue;
+    if (!RE.test(text) || EX.test(text)) continue;
+    if (!nativeClickable) {
+      const childSame = Array.from(el.children || []).some(
+        child => normText(child.innerText || child.textContent || '') === text
+      );
+      if (childSame) continue;
+      const clickable = (style && style.cursor === 'pointer') || el.hasAttribute('onclick');
+      if (!clickable) continue;
+    }
+    const score = (tag === 'button' || tag === 'input' || roleAttr === 'button') ? 0 : (tag === 'a' ? 1 : 2);
+    scored.push({ el, score, len: text.length });
+  }
+  scored.sort((a, b) => a.score - b.score || a.len - b.len);
+  if (!scored.length) return false;
+  scored[0].el.setAttribute('data-apply-agent-send-target', '1');
+  return true;
+}
+"""
+)
+
+_PAGE_FEEDBACK_JS = (
+    r"""
+() => {
+  const CAPTCHA_PHRASES = [
+    '请在下图依次点击', '请拖动滑块', '拖动滑块完成拼图',
+    '点击按钮开始验证', '请完成安全验证', '请完成上方验证', '请依次点击'
+  ];
+"""
+    + _PANEL_JS_HELPERS
+    + r"""
+  let captcha = false;
+  const phraseNodes = document.querySelectorAll('div, section, p, span, label, h1, h2, h3');
+  for (const el of Array.from(phraseNodes)) {
+    if (!inMainDocument(el)) continue;
+    const rawText = el.textContent || '';
+    if (!rawText || rawText.length > 80) continue;
+    const text = rawText.replace(/\s+/g, ' ').trim();
+    if (!text || text.length > 60) continue;
+    if (!CAPTCHA_PHRASES.some((phrase) => text.includes(phrase))) continue;
+    if (!isVisible(el)) continue;
+    captcha = true;
+    break;
+  }
+  let countdown = false;
+  const sendNodes = document.querySelectorAll('button, a, span, [role=button], input[type=button]');
+  for (const el of Array.from(sendNodes)) {
+    if (!inMainDocument(el)) continue;
+    const tag = el.tagName.toLowerCase();
+    const rawText = tag === 'input' ? (el.value || '') : (el.textContent || '');
+    if (!rawText || rawText.length > 80) continue;
+    const text = rawText.replace(/\s+/g, ' ').trim();
+    if (!text || text.length > 40) continue;
+    const isSend = /(获取验证码|发送验证码|重新发送|重新获取|发送短信|获取动态码|获取邮箱验证码)/.test(text);
+    const hasCountdown = /([（(]\s*\d+\s*[sS秒]?\s*[)）]|\d+\s*秒)/.test(text);
+    if (!isSend || !hasCountdown) continue;
+    if (!isVisible(el)) continue;
+    countdown = true;
+    break;
+  }
+  let pageError = '';
+  const toastNodes = document.querySelectorAll('div, span, p, [role=alert]');
+  for (const el of Array.from(toastNodes)) {
+    if (!inMainDocument(el)) continue;
+    const rawText = el.textContent || '';
+    if (!rawText || rawText.length > 80) continue;
+    const text = rawText.replace(/\s+/g, ' ').trim();
+    if (!text || text.length > 60) continue;
+    if (!text.includes('网络开小差了')) continue;
+    if (!isVisible(el)) continue;
+    pageError = text;
+    break;
+  }
+  return { captcha, countdown, pageError };
+}
+"""
+)
+
+
+def _remove_marker(page: Any, attribute: str) -> None:
+    try:
+        page.evaluate(
+            """(attr) => {
+              document.querySelectorAll('[' + attr + ']').forEach(
+                (node) => node.removeAttribute(attr)
+              );
+            }""",
+            attribute,
+        )
+    except PlaywrightError:
+        pass
+
+
+def _click_marked(page: Any, attribute: str) -> bool:
+    """Click a marked main-document element; falls back to DOM click if the panel overlays it."""
+    marker = f'[{attribute}="1"]'
+    clicked = False
+    try:
+        page.locator(marker).first.click(timeout=4000)
+        clicked = True
+    except PlaywrightError:
+        try:
+            clicked = bool(
+                page.evaluate(
+                    """(attr) => {
+                      const el = document.querySelector('[' + attr + '="1"]');
+                      if (!el) return false;
+                      el.click();
+                      return true;
+                    }""",
+                    attribute,
+                )
+            )
+        except PlaywrightError:
+            clicked = False
+    finally:
+        _remove_marker(page, attribute)
+    return clicked
+
 
 def apply_verification_code_in_page(session: Any, code: str) -> dict[str, Any]:
     """Fill a user-provided one-time verification code into the visible page and try to confirm.
@@ -44,101 +306,43 @@ def apply_verification_code_in_page(session: Any, code: str) -> dict[str, Any]:
     cleaned = (code or "").strip()
     try:
         page = session.page
-        inputs = page.locator(
-            "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file])"
-        )
-        count = min(inputs.count(), 60)
+        found = bool(page.evaluate(_FIND_CODE_INPUT_JS, _CODE_INPUT_RE.pattern))
     except PlaywrightError:
         return {
             "ok": False,
             "submitted": False,
             "message": "无法读取页面输入框，请在可见网页中手动完成验证",
         }
-
-    target = None
-    for index in range(count):
-        locator = inputs.nth(index)
-        try:
-            if not locator.is_visible() or not locator.is_enabled():
-                continue
-            meta = locator.evaluate(
-                """el => {
-                  const labels = el.labels && el.labels.length
-                    ? Array.from(el.labels).map(l => l.innerText || '').join(' ')
-                    : '';
-                  let parentText = '';
-                  const p = el.closest('.form-item, .form-item__content, .field, td, .ant-form-item');
-                  if (p) parentText = (p.innerText || '').slice(0, 120);
-                  return [
-                    el.getAttribute('placeholder') || '',
-                    el.getAttribute('name') || '',
-                    el.getAttribute('id') || '',
-                    el.getAttribute('aria-label') || '',
-                    labels,
-                    parentText,
-                  ].join(' ');
-                }"""
-            )
-        except PlaywrightError:
-            continue
-        if _CODE_INPUT_RE.search(str(meta or "")):
-            target = locator
-            break
-    if target is None:
+    if not found:
         return {
             "ok": False,
             "submitted": False,
             "message": "未找到验证码输入框，请在可见网页中手动完成验证",
         }
     try:
-        target.fill(cleaned)
+        page.locator('[data-apply-agent-code-target="1"]').first.fill(cleaned, timeout=5000)
     except PlaywrightError:
         return {
             "ok": False,
             "submitted": False,
             "message": "验证码填入失败，请在可见网页中手动完成验证",
         }
+    finally:
+        _remove_marker(page, "data-apply-agent-code-target")
 
     clicked = False
-    buttons = None
-    bcount = 0
     try:
-        buttons = page.locator("button, input[type=submit], input[type=button], [role=button]")
-        bcount = min(buttons.count(), 80)
+        has_confirm = bool(page.evaluate(_FIND_CONFIRM_BTN_JS))
     except PlaywrightError:
-        buttons = None
-    if buttons is not None:
-        for index in range(bcount):
-            btn = buttons.nth(index)
+        has_confirm = False
+    if has_confirm:
+        clicked = _click_marked(page, "data-apply-agent-confirm-target")
+        if clicked:
             try:
-                if not btn.is_visible() or not btn.is_enabled():
-                    continue
-                text = (btn.inner_text() or "").strip()
-                if not text:
-                    text = (btn.get_attribute("value") or "").strip()
+                page.wait_for_timeout(1200)
+                page.wait_for_load_state("networkidle", timeout=3000)
             except PlaywrightError:
-                continue
-            norm = " ".join(text.split())
-            if not norm or len(norm) > 12:
-                continue
-            if any(bad in norm for bad in ("发送", "获取", "重新", "send", "resend")):
-                continue
-            matched = bool(_CONFIRM_BTN_RE.match(norm)) or (
-                len(norm) <= 8 and any(k in norm for k in ("登录", "验证", "确定", "确认"))
-            )
-            if not matched:
-                continue
-            try:
-                btn.click()
-                clicked = True
-                try:
-                    page.wait_for_timeout(1200)
-                    page.wait_for_load_state("networkidle", timeout=3000)
-                except PlaywrightError:
-                    pass
-                break
-            except PlaywrightError:
-                continue
+                pass
 
     if clicked:
         return {"ok": True, "submitted": True, "message": "验证码已填写并提交验证"}
@@ -162,47 +366,68 @@ def send_verification_code_in_page(session: Any) -> dict[str, Any]:
     }
     try:
         page = session.page
-        buttons = page.locator("button, a, [role=button], input[type=button]")
-        count = min(buttons.count(), 100)
+        found = bool(
+            page.evaluate(
+                _FIND_SEND_BTN_JS,
+                {
+                    "pattern": _SEND_CODE_BTN_RE.pattern,
+                    "excludePattern": _SEND_CODE_EXCLUDE_RE.pattern,
+                },
+            )
+        )
     except PlaywrightError:
         return {
             "ok": False,
             "sent": False,
             "message": "无法读取页面按钮，请在可见网页中手动点击发送验证码",
         }
+    if not found:
+        return failure
+    if not _click_marked(page, "data-apply-agent-send-target"):
+        return failure
 
-    for index in range(count):
-        btn = buttons.nth(index)
-        try:
-            if not btn.is_visible() or not btn.is_enabled():
-                continue
-            text = (btn.inner_text() or "").strip()
-            if not text:
-                text = (btn.get_attribute("value") or "").strip()
-        except PlaywrightError:
-            continue
-        norm = " ".join(text.split())
-        if not norm or len(norm) > 40:
-            continue
-        if not _SEND_CODE_BTN_RE.search(norm):
-            continue
-        if _SEND_CODE_EXCLUDE_RE.search(norm):
-            continue
-        try:
-            btn.click()
-        except PlaywrightError:
-            continue
-        try:
-            page.wait_for_timeout(700)
-            page.wait_for_load_state("networkidle", timeout=2500)
-        except PlaywrightError:
-            pass
+    try:
+        page.wait_for_timeout(900)
+        page.wait_for_load_state("networkidle", timeout=2800)
+        page.wait_for_timeout(500)
+    except PlaywrightError:
+        pass
+    try:
+        feedback = page.evaluate(_PAGE_FEEDBACK_JS) or {}
+    except PlaywrightError:
+        feedback = {}
+
+    if bool(feedback.get("countdown")):
         return {
             "ok": True,
             "sent": True,
-            "message": "验证码已发送，请查看手机短信后输入",
+            "message": "验证码已发送，请查看手机短信或邮箱后输入",
         }
-    return failure
+    if bool(feedback.get("captcha")):
+        return {
+            "ok": True,
+            "sent": False,
+            "captcha_required": True,
+            "message": (
+                "已点击发送验证码，页面弹出了安全验证（图形/滑块验证码）。"
+                "请先在网页中由你本人完成验证，然后再点一次「发送验证码」"
+            ),
+        }
+    page_error = str(feedback.get("pageError") or "").strip()[:40]
+    if page_error:
+        return {
+            "ok": False,
+            "sent": False,
+            "message": (
+                f"页面提示「{page_error}」：通常是安全验证未通过或验证码服务异常，"
+                "请刷新页面后重试"
+            ),
+        }
+    return {
+        "ok": True,
+        "sent": True,
+        "message": "验证码已发送，请查看手机短信或邮箱后输入",
+    }
 
 
 class TaskPanelBridge:
@@ -515,7 +740,7 @@ AGENT_PANEL_INIT_SCRIPT = r"""
         entry.btn.disabled = false;
         entry.btn.textContent = '重新发送';
       }
-      entry.hint.textContent = '验证码已发送，请查看手机短信';
+      entry.hint.textContent = '验证码已发送，请查看手机短信或邮箱';
     }
 
     async function sendCode(rid, card, btn) {
@@ -622,7 +847,7 @@ AGENT_PANEL_INIT_SCRIPT = r"""
             row.append(btnCode, btnDone);
             const hint = document.createElement('div');
             hint.className = 'req-hint';
-            hint.textContent = '验证码由你本人提供，仅用于本次页面填写，不会保存到记忆或日志';
+            hint.textContent = '验证码仅用于本次页面填写，不会保存到记忆或日志；若点击发送后页面弹出图形/滑块验证，请先在网页中由本人完成验证，再点一次「发送验证码」';
             card.append(input, row, hint);
             if (req.sms_controls && req.sms_controls.can_send) {
               const sendRow = document.createElement('div');

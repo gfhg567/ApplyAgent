@@ -836,7 +836,7 @@ class AppRuntime:
             "task_id": task.id,
             "request_id": target.id,
             "sent": True,
-            "message": str(result.get("message") or "验证码已发送，请查看手机短信后输入"),
+            "message": str(result.get("message") or "验证码已发送，请查看手机短信或邮箱后输入"),
         }
 
     def submit_verification_code_from_panel(

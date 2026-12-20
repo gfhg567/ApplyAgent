@@ -15,8 +15,10 @@ from backend.app.api.runtime import AppRuntime
 from backend.app.api.server import create_app
 from backend.app.browser.agent_panel import (
     TaskPanelBridge,
+    apply_verification_code_in_page,
     send_verification_code_in_page,
 )
+from backend.app.browser.observer import PageObserver
 from backend.app.browser.shared import SharedBrowserSession
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import (
@@ -27,6 +29,7 @@ from backend.app.domain.exceptions import (
 from backend.app.domain.models import ObservedElement, PageKind, PageObservation
 from backend.app.domain.state_machine import TaskState
 from backend.app.policy.gateway import PolicyGateway
+from backend.app.policy.redaction import RedactionGuard
 from backend.app.vault.keyring_store import InMemoryKeyringStore
 from eval.fixtures.synthetic_data import build_synthetic_resolver
 
@@ -46,6 +49,59 @@ PLAIN_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>普通�
   <button id="verify" type="button" onclick="fetch('/verified')">验证</button>
   <button id="login" type="button" onclick="fetch('/login')">登录</button>
 </body></html>"""
+
+# Beisen-style bindMobile page: the send control is a clickable <span>, not a <button>.
+SPAN_SEND_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>绑定手机号</title></head>
+<body data-page-kind="captcha">
+<form onsubmit="return false;">
+  <input id="phone" type="text" placeholder="请输入手机号" autocomplete="off" />
+  <input id="code" type="text" placeholder="请输入验证码" autocomplete="off" />
+  <span id="send" style="cursor:pointer"
+    onclick="fetch('/sent'); this.textContent='获取验证码(60s)'; this.style.cursor='not-allowed';">获取验证码</span>
+  <button id="login" type="button" onclick="fetch('/login')">登录</button>
+</form>
+</body></html>"""
+
+SPAN_SEND_CAPTCHA_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>绑定手机号</title></head>
+<body data-page-kind="captcha">
+<form onsubmit="return false;">
+  <input id="phone" type="text" placeholder="请输入手机号" autocomplete="off" />
+  <input id="code" type="text" placeholder="请输入验证码" autocomplete="off" />
+  <span id="send" style="cursor:pointer"
+    onclick="document.getElementById('geetest-box').style.display='block';">获取验证码</span>
+</form>
+<div id="geetest-box" style="display:none;width:320px;height:120px;">请拖动滑块完成拼图</div>
+</body></html>"""
+
+SPAN_SEND_ERROR_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>绑定手机号</title></head>
+<body data-page-kind="captcha">
+<form onsubmit="return false;">
+  <input id="phone" type="text" placeholder="请输入手机号" autocomplete="off" />
+  <span id="send" style="cursor:pointer"
+    onclick="document.getElementById('toast').style.display='block';">获取验证码</span>
+</form>
+<div id="toast" style="display:none;width:260px;height:40px;">网络开小差了，请尝试刷新页面后重试</div>
+</body></html>"""
+
+PLAIN_NO_CODE_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>普通表单</title></head>
+<body>
+  <form onsubmit="return false;">
+    <input id="name" type="text" placeholder="姓名" autocomplete="off" />
+  </form>
+</body></html>"""
+
+INJECT_PANEL_SHADOW_JS = """() => {
+  const host = document.createElement('div');
+  host.id = 'apply-agent-panel-root';
+  host.setAttribute('data-apply-agent-panel', '1');
+  host.style.cssText = 'all: initial; position: fixed; top: 0; right: 0; width: 360px; height: 100vh; z-index: 2147483647; display: block;';
+  const shadow = host.attachShadow({ mode: 'open' });
+  shadow.innerHTML =
+    '<input class="req-input" placeholder="输入手机收到的短信验证码" />' +
+    '<button id="panel-send" type="button">发送验证码</button>' +
+    '<button id="panel-submit" type="button">提交验证码</button>';
+  document.documentElement.appendChild(host);
+}"""
 
 
 def _el(
@@ -83,7 +139,14 @@ def _obs(elements: list[ObservedElement], kind: PageKind = PageKind.CAPTCHA) -> 
 
 
 class _VerificationPageHandler(BaseHTTPRequestHandler):
-    pages = {"/sms": SMS_SEND_HTML, "/plain": PLAIN_HTML}
+    pages = {
+        "/sms": SMS_SEND_HTML,
+        "/plain": PLAIN_HTML,
+        "/sms-span": SPAN_SEND_HTML,
+        "/sms-span-captcha": SPAN_SEND_CAPTCHA_HTML,
+        "/sms-span-error": SPAN_SEND_ERROR_HTML,
+        "/plain-no-code": PLAIN_NO_CODE_HTML,
+    }
     hits: list[str] = []
 
     def do_GET(self) -> None:  # noqa: N802
@@ -200,6 +263,135 @@ def test_send_verification_code_in_page_clicks_only_send_button(tmp_path: Path) 
             assert missing["sent"] is False
             assert "发送验证码" in str(missing["message"])
             assert _VerificationPageHandler.hits == ["/sent"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_span_send_code_button_is_observed_and_clicked_with_panel_isolated(
+    tmp_path: Path,
+) -> None:
+    server, base_url = _start_server()
+    try:
+        cfg = AppConfig(
+            app_data_dir=tmp_path / "app-data",
+            headless=True,
+            bypass_proxy_for_loopback=True,
+        )
+        resolver, _ = build_synthetic_resolver(
+            base_url=base_url, files_dir=tmp_path / "files"
+        )
+        policy = PolicyGateway(
+            allowed_origins={base_url},
+            resolver=resolver,
+            config=cfg,
+            allow_explicit_loopback=True,
+        )
+        with SharedBrowserSession(policy=policy, config=cfg) as session:
+            page = session.page
+            page.goto(f"{base_url}/sms-span", wait_until="domcontentloaded")
+            page.evaluate(INJECT_PANEL_SHADOW_JS)
+            # Same stealth flag as 面灵: navigator.webdriver must stay hidden.
+            assert page.evaluate("() => navigator.webdriver") is False
+
+            observer = PageObserver(session=session, redaction=RedactionGuard())
+            obs = observer.observe()
+            controls = detect_verification_controls(obs)
+            assert controls["can_send"] is True
+            assert controls["send_label"] == "获取验证码"
+            assert detect_takeover_interaction(obs, "captcha")[0] == "sms_code"
+
+            # Fill the page input and click the page confirm button, never the panel's shadow DOM controls.
+            applied = apply_verification_code_in_page(session, "123456")
+            assert applied["ok"] is True
+            assert applied["submitted"] is True
+            assert page.locator("#code").input_value() == "123456"
+            panel_value = page.evaluate(
+                """() => document.getElementById('apply-agent-panel-root')
+                    .shadowRoot.querySelector('input.req-input').value"""
+            )
+            assert panel_value == ""
+            assert _VerificationPageHandler.hits == ["/login"]
+
+            page.goto(f"{base_url}/sms-span", wait_until="domcontentloaded")
+            page.evaluate(INJECT_PANEL_SHADOW_JS)
+            sent = send_verification_code_in_page(session)
+            assert sent["ok"] is True
+            assert sent["sent"] is True
+            assert "验证码已发送" in str(sent["message"])
+            assert _VerificationPageHandler.hits == ["/login", "/sent"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_panel_shadow_controls_are_never_filled(tmp_path: Path) -> None:
+    server, base_url = _start_server()
+    try:
+        cfg = AppConfig(
+            app_data_dir=tmp_path / "app-data",
+            headless=True,
+            bypass_proxy_for_loopback=True,
+        )
+        resolver, _ = build_synthetic_resolver(
+            base_url=base_url, files_dir=tmp_path / "files"
+        )
+        policy = PolicyGateway(
+            allowed_origins={base_url},
+            resolver=resolver,
+            config=cfg,
+            allow_explicit_loopback=True,
+        )
+        with SharedBrowserSession(policy=policy, config=cfg) as session:
+            page = session.page
+            page.goto(f"{base_url}/plain-no-code", wait_until="domcontentloaded")
+            page.evaluate(INJECT_PANEL_SHADOW_JS)
+            result = apply_verification_code_in_page(session, "123456")
+            assert result["ok"] is False
+            panel_value = page.evaluate(
+                """() => document.getElementById('apply-agent-panel-root')
+                    .shadowRoot.querySelector('input.req-input').value"""
+            )
+            assert panel_value == ""
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_send_code_reports_captcha_challenge_and_page_error(tmp_path: Path) -> None:
+    server, base_url = _start_server()
+    try:
+        cfg = AppConfig(
+            app_data_dir=tmp_path / "app-data",
+            headless=True,
+            bypass_proxy_for_loopback=True,
+        )
+        resolver, _ = build_synthetic_resolver(
+            base_url=base_url, files_dir=tmp_path / "files"
+        )
+        policy = PolicyGateway(
+            allowed_origins={base_url},
+            resolver=resolver,
+            config=cfg,
+            allow_explicit_loopback=True,
+        )
+        with SharedBrowserSession(policy=policy, config=cfg) as session:
+            page = session.page
+            page.goto(f"{base_url}/sms-span-captcha", wait_until="domcontentloaded")
+            page.evaluate(INJECT_PANEL_SHADOW_JS)
+            result = send_verification_code_in_page(session)
+            assert result["ok"] is True
+            assert result["sent"] is False
+            assert result.get("captcha_required") is True
+            assert "验证" in str(result["message"])
+            assert _VerificationPageHandler.hits == []
+
+            page.goto(f"{base_url}/sms-span-error", wait_until="domcontentloaded")
+            page.evaluate(INJECT_PANEL_SHADOW_JS)
+            errored = send_verification_code_in_page(session)
+            assert errored["ok"] is False
+            assert errored["sent"] is False
+            assert "网络开小差" in str(errored["message"])
     finally:
         server.shutdown()
         server.server_close()

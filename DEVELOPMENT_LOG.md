@@ -858,3 +858,23 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 规划器：开放题「为什么申请这个岗位」输出 `ask_human` + 基于专业事实的 `suggested_answer`；未映射字段「毕业院校」正确输出 `fill` 并引用 `live:university`（基线同类请求此前均 `MODEL_INVALID_OUTPUT`）。
 - **本机启用**：经用户确认后，已将桌面端应用数据（`%APPDATA%/applyagent-desktop/app-data`）模型切换为云端 `https://api.deepseek.com/v1` / `deepseek-chat`，API Key 加密保存于 Vault，`last_test` 记录连接成功；未把 Key 写入仓库/日志/诊断包。
 - **自动化测试**：新增 `tests/integration/test_agent_native_tools.py`（原生工具调用运行时链路、工作台新工具脱敏与结果、端点不支持时降级 JSON、解析器恢复包裹 JSON、OpenAI 兼容 provider tools 契约、规划器 schema 与中文 label）6 passed；后端聊天/模型/规划器/混合 Agent/真实站点/职业分析定向回归 102 passed；完整 `pytest -q` **256 passed, 1 failed**（唯一失败仍为既有 `tests/e2e/test_sprint03_eval.py` 的 12/14 评测夹具问题）；桌面 `typecheck` 通过、`vitest` 59 passed、`build` 通过；`compileall` 通过；已确认仓库跟踪文件中不含真实 API Key。
+
+### 真实站点回归：北森三一绑定页收验证码「网络开小差了」定位与修复（2026-12-20）
+
+- **现象**：三一真实任务进入 `/login/bindMobile` 后，点击「获取验证码」页面顶部出现「网络开小差了，请尝试刷新页面后重试」，始终收不到验证码；助手面板只有短信验证码输入卡片、没有「发送验证码」按钮。用户同时上传了面灵在美团投递时的截图作对比（其浏览器启动参数含 `--disable-blink-features=AutomationControlled`）。
+- **根因证据**：
+  1. 抓取三一门户前端分包（`2607` / `6904`）确认该提示文案来自极验 GeeTest 回调：`code` 包含 `error` 或返回非 `close` 的失败 `type` 时即弹出 `try_refresh`（“网络开小差了，请尝试刷新页面后重试”），并非我方验证码接口或代理报错。
+  2. 同路由守卫/公共网络放行条件下复现：默认启动 `navigator.webdriver=true` 时点击「获取验证码」会触发极验交互式点选/滑块验证（“请在下图依次点击”/“请拖动滑块完成拼图”），风控更严格、失败即返回 error 文案；加入 `--disable-blink-features=AutomationControlled` 后 `navigator.webdriver=false`，极验无感通过并成功调用 `/api/Login/SendCode` 返回“发送验证码成功”。
+  3. 观察器主选择器仅含 `input/textarea/select/button/a[href]`，三一「获取验证码」是 `<span>获取验证码</span>`（仅在手机号有效后 `cursor:pointer`），因此 `can_send=false`、面板不显示发送按钮；`send_verification_code_in_page` 仅查 `button/a/role/input`，同样点不到。同时 Playwright locator 会穿透 open Shadow DOM，存在误点/误填助手面板内「发送验证码」「提交验证码」按钮与验证码输入框的风险。
+- **修复**：
+  - `browser/channel.py` 新增 `BROWSER_STEALTH_ARGS`；`session.py`、`shared.py`、`discovery/collectors.py` 所有 Playwright 启动参数统一注入 `--disable-blink-features=AutomationControlled`（独立人工登录冒烟脚本 `manual_login_smoke.py` 保持原样，不放宽其测试约束）。
+  - `browser/observer.py`：额外采集可点击的短文本发送控件（span/div/label/strong，要求 `cursor:pointer`/`role=button`/`onclick`、叶子节点、文本精确匹配发送验证码类），以 `role=button` + 文本 label 输出，使其进入观察与 `detect_verification_controls` / `detect_takeover_interaction`。
+  - `browser/agent_panel.py`：验证码输入框、确认按钮、发送按钮改为页面主文档内 JS 扫描（`el.getRootNode() === document` 且不在 `#apply-agent-panel-root`），彻底排除面板 Shadow DOM；支持 span 型发送按钮，标记后真实点击、被面板遮挡时回退 DOM 点击；点击后检测页面倒计时、图形/滑块验证提示与「网络开小差了」提示，分别反馈发送成功/需先由本人完成安全验证/页面报错；提示文案兼容邮箱绑定。
+  - `agent/graph.py`：绑定邮箱场景（存在邮箱输入且无手机输入）人工请求文案改为「请输入邮箱收到的验证码」；`api/runtime.py` 与面板倒计时提示兼容“手机短信或邮箱”。
+  - 顺带修复北森新版详情页 URL 构造（`/intern/detail?jobAdId=`、`/campus/detail?jobAdId=` 取代旧 `/custom/xq`），并同步单元/集成适配器测试。
+- **验证**：
+  - 新增/增强测试：`test_verification_enhance.py` 覆盖 span 型发送按钮被观察为 button 且 `can_send=true`、面板 Shadow DOM 控件不被误点/误填、图形验证与页面错误反馈、`navigator.webdriver === false`；`test_browser_profiles.py` 覆盖 `BrowserSession` 与 `SharedBrowserHost` 启动隐藏 WebDriver 标记。
+  - 定向测试：`test_verification_enhance.py` + `test_human_panel_loop.py` + `test_browser_profiles.py -k "not headed"` + 北森 URL 适配测试 **25 passed**；登录接管/真实站点授权/主流 ATS/面板浮层/投递清单回归 **24 passed**。
+  - 生产共享会话真实页面探针（`SharedBrowserSession` + 面板注入 + 真实三一 `/login/bindMobile`）：`navigator.webdriver=false`、面板挂载成功；填写手机号后观察 `page_kind=captcha / interaction=sms_code`、`can_send=true / send_label=获取验证码`、发送目标为页面主文档 `SPAN`（非面板）。
+  - 诚实边界：根因验证来自门户公开脚本与未登录态复现；登录态/真实短信发送未再次触发用户账号短信，极验交互验证码仍由用户在可见网页本人完成，助手不自动破解。
+  - 全量回归：`pytest -q` **260 passed, 1 failed**（唯一失败仍为既有 `tests/e2e/test_sprint03_eval.py` 12/14 夹具问题）；`compileall` 通过。

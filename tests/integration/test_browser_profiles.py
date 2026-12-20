@@ -151,6 +151,23 @@ def test_manual_login_smoke_is_opt_in_and_never_automates_or_reads_page() -> Non
         smoke._parse_window_size("100,100")
 
 
+def test_browser_launch_hides_webdriver_marker(
+    mock_ats_server: MockATSServer, tmp_path: Path
+) -> None:
+    from backend.app.browser.shared import SharedBrowserHost
+
+    cfg = _build_cfg(tmp_path, headless=True, profile="stealth-profile")
+    policy = _build_policy(cfg, mock_ats_server.base_url, tmp_path)
+    with BrowserSession(policy=policy, config=cfg) as session:
+        page = session.page
+        page.goto(f"{mock_ats_server.base_url}/login", wait_until="domcontentloaded")
+        assert page.evaluate("() => navigator.webdriver") is False
+    # Task tabs share the same stealth launch argument as the standalone BrowserSession.
+    assert "--disable-blink-features=AutomationControlled" in SharedBrowserHost(
+        config=cfg
+    )._launch_args()
+
+
 def test_headed_persistent_profile_observes_mock_login_page(
     mock_ats_server: MockATSServer, tmp_path: Path
 ) -> None:

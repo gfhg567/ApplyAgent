@@ -24,7 +24,7 @@ import httpx
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
-from backend.app.browser.channel import browser_channel_kwargs
+from backend.app.browser.channel import BROWSER_STEALTH_ARGS, browser_channel_kwargs
 from backend.app.browser.profiles import ensure_profile_dir
 from backend.app.config import AppConfig
 from backend.app.discovery.browser_rules import (
@@ -296,7 +296,7 @@ class LoginBrowserCollector:
         if not alive:
             self._reset_context()
             profile_dir = ensure_profile_dir(self._config, self._profile_name)
-            args: list[str] = []
+            args: list[str] = list(BROWSER_STEALTH_ARGS)
             if self._allow_loopback and self._config.bypass_proxy_for_loopback:
                 args.extend(["--no-proxy-server", "--proxy-bypass-list=<-loopback>"])
             self._context = self._pw.chromium.launch_persistent_context(
