@@ -291,15 +291,37 @@ class BrowserTools:
                     f"Failed to choose region option: {type(exc).__name__}",
                     retryable=True,
                 ) from exc
-        try:
-            still_open = (
-                page.locator(".common-unmodeled-layer").count() > 0
-                and page.locator(".common-unmodeled-layer").first.is_visible()
-            )
-            if still_open:
-                page.keyboard.press("Escape")
-        except PlaywrightError:
-            pass
+        if chosen is not None:
+            # Newer Phoenix region pickers (e.g. Sany 户口所在地) require an explicit 确定
+            # footer click; pressing Escape here would discard the just-selected city.
+            try:
+                footer_buttons = page.locator(
+                    ".common-unmodeled-layer .area-footer-button .phoenix-button, "
+                    ".common-unmodeled-layer .selector-footer-button .phoenix-button"
+                )
+                for idx in range(footer_buttons.count()):
+                    btn = footer_buttons.nth(idx)
+                    try:
+                        if not btn.is_visible():
+                            continue
+                        if (btn.inner_text() or "").strip() in ("确定", "确认", "完成", "应用"):
+                            btn.click()
+                            page.wait_for_timeout(450)
+                            break
+                    except PlaywrightError:
+                        continue
+            except PlaywrightError:
+                pass
+        else:
+            try:
+                still_open = (
+                    page.locator(".common-unmodeled-layer").count() > 0
+                    and page.locator(".common-unmodeled-layer").first.is_visible()
+                )
+                if still_open:
+                    page.keyboard.press("Escape")
+            except PlaywrightError:
+                pass
         return chosen
 
     def _choose_phoenix_date_picker(self, target_value: str) -> str | None:
