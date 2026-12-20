@@ -1365,6 +1365,23 @@ class HybridLangGraphAgent:
                     "next_route": "execute",
                 }
 
+        def _human_update_for_missing(
+            fkey: str, flabel: str, *, fallback_question: str | None = None
+        ) -> dict[str, object]:
+            drafted = self._llm_missing_field_update(
+                task,
+                obs,
+                (fkey, flabel),
+                question_hint=human_question_hint,
+            )
+            if drafted is not None:
+                return drafted
+            if fallback_question:
+                return self._human_missing_update(
+                    fkey, flabel, question=fallback_question
+                )
+            return self._human_missing_update(fkey, flabel)
+
         # 1b. Safe expand/add-entry controls reveal hidden sections/fields before concluding.
         if missing_req is None:
             aux_plan = self._safe_auxiliary_control_plan(task.id, obs)
@@ -1403,7 +1420,7 @@ class HybridLangGraphAgent:
                 # Real-site resilience: a model outage/denial must not block deterministic flow.
                 if missing_req is not None:
                     fkey, flabel = missing_req
-                    return self._human_missing_update(fkey, flabel)
+                    return _human_update_for_missing(fkey, flabel)
                 plan = None
 
             if isinstance(plan, AskHumanAction):
@@ -1426,7 +1443,7 @@ class HybridLangGraphAgent:
             if isinstance(plan, StopAction):
                 if self._config.real_site_pilot and missing_req is not None:
                     fkey, flabel = missing_req
-                    return self._human_missing_update(fkey, flabel)
+                    return _human_update_for_missing(fkey, flabel)
                 return {
                     "last_error_code": plan.reason_code,
                     "next_route": "stop_failed",
@@ -1444,8 +1461,10 @@ class HybridLangGraphAgent:
                     )
                     if self._config.real_site_pilot and missing_req is not None:
                         fkey, flabel = missing_req
-                        update = self._human_missing_update(
-                            fkey, flabel, question="; ".join(reasons)[:180]
+                        update = _human_update_for_missing(
+                            fkey,
+                            flabel,
+                            fallback_question="; ".join(reasons)[:180],
                         )
                         update["recent_results"] = recent
                         return update
@@ -1487,7 +1506,7 @@ class HybridLangGraphAgent:
                     in (SafeClickIntent.NEXT_STEP, SafeClickIntent.REVIEW_FORM)
                 ):
                     fkey, flabel = missing_req
-                    return self._human_missing_update(fkey, flabel)
+                    return _human_update_for_missing(fkey, flabel)
                 # Strictly validated ToolCallAction
                 return {
                     "plan_action_json": plan.model_dump_json(),
@@ -1497,16 +1516,7 @@ class HybridLangGraphAgent:
         # 3. Missing required fact (never guess!) -> model-drafted follow-up -> human interrupt
         if missing_req is not None:
             fkey, flabel = missing_req
-            if self._provider is not None:
-                llm_update = self._llm_missing_field_update(
-                    task,
-                    obs,
-                    (fkey, flabel),
-                    question_hint=human_question_hint,
-                )
-                if llm_update is not None:
-                    return llm_update
-            return self._human_missing_update(fkey, flabel)
+            return _human_update_for_missing(fkey, flabel)
 
         # Never treat an unrecognized/empty page as ready for review.
         if obs.page_kind == PageKind.UNKNOWN and not any(el.visible for el in obs.elements):
