@@ -269,3 +269,438 @@ def test_antd_and_element_form_controls_are_filled_and_verified(tmp_path: Path) 
             runtime.checkpoints.close()
         except Exception:
             pass
+
+
+SINGLE_OPTION_SELECT_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>绑定</title></head>
+<body>
+<form onsubmit="return false;">
+  <div class="form-item form-item--phoenix">
+    <div class="form-item__title"><a class="form-item__required"></a><label class="form-item__text">意向工作地点</label></div>
+    <div class="form-item__control">
+      <div class="phoenix-select phoenix-select--editable">
+        <div class="phoenix-select__placeHolder">请选择</div>
+        <ul class="phoenix-select__content">
+          <li class="phoenix-select__inputWrapper">
+            <input class="phoenix-select__input" value="" />
+          </li>
+        </ul>
+        <div class="phoenix-select__switchArrow">v</div>
+      </div>
+    </div>
+  </div>
+  <div class="phoenix-selectList" style="display:none;position:absolute;left:20px;top:80px;width:260px;">
+    <div class="phoenix-selectList__contentWraper" style="max-height:282px;overflow-y:auto;">
+      <div class="phoenix-selectList__virtualList">
+        <div class="phoenix-selectList__virtualList-holder">
+          <div class="phoenix-selectList__virtualList-holder-inner">
+            <li class="phoenix-selectList__listItem">
+              <div class="phoenix-selectList__singleLabel"><span>湖南省/长沙市</span></div>
+            </li>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</form>
+<script>
+  const sel = document.querySelector('.phoenix-select');
+  const list = document.querySelector('.phoenix-selectList');
+  const input = document.querySelector('.phoenix-select__input');
+  sel.addEventListener('click', () => {
+    list.style.display = 'block';
+    sel.classList.add('phoenix-select--active');
+    input.focus();
+  });
+  list.addEventListener('click', (event) => {
+    const li = event.target.closest('.phoenix-selectList__listItem');
+    if (!li) return;
+    const text = li.innerText.trim();
+    input.value = text;
+    document.querySelector('.phoenix-select__placeHolder').textContent = text;
+    list.style.display = 'none';
+  });
+</script>
+</body></html>"""
+
+
+class _SingleOptionHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        data = SINGLE_OPTION_SELECT_HTML.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def test_required_custom_select_with_single_option_selects_sole_option(
+    tmp_path: Path,
+) -> None:
+    runtime = AppRuntime(
+        config=AppConfig(app_data_dir=tmp_path / "app-data"),
+        keyring_store=InMemoryKeyringStore(),
+        allow_explicit_loopback=False,
+    )
+    runtime.profile.upsert_confirmed_field(
+        field_key="preferred_city", value="深圳，广州", entity_key="self"
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _SingleOptionHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "browser",
+        headless=True,
+        bypass_proxy_for_loopback=True,
+    )
+    runtime.resolver.register_url("url:single", base_url)
+    policy = PolicyGateway(
+        allowed_origins={base_url},
+        resolver=runtime.resolver,
+        config=cfg,
+        allow_explicit_loopback=True,
+    )
+    session = BrowserSession(policy=policy, config=cfg)
+    session.start()
+    observer = PageObserver(session=session, redaction=runtime.redaction)
+    tools = BrowserTools(
+        session=session,
+        observer=observer,
+        policy=policy,
+        resolver=runtime.resolver,
+        redaction=runtime.redaction,
+    )
+    try:
+        assert tools.navigate(NavigateArgs(approved_url_ref="url:single")).status == "ok"
+        obs = tools.observe()
+        element = next(el for el in obs.elements if el.label == "意向工作地点")
+        assert element.input_type == "custom_select"
+        assert element.required is True
+        result = tools.fill(
+            FillArgs(
+                observation_id=obs.observation_id,
+                element_id=element.element_id,
+                value_ref="live:preferred_city",
+            )
+        )
+        assert result.status == "ok", (result.code, result.safe_message)
+        assert session.page.locator(".phoenix-select__input").input_value() == "湖南省/长沙市"
+    finally:
+        session.close()
+        server.shutdown()
+        server.server_close()
+        try:
+            runtime.checkpoints.close()
+        except Exception:
+            pass
+
+
+PHOENIX_PICKERS_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>绑定</title></head>
+<body>
+<form onsubmit="return false;">
+  <div class="form-item form-item--phoenix">
+    <div class="form-item__title"><a class="form-item__required"></a><label class="form-item__text">性别</label></div>
+    <div class="form-item__control">
+      <div class="phoenix-radio-group">
+        <div class="phoenix-radio-group__radioItem">
+          <div class="phoenix-radio phoenix-radio-group__radio"><span>男</span></div>
+        </div>
+        <div class="phoenix-radio-group__radioItem">
+          <div class="phoenix-radio phoenix-radio-group__radio"><span>女</span></div>
+        </div>
+        <div class="phoenix-radio-group__radioItem">
+          <div class="phoenix-radio phoenix-radio-group__radio"><span>保密</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="form-item form-item--phoenix">
+    <div class="form-item__title"><a class="form-item__required"></a><label class="form-item__text">民族</label></div>
+    <div class="form-item__control">
+      <div class="phoenix-select phoenix-select--editable" id="ethnic-select">
+        <div class="phoenix-select__placeHolder">请选择</div>
+        <ul class="phoenix-select__content">
+          <li class="phoenix-select__inputWrapper"><input class="phoenix-select__input" value="" /></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="constant-main-selector-container" id="ethnic-panel"
+       style="display:none;position:absolute;left:20px;top:140px;width:360px;background:#fff;">
+    <div class="content-search"><input class="phoenix-input__input" type="text" placeholder="搜索" /></div>
+    <div class="content-container">
+      <div class="left-container">
+        <div class="list-item-container">
+          <span class="icon-container">o</span><span class="item-text-label">汉族</span>
+        </div>
+        <div class="list-item-container">
+          <span class="icon-container">o</span><span class="item-text-label">回族</span>
+        </div>
+      </div>
+    </div>
+    <div class="selector-footer-button">
+      <div class="phoenix-button"><div class="phoenix-button__content">取消</div></div>
+      <div class="phoenix-button"><div class="phoenix-button__content">确定</div></div>
+    </div>
+  </div>
+</form>
+<script>
+  const radios = Array.from(document.querySelectorAll('.phoenix-radio'));
+  radios.forEach((radio) => {
+    radio.addEventListener('click', () => {
+      radios.forEach((r) => r.classList.remove('phoenix-radio--checked'));
+      radio.classList.add('phoenix-radio--checked');
+    });
+  });
+  const ethnicSelect = document.getElementById('ethnic-select');
+  const ethnicInput = ethnicSelect.querySelector('.phoenix-select__input');
+  const ethnicPanel = document.getElementById('ethnic-panel');
+  let pendingEthnic = '';
+  ethnicSelect.addEventListener('click', () => { ethnicPanel.style.display = 'block'; });
+  ethnicPanel.querySelectorAll('.list-item-container').forEach((item) => {
+    item.querySelector('.icon-container').addEventListener('click', () => {
+      pendingEthnic = item.querySelector('.item-text-label').textContent.trim();
+    });
+  });
+  ethnicPanel.querySelectorAll('.selector-footer-button .phoenix-button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.innerText.trim() === '确定' && pendingEthnic) {
+        ethnicInput.value = pendingEthnic;
+        ethnicSelect.querySelector('.phoenix-select__placeHolder').textContent = pendingEthnic;
+      }
+      ethnicPanel.style.display = 'none';
+    });
+  });
+</script>
+</body></html>"""
+
+
+class _PhoenixPickersHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        data = PHOENIX_PICKERS_HTML.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def test_phoenix_radio_group_nesting_and_constant_selector(tmp_path: Path) -> None:
+    runtime = AppRuntime(
+        config=AppConfig(app_data_dir=tmp_path / "app-data"),
+        keyring_store=InMemoryKeyringStore(),
+        allow_explicit_loopback=False,
+    )
+    runtime.profile.upsert_confirmed_field(field_key="gender", value="女", entity_key="self")
+    runtime.profile.upsert_confirmed_field(field_key="ethnicity", value="汉族", entity_key="self")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _PhoenixPickersHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "browser",
+        headless=True,
+        bypass_proxy_for_loopback=True,
+    )
+    runtime.resolver.register_url("url:pickers", base_url)
+    policy = PolicyGateway(
+        allowed_origins={base_url},
+        resolver=runtime.resolver,
+        config=cfg,
+        allow_explicit_loopback=True,
+    )
+    session = BrowserSession(policy=policy, config=cfg)
+    session.start()
+    observer = PageObserver(session=session, redaction=runtime.redaction)
+    tools = BrowserTools(
+        session=session,
+        observer=observer,
+        policy=policy,
+        resolver=runtime.resolver,
+        redaction=runtime.redaction,
+    )
+    try:
+        assert tools.navigate(NavigateArgs(approved_url_ref="url:pickers")).status == "ok"
+        obs = tools.observe()
+        gender_elements = [el for el in obs.elements if el.label == "性别"]
+        # BEM children like .phoenix-radio-group__radio must not duplicate the radio group.
+        assert len(gender_elements) == 1
+        gender = gender_elements[0]
+        assert gender.input_type == "custom_radio"
+        assert [opt.label for opt in gender.options] == ["男", "女", "保密"]
+        ethnicity = next(el for el in obs.elements if el.label == "民族")
+        assert ethnicity.input_type == "custom_select"
+        for label, ref in (("性别", "live:gender"), ("民族", "live:ethnicity")):
+            current = tools.observe()
+            element = next(el for el in current.elements if el.label == label)
+            result = tools.fill(
+                FillArgs(
+                    observation_id=current.observation_id,
+                    element_id=element.element_id,
+                    value_ref=ref,
+                )
+            )
+            assert result.status == "ok", (label, result.code, result.safe_message)
+        assert session.page.locator("#ethnic-select .phoenix-select__input").input_value() == "汉族"
+        assert session.page.locator(".phoenix-radio--checked").inner_text().strip() == "女"
+    finally:
+        session.close()
+        server.shutdown()
+        server.server_close()
+        try:
+            runtime.checkpoints.close()
+        except Exception:
+            pass
+
+
+PHOENIX_DATE_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>绑定</title></head>
+<body>
+<form onsubmit="return false;">
+  <div class="form-item form-item--phoenix">
+    <div class="form-item__title"><a class="form-item__required"></a><label class="form-item__text">出生日期</label></div>
+    <div class="form-item__control">
+      <div class="phoenix-select phoenix-select--editable" id="birth-select">
+        <div class="phoenix-select__placeHolder">请选择</div>
+        <ul class="phoenix-select__content">
+          <li class="phoenix-select__inputWrapper"><input class="phoenix-select__input" value="" /></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="phoenix-date-picker" id="birth-picker"
+       style="display:none;position:absolute;left:20px;top:140px;width:260px;background:#fff;">
+    <div class="phoenix-calendar">
+      <div class="phoenix-calendar-header">
+        <a class="phoenix-calendar-prev-year-btn">«</a>
+        <a class="phoenix-calendar-prev-month-btn">‹</a>
+        <span class="phoenix-calendar-ym-select"></span>
+        <a class="phoenix-calendar-next-month-btn">›</a>
+        <a class="phoenix-calendar-next-year-btn">»</a>
+      </div>
+      <table class="phoenix-calendar-table"><tbody id="birth-days"></tbody></table>
+    </div>
+  </div>
+</form>
+<script>
+  const picker = document.getElementById('birth-picker');
+  const birthSelect = document.getElementById('birth-select');
+  const birthInput = birthSelect.querySelector('.phoenix-select__input');
+  let cy = 2026, cm = 12;
+  function renderCalendar() {
+    document.querySelector('.phoenix-calendar-ym-select').textContent = cy + '年' + cm + '月';
+    const body = document.getElementById('birth-days');
+    body.innerHTML = '';
+    const days = new Date(cy, cm, 0).getDate();
+    let row = document.createElement('tr');
+    for (let d = 1; d <= days; d += 1) {
+      if ((d - 1) % 7 === 0 && d > 1) { body.appendChild(row); row = document.createElement('tr'); }
+      const td = document.createElement('td');
+      td.className = 'phoenix-calendar-cell phoenix-calendar-cell-in-view';
+      td.textContent = String(d);
+      td.addEventListener('click', () => {
+        const mm = String(cm).padStart(2, '0');
+        const dd = String(d).padStart(2, '0');
+        birthInput.value = cy + '-' + mm + '-' + dd;
+        birthSelect.querySelector('.phoenix-select__placeHolder').textContent = birthInput.value;
+        picker.style.display = 'none';
+      });
+      row.appendChild(td);
+    }
+    body.appendChild(row);
+  }
+  document.querySelector('.phoenix-calendar-prev-year-btn').addEventListener('click', () => { cy -= 1; renderCalendar(); });
+  document.querySelector('.phoenix-calendar-next-year-btn').addEventListener('click', () => { cy += 1; renderCalendar(); });
+  document.querySelector('.phoenix-calendar-prev-month-btn').addEventListener('click', () => { cm -= 1; if (cm < 1) { cm = 12; cy -= 1; } renderCalendar(); });
+  document.querySelector('.phoenix-calendar-next-month-btn').addEventListener('click', () => { cm += 1; if (cm > 12) { cm = 1; cy += 1; } renderCalendar(); });
+  birthSelect.addEventListener('click', () => { picker.style.display = 'block'; renderCalendar(); });
+</script>
+</body></html>"""
+
+
+class _PhoenixDateHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        data = PHOENIX_DATE_HTML.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def test_phoenix_date_picker_selects_chinese_date_and_verifies(tmp_path: Path) -> None:
+    runtime = AppRuntime(
+        config=AppConfig(app_data_dir=tmp_path / "app-data"),
+        keyring_store=InMemoryKeyringStore(),
+        allow_explicit_loopback=False,
+    )
+    runtime.profile.upsert_confirmed_field(
+        field_key="birth_date", value="2003年8月11日", entity_key="self"
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _PhoenixDateHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "browser",
+        headless=True,
+        bypass_proxy_for_loopback=True,
+    )
+    runtime.resolver.register_url("url:birthdate", base_url)
+    policy = PolicyGateway(
+        allowed_origins={base_url},
+        resolver=runtime.resolver,
+        config=cfg,
+        allow_explicit_loopback=True,
+    )
+    session = BrowserSession(policy=policy, config=cfg)
+    session.start()
+    observer = PageObserver(session=session, redaction=runtime.redaction)
+    tools = BrowserTools(
+        session=session,
+        observer=observer,
+        policy=policy,
+        resolver=runtime.resolver,
+        redaction=runtime.redaction,
+    )
+    try:
+        assert tools.navigate(NavigateArgs(approved_url_ref="url:birthdate")).status == "ok"
+        obs = tools.observe()
+        element = next(el for el in obs.elements if el.label == "出生日期")
+        assert element.input_type == "custom_select"
+        result = tools.fill(
+            FillArgs(
+                observation_id=obs.observation_id,
+                element_id=element.element_id,
+                value_ref="live:birth_date",
+            )
+        )
+        assert result.status == "ok", (result.code, result.safe_message)
+        assert session.page.locator("#birth-select .phoenix-select__input").input_value() == "2003-08-11"
+        current = tools.observe()
+        filled = next(el for el in current.elements if el.label == "出生日期")
+        assert filled.filled is True
+        verified = tools.verify_field(
+            VerifyFieldArgs(
+                observation_id=current.observation_id,
+                element_id=filled.element_id,
+                value_ref="live:birth_date",
+            )
+        )
+        assert verified.status == "ok", (verified.code, verified.safe_message)
+    finally:
+        session.close()
+        server.shutdown()
+        server.server_close()
+        try:
+            runtime.checkpoints.close()
+        except Exception:
+            pass

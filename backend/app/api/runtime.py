@@ -704,6 +704,33 @@ class AppRuntime:
             "request_status": resolved.status,
         }
 
+    def sync_human_answer_to_profile(
+        self,
+        *,
+        field_key: str,
+        answer: str,
+        source_ref: str,
+    ) -> None:
+        """Refresh an existing structured profile field when the user chose 'remember in profile'.
+
+        Profile-scoped memory alone is shadowed by older structured profile values (the live
+        resolver prefers profile fields), so an explicit correction such as preferred_city
+        would never reach the page or future tasks.
+        """
+        for entity_key in ("self", "edu_1"):
+            existing = self.profile.get_confirmed_value(field_key, entity_key=entity_key)
+            if existing is None:
+                continue
+            self.profile.upsert_confirmed_field(
+                field_key=field_key,
+                entity_key=entity_key,
+                value=answer,
+                sensitivity=existing[1],
+                source_type="human_answer",
+                source_ref=source_ref,
+            )
+            return
+
     def answer_human_from_panel(
         self,
         task_id: str,
@@ -766,6 +793,12 @@ class AppRuntime:
             confirm=True,
             allow_overwrite=True,
         )
+        if remember_scope == "profile":
+            self.sync_human_answer_to_profile(
+                field_key=target.field_key,
+                answer=safe_answer,
+                source_ref=source_ref,
+            )
         resolved, updated = self.store.resolve_human_request(
             task_id=task_id,
             request_id=request_id,

@@ -135,18 +135,24 @@ class VaultProfileMemoryResolver(FixtureValueResolver):
         self._context_local.now_iso = now_iso
 
     def _resolve_live_key(self, field_key: str) -> FixtureField | None:
-        # 1. Task-scoped or job-scoped confirmed memory (highest priority)
+        # 1. Task-scoped or job-scoped confirmed memory (highest priority), plus answers the
+        # user just gave for THIS task (even when remembered as profile memory): a fresh human
+        # correction (e.g. preferred_city "深圳") must win over an older structured profile value.
         if self._task_id:
             m_task = self._memory.retrieve_exact(
                 field_key, task_id=self._task_id, job_id=None, now_iso=self._now_iso
             )
-            if m_task is not None and m_task[2].scope_type == "task_only":
-                return FixtureField(
-                    ref=f"live:{field_key}",
-                    value=m_task[0],
-                    sensitivity=m_task[1],
-                    label=field_key,
-                )
+            if m_task is not None:
+                entry = m_task[2]
+                if entry.scope_type == "task_only" or str(entry.source_ref or "").startswith(
+                    f"human_answer:{self._task_id}:"
+                ):
+                    return FixtureField(
+                        ref=f"live:{field_key}",
+                        value=m_task[0],
+                        sensitivity=m_task[1],
+                        label=field_key,
+                    )
         if self._job_id:
             m_job = self._memory.retrieve_exact(
                 field_key, task_id=None, job_id=self._job_id, now_iso=self._now_iso

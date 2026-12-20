@@ -611,3 +611,230 @@ def test_langgraph_worker_runner_end_to_end_wait_review_submit(
         expected_submit_count=1,
     )
     assert verdict.passed is True
+
+
+def _retry_obs(obs_id: str, elements: list[ObservedElement]) -> PageObservation:
+    from backend.app.domain.models import PageKind, PageObservation
+
+    return PageObservation(
+        observation_id=obs_id,
+        page_kind=PageKind.APPLICATION_FORM,
+        origin="https://example.com:443",
+        url_path="/apply",
+        title="在线申请",
+        page_fingerprint=f"fp-{obs_id}",
+        elements=elements,
+    )
+
+
+def _retry_city_element(*, filled: bool = False, element_id: str = "e1") -> ObservedElement:
+    from backend.app.domain.models import ObservedElement
+
+    return ObservedElement(
+        element_id=element_id,
+        label="意向工作地点",
+        role="combobox",
+        tag="input",
+        input_type="custom_select",
+        name_attr="preferred_city",
+        required=True,
+        filled=filled,
+        visible=True,
+        dom_uid="aa_city",
+    )
+
+
+def _other_required_element() -> ObservedElement:
+    from backend.app.domain.models import ObservedElement
+
+    return ObservedElement(
+        element_id="e9",
+        label="其他必填项",
+        role="combobox",
+        tag="input",
+        input_type="custom_select",
+        name_attr="other_required",
+        required=True,
+        filled=False,
+        visible=True,
+        dom_uid="aa_other",
+    )
+
+
+def test_human_answer_clears_failed_field_count_and_retries_with_new_value(
+    tmp_path: Path,
+) -> None:
+    """After a failed dropdown fill, a fresh human answer must be retried (not skipped forever)."""
+    from types import SimpleNamespace
+
+    from backend.app.domain.models import ToolResult
+
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", headless=True)
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    resolver.register_field("live:preferred_city", "深圳，广州")
+    store = TaskStore(db, redaction=redaction)
+
+    calls: list[str] = []
+
+    class _StubTools:
+        def __init__(self) -> None:
+            self.observations = [
+                _retry_obs("obs_1", [_retry_city_element()]),
+                _retry_obs("obs_2", [_retry_city_element()]),
+                _retry_obs("obs_3", [_retry_city_element()]),
+                _retry_obs(
+                    "obs_4",
+                    [_retry_city_element(filled=True), _other_required_element()],
+                ),
+            ]
+            self._cursor = 0
+
+        def observe_settled(self, timeout_ms: int = 0) -> PageObservation:
+            obs = self.observations[min(self._cursor, len(self.observations) - 1)]
+            self._cursor += 1
+            return obs
+
+        def fill(self, args):
+            calls.append(args.value_ref)
+            if len(calls) == 1:
+                return ToolResult(
+                    status="error",
+                    code="VALIDATION_FAILED",
+                    observation_id=args.observation_id,
+                    safe_message="Custom dropdown has no matching option for '深圳，广州'",
+                )
+            return ToolResult(
+                status="ok",
+                code="FIELD_VERIFIED",
+                observation_id=args.observation_id,
+                evidence_ref="local:ok",
+                safe_message="Custom control selected and locally verified",
+            )
+
+    tools = _StubTools()
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        task = store.create_task(
+            job_ref="job-retry",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:retry",
+            allowed_origin="https://example.com:443",
+            form_type="standard",
+            application_key="retry-answer",
+        )
+        agent = HybridLangGraphAgent(
+            store=store,
+            tools=tools,  # type: ignore[arg-type]
+            resolver=resolver,
+            review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+            field_map={
+                "preferred_city": ("preferred_city", "live:preferred_city"),
+                "意向工作地点": ("preferred_city", "live:preferred_city"),
+            },
+        )
+        out1 = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+        assert out1.task.state == TaskState.WAITING_HUMAN
+        req1 = store.list_human_requests(task.id, status="pending")[0]
+        assert req1.field_key == "preferred_city"
+        assert calls == ["live:preferred_city"]
+
+        # User corrects the city; the live value now resolves to a single city option.
+        resolver.register_field("live:preferred_city", "深圳")
+        store.resolve_human_request(
+            task_id=task.id,
+            request_id=req1.id,
+            answer_ref="live:preferred_city",
+            remember_scope="profile",
+            expected_task_revision=out1.task.revision,
+        )
+        out2 = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+        assert out2.task.state == TaskState.WAITING_HUMAN
+        # The corrected city was retried and verified instead of looping on the old failure.
+        assert calls == ["live:preferred_city", "live:preferred_city"]
+        verified = [
+            j for j in store.list_journal(task.id) if j.action_key == "fill:preferred_city"
+        ]
+        assert verified[-1].status == "verified"
+        pending = store.list_human_requests(task.id, status="pending")
+        assert len(pending) == 1
+        assert pending[0].field_key == "other_required"
+
+
+def test_repeated_missing_field_after_resume_opens_new_pending_request(
+    tmp_path: Path,
+) -> None:
+    """Re-asking the same field after a resume must create a new pending request, never strand RUNNING."""
+    from types import SimpleNamespace
+
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", headless=True)
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    store = TaskStore(db, redaction=redaction)
+
+    class _StubTools:
+        def __init__(self) -> None:
+            self.observations = [
+                _retry_obs("obs_1", [_retry_city_element()]),
+                _retry_obs("obs_2", [_retry_city_element()]),
+            ]
+            self._cursor = 0
+
+        def observe_settled(self, timeout_ms: int = 0) -> PageObservation:
+            obs = self.observations[min(self._cursor, len(self.observations) - 1)]
+            self._cursor += 1
+            return obs
+
+        def fill(self, args):  # pragma: no cover - must never be called without a value
+            raise AssertionError("fill must not run when no confirmed value exists")
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        task = store.create_task(
+            job_ref="job-reask",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:reask",
+            allowed_origin="https://example.com:443",
+            form_type="standard",
+            application_key="reask-missing",
+        )
+        agent = HybridLangGraphAgent(
+            store=store,
+            tools=_StubTools(),  # type: ignore[arg-type]
+            resolver=resolver,
+            review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+            field_map={
+                "preferred_city": ("preferred_city", "live:preferred_city"),
+                "意向工作地点": ("preferred_city", "live:preferred_city"),
+            },
+        )
+        out1 = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+        assert out1.task.state == TaskState.WAITING_HUMAN
+        req1 = store.list_human_requests(task.id, status="pending")[0]
+        assert req1.field_key == "preferred_city"
+
+        # Resolve without a usable value: the page still needs this field after re-observation.
+        store.resolve_human_request(
+            task_id=task.id,
+            request_id=req1.id,
+            answer_ref="live:preferred_city",
+            remember_scope="profile",
+            expected_task_revision=out1.task.revision,
+        )
+        out2 = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+        assert out2.task.state == TaskState.WAITING_HUMAN
+        pending = store.list_human_requests(task.id, status="pending")
+        assert len(pending) == 1
+        assert pending[0].field_key == "preferred_city"
+        assert pending[0].id != req1.id
+        assert len(store.list_human_requests(task.id)) == 2

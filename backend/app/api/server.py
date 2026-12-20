@@ -1239,6 +1239,12 @@ def create_app(
                         allow_overwrite=True,
                         expires_at=req.expires_at,
                     )
+                    if req.remember_scope == "profile":
+                        runtime.sync_human_answer_to_profile(
+                            field_key=target_req.field_key,
+                            answer=req.answer,
+                            source_ref=source_ref,
+                        )
                     resolved_req, updated_task = runtime.store.resolve_human_request(
                         task_id=task_id,
                         request_id=req.request_id,

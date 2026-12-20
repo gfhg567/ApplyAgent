@@ -85,6 +85,11 @@ _READ_CUSTOM_CONTROL_JS = r"""
 """
 
 
+_DATE_VALUE_RE = re.compile(
+    r"^(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*日?$"
+)
+
+
 def _norm_choice(value: str) -> str:
     return "".join((value or "").split()).lower()
 
@@ -99,6 +104,12 @@ def values_compatible(expected: str, actual: str) -> bool:
     act = _norm_choice(actual)
     if exp == act:
         return True
+    exp_date = _DATE_VALUE_RE.match(exp)
+    act_date = _DATE_VALUE_RE.match(act)
+    if exp_date and act_date:
+        return tuple(int(part) for part in exp_date.groups()) == tuple(
+            int(part) for part in act_date.groups()
+        )
     exp_plain = re.sub(r"[/\-_·,，|]+", "", exp)
     act_plain = re.sub(r"[/\-_·,，|]+", "", act)
     if exp_plain == act_plain:
@@ -290,7 +301,165 @@ class BrowserTools:
             pass
         return chosen
 
-    def _choose_custom_select(self, locator: Any, target_value: str) -> str:
+    def _choose_phoenix_date_picker(self, target_value: str) -> str | None:
+        """Choose a Gregorian date in a Phoenix date picker calendar (Chinese/ISO input)."""
+        page = self._session.page
+        parsed = re.search(
+            r"(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})", target_value or ""
+        )
+        if not parsed:
+            try:
+                page.keyboard.press("Escape")
+            except PlaywrightError:
+                pass
+            return None
+        year, month, day = (int(parsed.group(i)) for i in (1, 2, 3))
+        if not (1 <= month <= 12 and 1 <= day <= 31):
+            try:
+                page.keyboard.press("Escape")
+            except PlaywrightError:
+                pass
+            return None
+        try:
+            picker = page.locator(".phoenix-date-picker").first
+            for _ in range(48):
+                header = picker.locator(".phoenix-calendar-ym-select").first
+                text = (header.inner_text() or "").strip()
+                hm = re.search(r"(\d{4})\s*年\s*(\d{1,2})\s*月", text)
+                if not hm:
+                    raise VerificationFailedError(
+                        f"无法读取日期选择器当前年月：{text[:30]}"
+                    )
+                current_year, current_month = int(hm.group(1)), int(hm.group(2))
+                if current_year == year and current_month == month:
+                    break
+                if current_year > year:
+                    selector = ".phoenix-calendar-prev-year-btn"
+                elif current_year < year:
+                    selector = ".phoenix-calendar-next-year-btn"
+                elif current_month > month:
+                    selector = ".phoenix-calendar-prev-month-btn"
+                else:
+                    selector = ".phoenix-calendar-next-month-btn"
+                picker.locator(selector).first.click()
+                page.wait_for_timeout(110)
+            header = picker.locator(".phoenix-calendar-ym-select").first
+            hm = re.search(
+                r"(\d{4})\s*年\s*(\d{1,2})\s*月", (header.inner_text() or "").strip()
+            )
+            if not hm or (int(hm.group(1)), int(hm.group(2))) != (year, month):
+                page.keyboard.press("Escape")
+                return None
+            cells = picker.locator(".phoenix-calendar-table td")
+            cell_count = min(cells.count(), 80)
+            candidates: list[tuple[bool, Any]] = []
+            for idx in range(cell_count):
+                cell = cells.nth(idx)
+                try:
+                    if not cell.is_visible():
+                        continue
+                    if (cell.inner_text() or "").strip() != str(day):
+                        continue
+                    cls = (cell.get_attribute("class") or "").lower()
+                    if re.search(r"(other|prev|next|disabled|outside)", cls):
+                        continue
+                    candidates.append((("in-view" in cls or "current" in cls), cell))
+                except PlaywrightError:
+                    continue
+            if not candidates:
+                page.keyboard.press("Escape")
+                return None
+            chosen = next((cell for preferred, cell in candidates if preferred), candidates[0][1])
+            chosen.click()
+            page.wait_for_timeout(350)
+            return f"{year:04d}-{month:02d}-{day:02d}"
+        except PlaywrightError:
+            try:
+                page.keyboard.press("Escape")
+            except PlaywrightError:
+                pass
+            return None
+
+    def _choose_constant_selector(self, target_value: str) -> str | None:
+        """Pick an option in a Phoenix constant selector panel (radio list + 确定 footer)."""
+        page = self._session.page
+        containers = page.locator(".constant-main-selector-container")
+        try:
+            if containers.count() == 0 or not containers.first.is_visible():
+                return None
+            container = containers.first
+        except PlaywrightError:
+            return None
+
+        def collect() -> list[tuple[str, Any]]:
+            scope = container.locator(".left-container .list-item-container")
+            try:
+                if scope.count() == 0:
+                    scope = container.locator(".list-item-container")
+                count = min(scope.count(), 120)
+            except PlaywrightError:
+                return []
+            found: list[tuple[str, Any]] = []
+            seen: set[str] = set()
+            for idx in range(count):
+                item = scope.nth(idx)
+                try:
+                    if not item.is_visible():
+                        continue
+                    text = (item.inner_text() or "").strip()
+                except PlaywrightError:
+                    continue
+                if text and text not in seen:
+                    seen.add(text)
+                    found.append((text, item))
+            return found
+
+        entries = collect()
+        match = self._pick_choice(target_value, [text for text, _ in entries])
+        if match is None:
+            try:
+                search = container.locator(
+                    "input[placeholder*='搜索'], input[type='text'], input:not([type])"
+                ).first
+                if search.count() > 0:
+                    search.fill(target_value)
+                    page.wait_for_timeout(450)
+                    entries = collect()
+                    match = self._pick_choice(target_value, [text for text, _ in entries])
+            except PlaywrightError:
+                match = None
+        if match is None:
+            return None
+        item = next(node for text, node in entries if text == match)
+        try:
+            icon = item.locator(".icon-container")
+            if icon.count() > 0:
+                icon.first.click()
+            else:
+                item.click()
+            page.wait_for_timeout(250)
+            buttons = container.locator(".selector-footer-button .phoenix-button")
+            button_count = buttons.count()
+            for idx in range(button_count):
+                btn = buttons.nth(idx)
+                try:
+                    if not btn.is_visible():
+                        continue
+                    label = (btn.inner_text() or "").strip()
+                    if label in ("确定", "确认", "完成", "应用"):
+                        btn.click()
+                        page.wait_for_timeout(500)
+                        return match
+                except PlaywrightError:
+                    continue
+            page.keyboard.press("Escape")
+            return None
+        except PlaywrightError:
+            return None
+
+    def _choose_custom_select(
+        self, locator: Any, target_value: str, *, allow_single_fallback: bool = False
+    ) -> str:
         """Open a custom dropdown (Phoenix/Beisen, Ant Design, Element, Arco, iView) and click an option."""
         page = self._session.page
         select_root = locator.locator(
@@ -312,9 +481,19 @@ class BrowserTools:
                 f"Failed to open custom dropdown: {type(exc).__name__}",
                 retryable=True,
             ) from exc
+        try:
+            if page.locator(".phoenix-date-picker").first.is_visible():
+                date_choice = self._choose_phoenix_date_picker(target_value)
+                if date_choice is not None:
+                    return date_choice
+        except PlaywrightError:
+            pass
         region_choice = self._choose_region_picker(target_value)
         if region_choice is not None:
             return region_choice
+        constant_choice = self._choose_constant_selector(target_value)
+        if constant_choice is not None:
+            return constant_choice
 
         option_selector = (
             "[class*='phoenix-selectList__listItem'], [role='option'], "
@@ -390,13 +569,19 @@ class BrowserTools:
                     match = self._pick_choice(target_value, [text for text, _ in entries])
                     if match is not None:
                         break
+        if match is None and allow_single_fallback and len(entries) == 1:
+            # Required custom select with exactly one available option (e.g. a job with a
+            # single work location): there is no choice to guess, so select the sole option.
+            match = entries[0][0]
         if match is None:
             try:
                 page.keyboard.press("Escape")
             except PlaywrightError:
                 pass
+            available = "、".join(text for text, _ in entries[:8])
+            suffix = f"（页面可选项：{available}）" if available else ""
             raise VerificationFailedError(
-                f"Custom dropdown has no matching option for '{target_value}'"
+                f"Custom dropdown has no matching option for '{target_value}'{suffix}"
             )
         chosen = next(opt for text, opt in entries if text == match)
         try:
@@ -621,7 +806,11 @@ class BrowserTools:
             if element.input_type in ("custom_select", "custom_radio"):
                 try:
                     if element.input_type == "custom_select":
-                        self._choose_custom_select(locator, field.value)
+                        self._choose_custom_select(
+                            locator,
+                            field.value,
+                            allow_single_fallback=bool(element.required),
+                        )
                     else:
                         self._choose_custom_radio(locator, field.value)
                 except PlaywrightError as exc:

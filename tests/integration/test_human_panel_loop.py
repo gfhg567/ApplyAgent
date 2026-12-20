@@ -19,6 +19,7 @@ from backend.app.domain.models import (
     ObservedElement,
     PageKind,
     PageObservation,
+    SensitivityLevel,
 )
 from backend.app.domain.state_machine import TaskState
 from backend.app.policy.gateway import PolicyGateway
@@ -286,3 +287,63 @@ def test_panel_human_actions_answer_takeover_and_sms_code(tmp_path: Path) -> Non
         runtime.submit_verification_code_from_panel(
             task3.id, code="12", request_id=req3.id
         )
+
+
+def test_profile_answer_refreshes_existing_field_and_overrides_stale_task_value(
+    tmp_path: Path,
+) -> None:
+    runtime = AppRuntime(
+        config=AppConfig(app_data_dir=tmp_path / "app-data"),
+        keyring_store=InMemoryKeyringStore(),
+        allow_explicit_loopback=False,
+    )
+    runtime.profile.upsert_confirmed_field(
+        field_key="preferred_city",
+        value="深圳，广州",
+        sensitivity=SensitivityLevel.PUBLIC,
+        source_type="user_confirmed",
+        source_ref="test:seed",
+    )
+    task = _make_waiting_human_task(runtime, "profile-city")
+    req = runtime.store.create_or_get_human_request(
+        task_id=task.id,
+        request_key="missing_field:preferred_city:obs_1",
+        kind="missing_field",
+        field_key="preferred_city",
+        field_label="意向工作地点",
+        required=True,
+        question_schema={"question": "意向工作地点", "interaction": "text"},
+    )
+    started: list[str] = []
+
+    def fake_request_start(task_id: str, *, expected_revision: int):
+        started.append(task_id)
+        return runtime.store.get_task(task_id)
+
+    runtime.worker.request_start = fake_request_start  # type: ignore[method-assign]
+
+    result = runtime.answer_human_from_panel(
+        task.id,
+        request_id=req.id,
+        answer="深圳",
+        remember_scope="profile",
+    )
+    assert result["state"] == "queued"
+    assert started == [task.id]
+    stored = runtime.profile.get_confirmed_value("preferred_city")
+    assert stored is not None and stored[0] == "深圳"
+    runtime.resolver.bind_context(task_id=task.id, job_id="job-any")
+    assert runtime.resolver.resolve_field("live:preferred_city").value == "深圳"
+
+    # Even if the structured profile becomes stale again, this task's human answer wins.
+    runtime.profile.upsert_confirmed_field(
+        field_key="preferred_city",
+        value="北京",
+        sensitivity=SensitivityLevel.PUBLIC,
+        source_type="user_confirmed",
+        source_ref="test:stale",
+    )
+    runtime.resolver.bind_context(task_id=task.id, job_id="job-any")
+    assert runtime.resolver.resolve_field("live:preferred_city").value == "深圳"
+    runtime.resolver.bind_context(task_id="task-other", job_id="job-any")
+    assert runtime.resolver.resolve_field("live:preferred_city").value == "北京"

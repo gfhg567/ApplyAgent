@@ -878,3 +878,19 @@ Sprint 05 / Gate B **In Progress**（分支 `feat/s05-gate-b`，基于 `feat/s05
   - 生产共享会话真实页面探针（`SharedBrowserSession` + 面板注入 + 真实三一 `/login/bindMobile`）：`navigator.webdriver=false`、面板挂载成功；填写手机号后观察 `page_kind=captcha / interaction=sms_code`、`can_send=true / send_label=获取验证码`、发送目标为页面主文档 `SPAN`（非面板）。
   - 诚实边界：根因验证来自门户公开脚本与未登录态复现；登录态/真实短信发送未再次触发用户账号短信，极验交互验证码仍由用户在可见网页本人完成，助手不自动破解。
   - 全量回归：`pytest -q` **260 passed, 1 failed**（唯一失败仍为既有 `tests/e2e/test_sprint03_eval.py` 12/14 夹具问题）；`compileall` 通过。
+
+### 三一真实回归追加修复：人工回答后任务停滞与 Phoenix 控件适配（2026-12-20）
+
+- **意向工作地点回答后“不动了”根因**：
+  1. `_deterministic_plan` 的失败计数永久屏蔽字段：下拉首次匹配失败记为 `fill:preferred_city:VALIDATION_FAILED` 后，即使用户补充了新答案也继续跳过该字段并再次提问。
+  2. `_node_human` 复用已 resolved 的稳定 request_key 并再次 `interrupt()`，但仅在 `req.status == "pending"` 时才把任务切到 `waiting_human`，导致图暂停而任务永远停在 `running`、lease 过期、面板不再变化。
+  3. 记忆解析优先级问题：`remember_scope=profile` 的人工回答只写入 profile 记忆，解析器却优先读取旧的结构化档案字段（`preferred_city` 仍是“深圳，广州”），新答案从未生效。
+- **修复**：
+  - `agent/graph.py`：人工节点恢复时清除该字段的失败计数与 failed 进度，允许用新答案重试；人工请求 key 统一按 observation 作用域（同一中断重放不重复建单，重观察后同字段仍缺失会开新的 pending 请求，不再卡死 RUNNING）。
+  - `memory/resolver.py`：解析 `live:<field>` 时优先采用当前任务刚收到的人工回答（含 profile 范围），覆盖过期的结构化档案值；`api/runtime.py` + `api/server.py` 在 `remember_scope=profile` 时对已存在的结构化档案字段执行 `upsert_confirmed_field`（`source_type=human_answer`），真正落盘到“我的档案”。
+  - `browser/tools.py`：Phoenix 虚拟列表仅一个选项的必填下拉自动选择唯一选项（如本岗位意向工作地点仅有“湖南省/长沙市”）；新增 Phoenix constant selector 面板（民族等：点击 `.icon-container` 选中后点“确定”）；新增 Phoenix 日期选择器（解析“2003年8月11日”/“2003-08-11”，按年/月按钮导航并点击日期格）；下拉无匹配时在失败信息中附页面可选项。
+  - `browser/observer.py`：`[class*="radio-group"]` 不再把 `.phoenix-radio-group__radioItem` / `.phoenix-radio-group__radio` 等 BEM 子节点识别为多个单选组，修复“性别”被重复标签判定而反复询问。
+- **测试**：
+  - 新增 `test_human_answer_clears_failed_field_count_and_retries_with_new_value`、`test_repeated_missing_field_after_resume_opens_new_pending_request`（LangGraph 真实中断/恢复链路）与 `test_profile_answer_refreshes_existing_field_and_overrides_stale_task_value`；`test_mainstream_ats_forms.py` 新增单选项下拉兜底、Phoenix 嵌套单选组 + constant selector、Phoenix 日期选择器（中文日期解析与验证）用例。
+  - 定向回归：`test_langgraph_hybrid_agent.py`、`test_human_panel_loop.py`、`test_profile_autofill.py`、`test_real_site_authorization.py`、`test_api_rest_and_sse.py`、`test_events_and_idempotency.py`、`test_mainstream_ats_forms.py` 全部通过。
+  - 真实三一实测（修复后）：`fill:preferred_city`、`fill:gender`、`fill:ethnicity`、`fill:birth_date` 均 `verified`，任务越过出生日期继续到毕业届别/户口所在地人工补充，用户回答后不再停滞。

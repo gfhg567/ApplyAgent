@@ -1493,12 +1493,13 @@ class HybridLangGraphAgent:
         if not interaction:
             interaction = "manual" if req_kind in ("login", "captcha") else "text"
         # Stable business key prevents duplicate human_requests when LangGraph replays this node! (08_Agent §4)
-        # Manual takeover requests are scoped to the observation: after a "我已完成" check the
-        # page is re-observed, and if the same blocker persists a fresh pending request must
-        # be opened (S05-02). Ordinary missing-field requests stay stable per task/field.
-        if (
-            req_kind in ("login", "captcha") or interaction == "manual"
-        ) and state["observation_id"]:
+        # Human requests are scoped to the observation:
+        # - LangGraph interrupt() replay during Command(resume=...) keeps the same observation_id,
+        #   so it reuses the same request and never creates duplicates;
+        # - after resuming and re-observing, if the same field still needs a human (e.g. the
+        #   answer did not match a dropdown option), a NEW pending request is opened instead of
+        #   reusing the already-resolved one, which would silently strand the task in RUNNING.
+        if state["observation_id"]:
             request_key = f"{req_kind}:{field_key}:{state['observation_id']}"
         else:
             request_key = f"{req_kind}:{field_key}"
@@ -1551,6 +1552,19 @@ class HybridLangGraphAgent:
             }
         )
 
+        # A fresh human answer supersedes earlier automation failures for this field: clear its
+        # failure counters so the deterministic planner retries once with the new value instead
+        # of treating the field as permanently failed and asking again in a loop.
+        failure_counts = dict(state["failure_counts"])
+        for key in list(failure_counts):
+            if key.startswith(
+                (f"fill:{field_key}:", f"select:{field_key}:", f"upload:{field_key}:")
+            ):
+                failure_counts.pop(key, None)
+        field_progress = dict(state["field_progress"])
+        if field_progress.get(field_key) == "failed":
+            field_progress.pop(field_key, None)
+
         # Upon resume, immediately re-observe the live page (08_Agent §4).
         # If the browser context was recreated (restart / browser closed), the page must be
         # navigated again first before re-observing.
@@ -1564,6 +1578,8 @@ class HybridLangGraphAgent:
             "pending_interaction": None,
             "pending_sms_controls": None,
             "no_progress_count": 0,
+            "failure_counts": failure_counts,
+            "field_progress": field_progress,
             "next_route": "initialize" if not state["navigated"] else "observe",
         }
 

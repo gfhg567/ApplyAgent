@@ -220,6 +220,13 @@ _EXTRACT_JS = r"""
     const tag = el.tagName.toLowerCase();
     const roleAttr = el.getAttribute('role');
     const isRadioGroup = Boolean(el.matches && el.matches(RADIO_GROUP_SEL));
+    if (isRadioGroup && el.parentElement) {
+      // Generic [class*="radio-group"] also matches BEM children such as
+      // `.phoenix-radio-group__radioItem` / `.phoenix-radio-group__radio`; only represent the
+      // outermost radio group so duplicate labels are not emitted for each nested option.
+      const outerGroup = el.parentElement.closest(RADIO_GROUP_SEL);
+      if (outerGroup && outerGroup !== el) continue;
+    }
     const selectRoot = el.closest && el.closest(SELECT_ROOT_SEL);
     const selectByRole = roleAttr === 'combobox' && tag !== 'select' && tag !== 'input';
     if (
