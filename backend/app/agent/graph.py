@@ -1218,9 +1218,10 @@ class HybridLangGraphAgent:
         try:
             self._store.append_event(
                 task_id=task.id,
-                event_type="agent.ai_decision",
+                event_type="action.started",
                 payload={
-                    "field_key": field_key,
+                    "action_key": f"ai_option:{field_key}",
+                    "operation": "ai_option",
                     "field_label": self._redaction.sanitize_text(field_label)[:120],
                     "chosen": self._redaction.sanitize_text(chosen)[:80],
                     "reason": reason,

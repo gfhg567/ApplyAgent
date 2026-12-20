@@ -1008,7 +1008,11 @@ def test_llm_option_match_plan_uses_model_choice_for_public_select(tmp_path: Pat
         assert plan.arguments.value_ref == "live:political_status"
         assert plan.arguments.option_label == "中共党员"
         assert plan.rationale.startswith("AI匹配选项：中共党员")
-        ai_events = [e for e in store.list_events(task.id) if e.type == "agent.ai_decision"]
+        ai_events = [
+            e
+            for e in store.list_events(task.id)
+            if e.payload.get("operation") == "ai_option"
+        ]
         assert ai_events and ai_events[-1].payload.get("chosen") == "中共党员"
         assert seen and seen[0]["current_value"] == "预备党员"
         assert seen[0]["options"] == ["中共党员", "共青团员", "群众"]

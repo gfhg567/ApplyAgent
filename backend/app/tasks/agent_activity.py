@@ -139,6 +139,14 @@ def _describe_action(payload: dict[str, Any]) -> tuple[str, str]:
     denied = event_status == "denied"
     failed = event_status in ("failed", "unknown", "denied")
 
+    if operation == "ai_option":
+        label = _str(payload, "field_label") or _field_label_from_key(action_key) or "字段"
+        chosen = _str(payload, "chosen")
+        reason = _str(payload, "reason")
+        text = f"AI 分析选项：{label} → {chosen}" if chosen else f"AI 分析字段：{label}"
+        if reason:
+            text = f"{text}（{reason}）"
+        return text[:160], "key"
     if operation == "navigate":
         label = "招聘页面"
         if intent:
@@ -212,15 +220,6 @@ def describe_task_event(event: TaskEventRecord, *, redaction: RedactionGuard | N
         text, tone = _describe_state_change(payload)
     elif ev_type.startswith("action."):
         text, tone = _describe_action(payload)
-    elif ev_type == "agent.ai_decision":
-        label = _str(payload, "field_label") or _str(payload, "field_key") or "字段"
-        chosen = _str(payload, "chosen")
-        reason = _str(payload, "reason")
-        text = f"AI 分析选项：{label} → {chosen}" if chosen else f"AI 分析字段：{label}"
-        if reason:
-            text = f"{text}（{reason}）"
-        text = text[:160]
-        tone = "key"
     elif ev_type == "human.requested":
         kind = _str(payload, "kind")
         if kind == "login":
