@@ -817,3 +817,136 @@ def test_required_select_falls_back_to_other_when_value_not_listed(tmp_path: Pat
             runtime.checkpoints.close()
         except Exception:
             pass
+
+
+RETRY_SELECT_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>绑定</title></head>
+<body>
+<form onsubmit="return false;">
+  <div class="form-item form-item--phoenix">
+    <div class="form-item__title"><label class="form-item__text">英语等级</label></div>
+    <div class="form-item__control">
+      <div class="phoenix-select phoenix-select--editable">
+        <div class="phoenix-select__placeHolder">请选择</div>
+        <ul class="phoenix-select__content">
+          <li class="phoenix-select__inputWrapper"><input class="phoenix-select__input" value="" /></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="phoenix-selectList" style="display:none;position:absolute;left:20px;top:80px;width:260px;">
+    <div class="phoenix-selectList__contentWraper">
+      <ul class="phoenix-selectList__list">
+        <li class="phoenix-selectList__listItem"><span class="phoenix-selectList__singleLabel">四级</span></li>
+        <li class="phoenix-selectList__listItem"><span class="phoenix-selectList__singleLabel">六级</span></li>
+      </ul>
+    </div>
+  </div>
+</form>
+<script>
+  const sel = document.querySelector('.phoenix-select');
+  const list = document.querySelector('.phoenix-selectList');
+  const input = document.querySelector('.phoenix-select__input');
+  sel.addEventListener('click', (event) => {
+    event.stopPropagation();
+    list.style.display = list.style.display === 'block' ? 'none' : 'block';
+  });
+  list.addEventListener('click', (event) => {
+    const li = event.target.closest('.phoenix-selectList__listItem');
+    if (!li) return;
+    const text = li.innerText.trim();
+    input.value = text;
+    document.querySelector('.phoenix-select__placeHolder').textContent = text;
+    list.style.display = 'none';
+  });
+  document.addEventListener('click', (event) => {
+    if (!sel.contains(event.target) && !list.contains(event.target)) list.style.display = 'none';
+  });
+</script>
+</body></html>"""
+
+
+class _RetrySelectHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        data = RETRY_SELECT_HTML.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def test_failed_custom_select_closes_overlay_so_immediate_retry_works(
+    tmp_path: Path,
+) -> None:
+    runtime = AppRuntime(
+        config=AppConfig(app_data_dir=tmp_path / "app-data"),
+        keyring_store=InMemoryKeyringStore(),
+        allow_explicit_loopback=False,
+    )
+    runtime.profile.upsert_confirmed_field(
+        field_key="english_bad", value="CET—6", entity_key="self"
+    )
+    runtime.profile.upsert_confirmed_field(
+        field_key="english_good", value="六级", entity_key="self"
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RetrySelectHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    cfg = AppConfig(
+        app_data_dir=tmp_path / "browser",
+        headless=True,
+        bypass_proxy_for_loopback=True,
+    )
+    runtime.resolver.register_url("url:retry", base_url)
+    policy = PolicyGateway(
+        allowed_origins={base_url},
+        resolver=runtime.resolver,
+        config=cfg,
+        allow_explicit_loopback=True,
+    )
+    session = BrowserSession(policy=policy, config=cfg)
+    session.start()
+    observer = PageObserver(session=session, redaction=runtime.redaction)
+    tools = BrowserTools(
+        session=session,
+        observer=observer,
+        policy=policy,
+        resolver=runtime.resolver,
+        redaction=runtime.redaction,
+    )
+    try:
+        assert tools.navigate(NavigateArgs(approved_url_ref="url:retry")).status == "ok"
+        obs = tools.observe()
+        element = next(el for el in obs.elements if el.label == "英语等级")
+        assert element.input_type == "custom_select"
+        failed = tools.fill(
+            FillArgs(
+                observation_id=obs.observation_id,
+                element_id=element.element_id,
+                value_ref="live:english_bad",
+            )
+        )
+        assert failed.status == "error"
+        assert "页面可选项：四级、六级" in failed.safe_message
+        assert not session.page.locator(".phoenix-selectList").first.is_visible()
+        retried = tools.fill(
+            FillArgs(
+                observation_id=obs.observation_id,
+                element_id=element.element_id,
+                value_ref="live:english_good",
+            )
+        )
+        assert retried.status == "ok", (retried.code, retried.safe_message)
+        assert session.page.locator(".phoenix-select__input").input_value() == "六级"
+    finally:
+        session.close()
+        server.shutdown()
+        server.server_close()
+        try:
+            runtime.checkpoints.close()
+        except Exception:
+            pass

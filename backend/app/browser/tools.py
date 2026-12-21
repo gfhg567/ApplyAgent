@@ -485,6 +485,9 @@ class BrowserTools:
     ) -> str:
         """Open a custom dropdown (Phoenix/Beisen, Ant Design, Element, Arco, iView) and click an option."""
         page = self._session.page
+        # A previous failed attempt may have left a dropdown/listbox open; clicking the trigger
+        # again would toggle it closed and make the retry see zero options. Dismiss leftovers first.
+        self._dismiss_custom_select_overlay(locator)
         select_root = locator.locator(
             "xpath=ancestor::*["
             "contains(concat(' ', normalize-space(@class), ' '), ' phoenix-select ') or "
@@ -612,10 +615,7 @@ class BrowserTools:
                 if generic is not None:
                     match = generic
         if match is None:
-            try:
-                page.keyboard.press("Escape")
-            except PlaywrightError:
-                pass
+            self._dismiss_custom_select_overlay(locator)
             available = "、".join(text for text, _ in entries[:8])
             suffix = f"（页面可选项：{available}）" if available else ""
             raise VerificationFailedError(
@@ -632,6 +632,50 @@ class BrowserTools:
                 retryable=True,
             ) from exc
         return match
+
+    def _dismiss_custom_select_overlay(self, locator: Any) -> None:
+        """Close a leftover dropdown overlay so the next open click starts from a clean state."""
+        page = self._session.page
+        overlay_selector = (
+            "[class*='phoenix-selectList'], .ant-select-dropdown, .el-select-dropdown, "
+            ".arco-select-popup, .ivu-select-dropdown, [role='listbox']"
+        )
+        try:
+            overlays = page.locator(overlay_selector)
+            visible = any(
+                overlays.nth(i).is_visible()
+                for i in range(min(overlays.count(), 8))
+            )
+        except PlaywrightError:
+            return
+        if not visible:
+            return
+        try:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(160)
+        except PlaywrightError:
+            pass
+        try:
+            overlays = page.locator(overlay_selector)
+            still_visible = any(
+                overlays.nth(i).is_visible()
+                for i in range(min(overlays.count(), 8))
+            )
+        except PlaywrightError:
+            still_visible = False
+        if not still_visible:
+            return
+        try:
+            title = locator.locator(
+                "xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' form-item ')][1]//*[contains(@class,'form-item__title')]"
+            )
+            if title.count() > 0 and title.first.is_visible():
+                title.first.click()
+            else:
+                page.mouse.click(8, 8)
+            page.wait_for_timeout(180)
+        except PlaywrightError:
+            pass
 
     def _choose_custom_radio(self, locator: Any, target_value: str) -> str:
         """Click a matching option inside a custom radio group and verify it stuck."""
