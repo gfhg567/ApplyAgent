@@ -13,7 +13,14 @@ from backend.app.browser.observer import PageObserver
 from backend.app.browser.session import BrowserSession
 from backend.app.browser.tools import BrowserTools, pick_choice_label, values_compatible
 from backend.app.config import AppConfig
-from backend.app.domain.models import FillArgs, NavigateArgs, ObservedElement, SensitivityLevel
+from backend.app.domain.models import (
+    FillArgs,
+    NavigateArgs,
+    ObservedElement,
+    PageKind,
+    PageObservation,
+    SensitivityLevel,
+)
 from backend.app.memory.profile_entries import (
     attachment_category_for,
     build_profile_fill_context,
@@ -425,3 +432,177 @@ def test_region_cascader_selects_province_and_city(tmp_path: Path) -> None:
             runtime.checkpoints.close()
         except Exception:
             pass
+
+
+def _resume_pdf_bytes(lines: list[str]) -> bytes:
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    y = 60
+    for line in lines:
+        page.insert_text((50, y), line, fontname="china-s", fontsize=11)
+        y += 20
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_education_start_end_times_come_from_lazy_resume_parse_for_repeated_labels(
+    tmp_path: Path,
+) -> None:
+    """Resume-only education periods bind to repeated 开始时间/结束时间 rows and feed the model."""
+    runtime = AppRuntime(
+        config=AppConfig(app_data_dir=tmp_path / "app-data"),
+        keyring_store=InMemoryKeyringStore(),
+        allow_explicit_loopback=False,
+    )
+    pdf = _resume_pdf_bytes(
+        [
+            "姓名: 林知夏",
+            "教育背景",
+            "中山大学（985/211）　| 　信息与通信工程·硕士（推免）",
+            "2025.09 —至今",
+            "东北大学（985/211）　| 　通信工程·本科（经济学双学位）",
+            "2021.09 —2025.06",
+            "项目经历",
+            "ShieldDesk 多Agent 客服系统",
+            "2026.07 —2026.10",
+            "基于 Python 与 FastAPI 构建。",
+        ]
+    )
+    runtime.profile.import_resume_pdf(pdf_bytes=pdf, display_name="resume.pdf")
+    # Simulate a profile where only one education field was confirmed by the user; start/end
+    # months exist only in the resume and must still be usable without re-uploading the PDF.
+    runtime.profile.upsert_confirmed_field(
+        field_key="university",
+        entity_key="edu_1",
+        value="中山大学",
+        sensitivity=SensitivityLevel.PUBLIC,
+    )
+    runtime.memory.write_memory(
+        mem_key="开始时间#e25",
+        kind="preference",
+        value="简历上有，你自己看",
+        scope_type="profile",
+        scope_id="global",
+        source_ref="test:deferral",
+        sensitivity=SensitivityLevel.PUBLIC,
+        confirm=True,
+        allow_overwrite=True,
+    )
+
+    task = runtime.store.create_task(
+        job_ref="job:resume-dates",
+        profile_fixture_ref="live:default",
+        apply_url_ref="url:resume-dates",
+        allowed_origin="https://example.invalid:443",
+        form_type="standard",
+        application_key="resume-dates",
+    )
+    context = runtime._build_profile_fill_context(task)
+    assert context is not None
+    assert {b.unique_key: b.ref for b in context.entries["start_date"]} == {
+        "edu_1.start_date": "resume:edu_1:start_date",
+        "edu_2.start_date": "resume:edu_2:start_date",
+    }
+    assert {b.unique_key: b.ref for b in context.entries["graduation_date"]} == {
+        "edu_2.graduation_date": "resume:edu_2:graduation_date",
+    }
+    assert runtime.resolver.resolve_field("resume:edu_1:start_date").value == "2025-09"
+    assert runtime.resolver.resolve_field("resume:edu_2:start_date").value == "2021-09"
+    assert runtime.resolver.resolve_field("resume:edu_2:graduation_date").value == "2025-06"
+    # The polluted meta answer "简历上有，你自己看" must never be treated as a fact value.
+    assert runtime.resolver.has_field("live:开始时间#e25") is False
+    facts = runtime.resolver.resume_context_facts()
+    assert any("中山大学" in line and "2025-09" in line for line in facts)
+    assert any(
+        "东北大学" in line and "2021-09" in line and "2025-06" in line for line in facts
+    )
+
+    agent = HybridLangGraphAgent(
+        store=runtime.store,
+        tools=SimpleNamespace(),  # type: ignore[arg-type]
+        resolver=runtime.resolver,
+        review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+        checkpoint_manager=runtime.checkpoints,
+        redaction=runtime.redaction,
+        config=runtime.config,
+        field_map=runtime._build_field_map_for_task(task),
+        fill_context=context,
+    )
+
+    def _elements(section: str | None) -> list[ObservedElement]:
+        return [
+            ObservedElement(
+                element_id="e1",
+                label="开始时间",
+                role="textbox",
+                tag="input",
+                name_attr="edu1_start",
+                dom_uid="aa_1",
+                section_hint=section,
+            ),
+            ObservedElement(
+                element_id="e2",
+                label="开始时间",
+                role="textbox",
+                tag="input",
+                name_attr="edu2_start",
+                dom_uid="aa_2",
+                section_hint=section,
+            ),
+            ObservedElement(
+                element_id="e3",
+                label="结束时间",
+                role="textbox",
+                tag="input",
+                name_attr="edu1_end",
+                dom_uid="aa_3",
+                section_hint=section,
+            ),
+            ObservedElement(
+                element_id="e4",
+                label="结束时间",
+                role="textbox",
+                tag="input",
+                name_attr="edu2_end",
+                dom_uid="aa_4",
+                section_hint=section,
+            ),
+        ]
+
+    for section in ("教育经历", None):
+        obs = PageObservation(
+            observation_id="obs_edu",
+            page_kind=PageKind.APPLICATION_FORM,
+            origin="https://example.invalid",
+            url_path="/apply",
+            title="报名表",
+            page_fingerprint="fp-edu",
+            elements=_elements(section),
+        )
+        elements = {el.element_id: el for el in obs.elements}
+        assert agent._semantic_field_key(obs, elements["e1"]) == (
+            "edu_1.start_date",
+            "resume:edu_1:start_date",
+        )
+        assert agent._semantic_field_key(obs, elements["e2"]) == (
+            "edu_2.start_date",
+            "resume:edu_2:start_date",
+        )
+        # An in-progress master's row has no resume end date; it must NOT borrow the
+        # undergraduate row's end date.
+        assert agent._semantic_field_key(obs, elements["e3"])[1] is None
+        assert agent._semantic_field_key(obs, elements["e4"]) == (
+            "edu_2.graduation_date",
+            "resume:edu_2:graduation_date",
+        )
+        plan, _, _ = agent._deterministic_plan(task.id, obs)
+        assert isinstance(plan, FillToolCall)
+        assert plan.arguments.element_id == "e1"
+        assert plan.arguments.value_ref == "resume:edu_1:start_date"
+    try:
+        runtime.checkpoints.close()
+    except Exception:
+        pass

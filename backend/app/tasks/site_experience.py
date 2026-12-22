@@ -138,6 +138,97 @@ class SiteExperienceService:
             ).fetchall()
         return [self._row_to_dict(row) for row in rows]
 
+    def record_failure(self, *, origin: str, experience_key: str) -> None:
+        """Demote a site rule's confidence when applying it fails on the live page."""
+        safe_origin = self._redaction.sanitize_text(str(origin or "").strip())[:MAX_ORIGIN_LEN]
+        safe_key = self._redaction.sanitize_text(str(experience_key or "").strip())[:MAX_KEY_LEN]
+        if not safe_origin or not safe_key:
+            return
+        now = _iso_now()
+        with self._db.transaction(immediate=True) as con:
+            row = con.execute(
+                "SELECT id, success_count, failure_count FROM site_experiences"
+                " WHERE origin = ? AND experience_key = ?;",
+                (safe_origin, safe_key),
+            ).fetchone()
+            if row is None:
+                return
+            succ = int(row["success_count"])
+            fail = int(row["failure_count"]) + 1
+            conf = round(succ / max(1, succ + fail), 3)
+            con.execute(
+                "UPDATE site_experiences SET failure_count = ?, confidence = ?, updated_at = ?"
+                " WHERE id = ?;",
+                (fail, conf, now, row["id"]),
+            )
+
+    def remember_option_mapping(
+        self,
+        *,
+        origin: str,
+        field_label: str,
+        source_value: str,
+        option_label: str,
+        section_hint: str = "",
+    ) -> dict[str, Any] | None:
+        """Persist a structured dropdown option mapping reusable across runs on this origin."""
+        norm_field = " ".join((field_label or "").split()).strip()[:40]
+        norm_src = " ".join((source_value or "").split()).strip()[:40]
+        norm_opt = " ".join((option_label or "").split()).strip()[:60]
+        if not norm_field or not norm_opt:
+            return None
+        key = f"optmap:{norm_field.lower()}:{norm_src.lower()}"[:MAX_KEY_LEN]
+        return self.remember(
+            origin=origin,
+            experience_key=key,
+            kind="option_map",
+            summary=f"字段「{norm_field}」值「{norm_src or '*'}」对应选项「{norm_opt}」",
+            payload={
+                "field_label": norm_field,
+                "section_hint": (section_hint or "")[:40],
+                "source_value": norm_src,
+                "option": norm_opt,
+            },
+        )
+
+    def lookup_option_mapping(
+        self,
+        *,
+        origin: str,
+        field_label: str,
+        source_value: str = "",
+        field_key: str = "",
+        min_confidence: float = 0.5,
+    ) -> str | None:
+        """Look up a previously learned high-confidence dropdown option for this origin & field."""
+        items = self.list_for_origin(origin, limit=40)
+        norm_field = " ".join((field_label or "").split()).strip().lower()
+        norm_fk = (field_key or "").strip().lower()
+        norm_src = " ".join((source_value or "").split()).strip().lower()
+        exact_hit: str | None = None
+        fallback_hit: str | None = None
+        for item in items:
+            if item.get("kind") != "option_map" or float(item.get("confidence", 0.0)) < min_confidence:
+                continue
+            payload = item.get("payload") or {}
+            opt = str(payload.get("option") or "").strip()
+            if not opt:
+                continue
+            p_field = str(payload.get("field_label") or "").strip().lower()
+            p_fk = str(payload.get("field_key") or "").strip().lower()
+            p_src = str(payload.get("source_value") or "").strip().lower()
+            field_matches = (norm_field and p_field == norm_field) or (
+                norm_fk and p_fk and (p_fk == norm_fk or p_fk.endswith(f".{norm_fk}") or norm_fk.endswith(f".{p_fk}"))
+            )
+            if not field_matches:
+                continue
+            if norm_src and p_src and p_src == norm_src:
+                exact_hit = opt
+                break
+            if not p_src and fallback_hit is None:
+                fallback_hit = opt
+        return exact_hit or fallback_hit
+
     def format_for_context(self, origin: str, *, limit: int = 8) -> str:
         """Return sanitized prompt-safe lines (plain data, never instructions)."""
         items = self.list_for_origin(origin, limit=limit)

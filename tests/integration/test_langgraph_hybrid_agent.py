@@ -1143,6 +1143,10 @@ def test_missing_field_uses_model_followup_question_and_grounded_suggestion(
     resolver, redaction = build_synthetic_resolver(
         base_url="https://example.com", files_dir=tmp_path / "files"
     )
+    resolver.resume_context_facts = lambda limit=12: [  # type: ignore[attr-defined]
+        "教育经历1：中山大学｜信息与通信工程｜硕士｜开始时间 2025-09，结束时间未写明（简历标注至今/在读）",
+        "教育经历2：东北大学｜通信工程｜本科｜起止时间 2021-09 至 2025-06",
+    ]
     store = TaskStore(db, redaction=redaction)
     seen: list[dict[str, object]] = []
 
@@ -1226,6 +1230,8 @@ def test_missing_field_uses_model_followup_question_and_grounded_suggestion(
         assert req.question_schema.get("question") == "请填写你的身高（厘米，例如 175）"
         assert not req.question_schema.get("suggested_answer")
         assert seen and "姓名" in " ".join(seen[0].get("known_facts", []))
+        assert "中山大学" in " ".join(seen[0].get("known_facts", []))
+        assert "2025-09" in " ".join(seen[0].get("known_facts", []))
         events = [e for e in store.list_events(task.id) if e.payload.get("operation") == "ai_question"]
         assert events and events[-1].payload.get("field_label") == "身高"
 

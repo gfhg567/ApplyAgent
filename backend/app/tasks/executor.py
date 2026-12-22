@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Callable
 
@@ -21,6 +22,7 @@ from backend.app.domain.models import (
     VerifyFieldArgs,
 )
 from backend.app.domain.state_machine import TaskState
+from backend.app.memory.resume_parser import is_resume_deferral_answer
 from backend.app.persistence.repositories import (
     ReviewSnapshotRecord,
     TaskRecord,
@@ -64,6 +66,106 @@ SEMANTIC_FIELD_MAP: dict[str, tuple[str, str]] = {
     "resume_file": ("resume_file", "fixture:attachment:resume_pdf"),
     "简历附件": ("resume_file", "fixture:attachment:resume_pdf"),
 }
+
+
+_LABEL_WRAPPER_STRIP_RE = re.compile(
+    r"^[\s*＊:：·•\-]+|[\s*＊:：·•\-]+$|[（(]\s*(?:必填|选填|required|optional)\s*[)）]",
+    re.IGNORECASE,
+)
+_THIRD_PARTY_LABEL_RE = re.compile(
+    r"(亲属|亲戚|父母|父亲|母亲|配偶|伴侣|家属|家庭成员|紧急联系人|联系人|"
+    r"推荐人|证明人|导师|辅导员|班主任|介绍人|内推人|同事|上司|主管|负责人)"
+)
+_BOOLEAN_QUESTION_RE = re.compile(r"^(是否|有无|能否|可否|有没有|愿不愿意)")
+_SECONDARY_QUALIFIER_RE = re.compile(
+    r"(第二|辅修|双学位|英文名|英文姓|外文名|曾用名|别名|昵称|原单位|前单位)"
+)
+_SAFE_SHORT_KEY_WRAPPERS = (
+    "请输入",
+    "请填写",
+    "请选择",
+    "请填",
+    "您的",
+    "我的",
+    "个人",
+    "本人",
+    "真实",
+    "中文",
+    "联系",
+    "电子",
+    "手机",
+    "移动",
+    "号码",
+    "名称",
+    "全称",
+    "最高",
+    "第一",
+    "就读",
+    "毕业",
+    "通信",
+    "通讯",
+    "现居",
+    "详细",
+    "常住",
+    "当前",
+    "所在",
+    "的",
+    "号",
+)
+
+
+def _normalize_form_label(raw: str | None) -> str:
+    cleaned = _LABEL_WRAPPER_STRIP_RE.sub("", (raw or "").strip())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def match_semantic_field(
+    el: ObservedElement,
+    field_map: dict[str, tuple[str, str]],
+) -> tuple[str, str | None]:
+    """Safely map an observed form element onto (field_key, default_ref).
+
+    Uses exact name_attr/label match first, then longest-key-first substring match with
+    strict guards so third-party fields (e.g. 亲属姓名, 导师电话) and boolean questions
+    (e.g. 是否接受专业调剂) never falsely bind to the applicant's own profile fields.
+    """
+    if el.name_attr and el.name_attr in field_map:
+        return field_map[el.name_attr]
+    raw_label = (el.label or "").strip()
+    if raw_label in field_map:
+        return field_map[raw_label]
+    norm_label = _normalize_form_label(raw_label)
+    if norm_label and norm_label in field_map:
+        return field_map[norm_label]
+
+    if norm_label:
+        is_third_party = bool(_THIRD_PARTY_LABEL_RE.search(norm_label))
+        is_boolean = bool(_BOOLEAN_QUESTION_RE.search(norm_label))
+        is_secondary = bool(_SECONDARY_QUALIFIER_RE.search(norm_label))
+
+        for key, pair in sorted(field_map.items(), key=lambda item: len(item[0]), reverse=True):
+            if not key or key not in norm_label:
+                continue
+            if is_boolean and not _BOOLEAN_QUESTION_RE.search(key):
+                continue
+            if is_third_party and not _THIRD_PARTY_LABEL_RE.search(key):
+                continue
+            if is_secondary and not _SECONDARY_QUALIFIER_RE.search(key):
+                continue
+            if key.isascii() and len(key) <= 4:
+                if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(key)}(?![A-Za-z0-9_])", norm_label, re.IGNORECASE):
+                    continue
+            elif not key.isascii() and len(key) <= 2:
+                remainder = norm_label.replace(key, "")
+                for wrapper in _SAFE_SHORT_KEY_WRAPPERS:
+                    remainder = remainder.replace(wrapper, "")
+                remainder = re.sub(r"[\s\-_/()（）:：,，.。*＊]+", "", remainder)
+                if remainder:
+                    continue
+            return pair
+
+    fallback_key = el.name_attr or raw_label or el.element_id
+    return fallback_key, None
 
 
 @dataclass(frozen=True)
@@ -111,17 +213,8 @@ class DeterministicTaskExecutor:
             self._on_event_hook(event_name, payload)
 
     def _resolve_semantic(self, el: ObservedElement) -> tuple[str, str | None]:
-        """Map an observed form element to (field_key, default_ref) using configurable rules."""
-        if el.name_attr and el.name_attr in self._field_map:
-            return self._field_map[el.name_attr]
-        label = (el.label or "").strip()
-        if label in self._field_map:
-            return self._field_map[label]
-        for key, pair in self._field_map.items():
-            if key and key in label:
-                return pair
-        fallback_key = el.name_attr or el.label or el.element_id
-        return fallback_key, None
+        """Map an observed form element to (field_key, default_ref) using safe semantic rules."""
+        return match_semantic_field(el, self._field_map)
 
     def _lookup_value_ref(
         self,
@@ -152,7 +245,8 @@ class DeterministicTaskExecutor:
         expires_at: str | None = None,
     ) -> TaskRecord:
         """Register human-confirmed answer into MemoryService/resolver and re-queue the task."""
-        if self._memory_service is not None:
+        defer_to_resume = is_resume_deferral_answer(answer_value)
+        if self._memory_service is not None and not defer_to_resume:
             task = self._store.get_task(task_id)
             scope_id = (
                 "global"
@@ -172,6 +266,8 @@ class DeterministicTaskExecutor:
                 expires_at=expires_at,
             )
             answer_ref = f"live:{field_key}"
+        elif defer_to_resume:
+            answer_ref = f"resume_lookup:{field_key}"
         else:
             answer_ref = f"task:{task_id}:answer:{field_key}"
             self._resolver.register_field(

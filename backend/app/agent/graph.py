@@ -17,10 +17,15 @@ from typing import Callable
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
 
+from backend.app.agent.form_blocks import (
+    format_stage_linked_hints,
+    group_observation_blocks,
+)
 from backend.app.agent.state import AgentState, assert_state_sanitized, initial_agent_state
 from backend.app.browser.page_signals import (
     application_field_elements,
     find_add_entry_control,
+    find_all_add_entry_controls,
     find_expand_control,
     is_landing_or_search_page,
     is_search_like_element,
@@ -37,9 +42,11 @@ from backend.app.domain.models import (
     PageObservation,
     SafeClickIntent,
     SelectArgs,
+    SensitivityLevel,
     UploadArgs,
     VerifyFieldArgs,
 )
+from backend.app.memory.resolver import is_sensitive_field_key
 from backend.app.domain.state_machine import TaskState
 from backend.app.memory.profile_entries import (
     ProfileFillContext,
@@ -69,7 +76,7 @@ from backend.app.providers.schemas import (
     verify_ready_for_review,
 )
 from backend.app.tasks.agent_activity import FIELD_LABELS_ZH
-from backend.app.tasks.executor import SEMANTIC_FIELD_MAP, ExecutionOutcome
+from backend.app.tasks.executor import SEMANTIC_FIELD_MAP, ExecutionOutcome, match_semantic_field
 from backend.app.tasks.review import ReviewManager
 from backend.app.tasks.site_experience import SiteExperienceService
 
@@ -91,6 +98,21 @@ _PHONE_INPUT_RE = re.compile(r"(手机|电话|phone|mobile|tel)", re.IGNORECASE)
 _EMAIL_INPUT_RE = re.compile(r"(邮箱|电子邮件|e-?mail|mailbox)", re.IGNORECASE)
 _GENERIC_SELECT_OPTION_RE = re.compile(r"^(其他|其它|other)", re.IGNORECASE)
 _AVAILABLE_OPTIONS_RE = re.compile(r"页面可选项：([^）]+)")
+_NON_EDU_NEIGHBOR_RE = re.compile(
+    r"(项目|实习|工作|公司|单位|职位|岗位|职责|经历描述|亲属|家庭成员|获奖|奖项|社团|实践)"
+)
+_EDU_NEIGHBOR_RE = re.compile(r"(学校|院校|专业|学历|学位|学习形式|培养方式|university|major|degree)", re.IGNORECASE)
+_SENSITIVE_ELEMENT_RE = re.compile(
+    r"(密码|password|身份证|证件号|id_?number|手机|电话|phone|mobile|银行卡|bank|验证码|captcha|sms_?code)",
+    re.IGNORECASE,
+)
+_DATE_LIKE_LABEL_RE = re.compile(
+    r"(时间|日期|年月|出生|毕业时间|入学|入职|离职|获奖时间|发表时间|date|time)",
+    re.IGNORECASE,
+)
+_NON_DATE_PLACEHOLDER_VALUES = frozenset(
+    {"无", "没有", "暂无", "无经历", "不适用", "n/a", "na", "none", "null", "-", "--", "无。"}
+)
 
 
 def parse_available_options(message: str) -> list[str]:
@@ -253,6 +275,8 @@ class HybridLangGraphAgent:
         ),
         on_event_hook: Callable[[str, dict[str, object]], None] | None = None,
         site_experience: SiteExperienceService | None = None,
+        job_context: dict[str, str] | None = None,
+        fill_context_refresher: Callable[[TaskRecord], ProfileFillContext | None] | None = None,
     ) -> None:
         self._store = store
         self._tools = tools
@@ -263,7 +287,7 @@ class HybridLangGraphAgent:
         self._config = config or AppConfig()
         self._provider = provider
         self._context_builder = ContextBuilder(
-            redaction=redaction, max_chars=12_000 if self._config.real_site_pilot else 10_000
+            redaction=redaction, max_chars=36_000 if self._config.real_site_pilot else 12_000
         )
         self._field_map = dict(field_map) if field_map is not None else dict(SEMANTIC_FIELD_MAP)
         self._fill_context = fill_context
@@ -272,11 +296,30 @@ class HybridLangGraphAgent:
         self._next_button_labels = next_button_labels
         self._on_event_hook = on_event_hook
         self._site_experience = site_experience
+        self._job_context: dict[str, str] = dict(job_context or {})
+        self._fill_context_refresher = fill_context_refresher
 
         # Runtime-only in-memory cache of live PageObservation (NEVER serialized into checkpoints.sqlite!)
         self._live_obs: dict[str, PageObservation] = {}
         # Loop guard for safe expand/add-entry buttons (task_id -> normalized labels already clicked)
         self._clicked_safe_controls: dict[str, set[str]] = {}
+        # Runtime-only in-memory cache of holistic AI form-field mappings keyed by
+        # (task_id, page_fingerprint, resolved_human_sig)
+        self._ai_page_plans: dict[tuple[str, str, str], dict[str, dict[str, object]]] = {}
+        self._ai_page_queried: set[tuple[str, str, str]] = set()
+        self._ai_page_tail_queried: set[tuple[str, str, str]] = set()
+        # Runtime-only cache of read-only peeked dropdown options (task_id, dom_uid) -> options
+        self._peeked_options: dict[tuple[str, str], list[str]] = {}
+        self._peeked_attempted: set[tuple[str, str]] = set()
+        # Runtime-only pending plain-text fill batch and post-fill observation reuse flag
+        self._pending_fill_batch: dict[str, list[tuple[ObservedElement, str, str, str | None]]] = {}
+        self._skip_next_observe: dict[str, bool] = {}
+        # Runtime-only post-fill AI auditor state (at most 1 audit call per task+page_fingerprint)
+        self._ai_page_audited: set[tuple[str, str]] = set()
+        self._ai_audit_fixes: dict[tuple[str, str], list[dict[str, object]]] = {}
+        self._audit_overridden_uids: set[tuple[str, str]] = set()
+        self._removed_empty_blocks: set[tuple[str, str]] = set()
+        self._reflected_failed_uids: set[tuple[str, str]] = set()
         self._graph = self._compile_graph()
 
     def _emit_hook(self, name: str, payload: dict[str, object]) -> None:
@@ -318,30 +361,28 @@ class HybridLangGraphAgent:
         except Exception:
             return ""
 
-    def _profile_has_extra_entry(self, kind: str) -> bool:
-        """Whether confirmed profile data contains more than one entry for a section kind."""
-        fields_by_kind = {
-            "education": {
-                "university",
-                "major",
-                "degree",
-                "academic_degree",
-                "study_form",
-                "graduation_date",
-            },
-            "family": {"family_relation", "family_name", "family_employer", "family_phone"},
-            "work": {"work_experience"},
-            "project": {"project_experience"},
-            "award": {"award"},
-        }.get(kind, set())
-        if self._fill_context is not None:
-            entities: set[str] = set()
-            for field_key, bindings in self._fill_context.entries.items():
-                if field_key in fields_by_kind:
-                    for binding in bindings:
+    def _profile_entry_count(self, kind: str) -> int:
+        """Return how many distinct confirmed/resume entries exist for a section kind."""
+        prefix_by_kind = {
+            "education": "edu_",
+            "family": "family_",
+            "work": "work_",
+            "project": "proj_",
+            "campus": "campus_",
+            "paper": "paper_",
+            "award": "award_",
+            "language": "lang_",
+        }
+        pref = prefix_by_kind.get(kind)
+        entities: set[str] = set()
+        if self._fill_context is not None and pref:
+            for bindings in self._fill_context.entries.values():
+                for binding in bindings:
+                    if binding.entity_key.startswith(pref):
                         entities.add(binding.entity_key)
-            if len(entities) >= 2:
-                return True
+        count = len(entities)
+        if count >= 2:
+            return count
         second_keys = {
             "education": {"edu_school_2", "edu_major_2"},
             "family": {"family_name_2", "family_phone_2"},
@@ -351,13 +392,51 @@ class HybridLangGraphAgent:
         }.get(kind, set())
         for key, (_field, ref) in self._field_map.items():
             if key in second_keys and ref and self._resolver.has_field(ref):
-                return True
-        return False
+                return max(count, 2)
+        return count
+
+    def _dom_entry_count(self, obs: PageObservation, kind: str) -> int:
+        """Estimate how many repeated blocks are currently visible in the DOM for `kind`."""
+        anchor_fields = {
+            "education": {"university", "major"},
+            "family": {"family_name", "family_relation"},
+            "work": {"company", "work_experience"},
+            "project": {"project_name", "project_experience"},
+            "campus": {"organization", "role", "duty"},
+            "paper": {"title", "summary"},
+            "award": {"award_name", "competition", "award"},
+            "language": {"language", "certificate"},
+        }.get(kind, set())
+        counts: dict[str, int] = {}
+        for el in obs.elements:
+            if not el.visible or el.disabled or el.role in ("button", "link"):
+                continue
+            if section_kind(el.section_hint) != kind:
+                continue
+            fk = self._entry_field_for_element(el, kind)
+            if fk and fk in anchor_fields:
+                counts[fk] = counts.get(fk, 0) + 1
+        return max(counts.values(), default=0)
+
+    def _infer_add_button_kind(self, obs: PageObservation, btn: ObservedElement) -> str | None:
+        kind = section_kind(btn.label) or section_kind(btn.section_hint)
+        if kind is not None:
+            return kind
+        # Fallback: scan backwards in DOM order for nearest form element's section_hint
+        pos = next((i for i, e in enumerate(obs.elements) if e.element_id == btn.element_id), -1)
+        if pos > 0:
+            for idx in range(pos - 1, max(-1, pos - 12), -1):
+                prev = obs.elements[idx]
+                if prev.section_hint:
+                    k = section_kind(prev.section_hint)
+                    if k is not None:
+                        return k
+        return None
 
     def _safe_auxiliary_control_plan(
         self, task_id: str, obs: PageObservation
     ) -> ClickToolCall | None:
-        """Click safe expand/add-entry controls at most once per label to reveal hidden fields."""
+        """Click safe expand/add-entry controls when profile has more entries than DOM rows."""
         clicked = self._clicked_safe_controls.setdefault(task_id, set())
         expand = find_expand_control(obs)
         if expand is not None and self._safe_control_key(expand) not in clicked:
@@ -371,22 +450,31 @@ class HybridLangGraphAgent:
                 ),
                 rationale=f"展开更多内容「{(expand.label or '')[:24]}」",
             )
-        add_el = find_add_entry_control(obs)
-        if add_el is None or self._safe_control_key(add_el) in clicked:
-            return None
-        kind = section_kind(add_el.label)
-        if kind is None or not self._profile_has_extra_entry(kind):
-            return None
-        clicked.add(self._safe_control_key(add_el))
-        return ClickToolCall(
-            tool="click",
-            arguments=ClickArgs(
-                observation_id=obs.observation_id,
-                element_id=add_el.element_id,
-                intent=SafeClickIntent.ADD_ENTRY,
-            ),
-            rationale=f"添加更多「{(add_el.label or '')[:24]}」经历条目",
-        )
+        for add_el in find_all_add_entry_controls(obs):
+            kind = self._infer_add_button_kind(obs, add_el)
+            if kind is None:
+                continue
+            prof_count = min(self._profile_entry_count(kind), 4)
+            if prof_count < 2:
+                continue
+            dom_count = self._dom_entry_count(obs, kind)
+            if dom_count >= prof_count:
+                continue
+            # Track per-kind + current dom_count so we can add row 2 (and row 3 if needed) without looping!
+            click_token = f"add:{kind}:dom={dom_count}"
+            if click_token in clicked:
+                continue
+            clicked.add(click_token)
+            return ClickToolCall(
+                tool="click",
+                arguments=ClickArgs(
+                    observation_id=obs.observation_id,
+                    element_id=add_el.element_id,
+                    intent=SafeClickIntent.ADD_ENTRY,
+                ),
+                rationale=f"添加第 {dom_count + 1} 段「{kind}」经历条目（档案共 {prof_count} 段）",
+            )
+        return None
 
     def _remember_review_experience(self, task: TaskRecord, obs: PageObservation) -> None:
         fields = application_field_elements(obs)
@@ -410,16 +498,7 @@ class HybridLangGraphAgent:
         )
 
     def _resolve_semantic(self, el: ObservedElement) -> tuple[str, str | None]:
-        if el.name_attr and el.name_attr in self._field_map:
-            return self._field_map[el.name_attr]
-        label = (el.label or "").strip()
-        if label in self._field_map:
-            return self._field_map[label]
-        for key, pair in self._field_map.items():
-            if key and key in label:
-                return pair
-        fallback_key = el.name_attr or el.label or el.element_id
-        return fallback_key, None
+        return match_semantic_field(el, self._field_map)
 
     def _entry_field_for_element(self, el: ObservedElement, kind: str) -> str | None:
         return entry_field_for(kind, el.name_attr) or entry_field_for(kind, el.label)
@@ -435,9 +514,51 @@ class HybridLangGraphAgent:
                 continue
             if section_kind(item.section_hint) != kind:
                 continue
+            if item.input_type in ("custom_radio", "radio", "checkbox") and kind in (
+                "work",
+                "project",
+                "campus",
+                "paper",
+                "award",
+                "language",
+                "family",
+            ):
+                continue
+            if (
+                kind in ("work", "project", "award")
+                and item.tag == "input"
+                and item.input_type not in ("custom_select", "custom_radio")
+                and el.tag == "textarea"
+            ):
+                continue
             if self._entry_field_for_element(item, kind) == entry_field:
                 occurrence += 1
         return occurrence
+
+    _EDUCATION_ENTRY_FIELDS = (
+        "university",
+        "major",
+        "second_major",
+        "degree",
+        "academic_degree",
+        "study_form",
+        "start_date",
+        "graduation_date",
+        "gpa",
+        "rank",
+        "research_direction",
+    )
+
+    def _education_entities(self) -> list[str]:
+        """Ordered education entities (edu_1, edu_2, ...) present in the fill context."""
+        if self._fill_context is None:
+            return []
+        keys: set[str] = set()
+        for field_key in self._EDUCATION_ENTRY_FIELDS:
+            for binding in self._fill_context.entries.get(field_key, []) or []:
+                if re.fullmatch(r"edu_\d+", binding.entity_key):
+                    keys.add(binding.entity_key)
+        return sorted(keys, key=lambda key: int(key.split("_")[1]))
 
     def _resolve_entry_binding(
         self, obs: PageObservation, el: ObservedElement
@@ -446,26 +567,126 @@ class HybridLangGraphAgent:
             return None
         kind = section_kind(el.section_hint)
         if kind is not None:
+            # Never bind narrative/entry text fields onto boolean radio/checkbox controls
+            # (e.g. "是否有项目经历" custom_radio with 是/否).
+            if el.input_type in ("custom_radio", "radio", "checkbox") and kind in (
+                "work",
+                "project",
+                "campus",
+                "paper",
+                "award",
+                "language",
+                "family",
+            ):
+                return None
             field_key = self._entry_field_for_element(el, kind)
             if field_key is None:
                 return None
-            bindings = self._fill_context.entries.get(field_key)
+            kind_prefix = {
+                "education": "edu_",
+                "family": "family_",
+                "work": "work_",
+                "project": "proj_",
+                "campus": "campus_",
+                "paper": "paper_",
+                "award": "award_",
+                "language": "lang_",
+            }.get(kind, "")
+            bindings = [
+                b
+                for b in (self._fill_context.entries.get(field_key) or [])
+                if not kind_prefix or b.entity_key.startswith(kind_prefix)
+            ]
+            if not bindings and kind == "project" and field_key == "project_name":
+                bindings = [
+                    b
+                    for b in (self._fill_context.entries.get("project_experience") or [])
+                    if b.entity_key.startswith("proj_")
+                ]
+            elif not bindings and kind == "award" and field_key == "award_name":
+                bindings = [
+                    b
+                    for b in (self._fill_context.entries.get("award") or [])
+                    if b.entity_key.startswith("award_")
+                ]
             if not bindings:
                 return None
+            # For single-line <input> fields inside narrative sections (e.g. 项目名称 alongside
+            # 项目描述 <textarea>), skip multi-line experience blobs so AI extracts the clean title
+            # instead of triggering a single-line newline POLICY_DENIED.
+            if (
+                kind in ("work", "project", "award")
+                and el.tag == "input"
+                and el.input_type not in ("custom_select", "custom_radio")
+            ):
+                if any(
+                    self._resolver.has_field(b.ref)
+                    and ("\n" in self._resolver.resolve_field(b.ref).value or "\r" in self._resolver.resolve_field(b.ref).value)
+                    for b in bindings
+                ):
+                    return None
             index = self._entry_occurrence(obs, el, kind, field_key)
+            if kind == "education":
+                # Bind by education entity order so missing values on one row (e.g. an
+                # in-progress master's end date) never shift the next row's value.
+                entities = self._education_entities()
+                if index < len(entities):
+                    entity_key = entities[index]
+                    binding = next((b for b in bindings if b.entity_key == entity_key), None)
+                    if binding is not None:
+                        return binding.unique_key, binding.ref
+                return None
             if index < len(bindings):
                 binding = bindings[index]
                 return binding.unique_key, binding.ref
             return None
         # No section heading in the DOM: repeated known labels (e.g. multiple 学校/专业 rows)
         # map to profile entries in DOM order instead of asking the human for each occurrence.
-        base_key, _ = self._resolve_semantic(el)
-        bindings = self._fill_context.entries.get(base_key)
-        if not bindings:
-            return None
         label = (el.label or "").strip()
         if not label:
             return None
+        base_key, _ = self._resolve_semantic(el)
+        bindings = self._fill_context.entries.get(base_key)
+        edu_field = entry_field_for("education", label)
+        is_edu_date = edu_field in ("start_date", "graduation_date")
+        if is_edu_date:
+            bindings = [
+                b
+                for b in (self._fill_context.entries.get(edu_field or "") or [])
+                if b.entity_key.startswith("edu_")
+            ]
+            if bindings:
+                base_key = edu_field or base_key
+        if not bindings:
+            return None
+
+        def _is_non_edu_context(target: ObservedElement) -> bool:
+            visible_fields = [
+                it
+                for it in obs.elements
+                if not it.disabled and it.visible and it.role not in ("button", "link")
+            ]
+            pos = next(
+                (i for i, it in enumerate(visible_fields) if it.element_id == target.element_id),
+                -1,
+            )
+            if pos < 0:
+                return False
+            # Scan backwards first (the closest preceding section/row labels identify the block)
+            for dist in range(1, 5):
+                idx = pos - dist
+                if idx < 0:
+                    break
+                meta = f"{visible_fields[idx].label or ''} {visible_fields[idx].name_attr or ''}"
+                if _EDU_NEIGHBOR_RE.search(meta):
+                    return False
+                if _NON_EDU_NEIGHBOR_RE.search(meta):
+                    return True
+            return False
+
+        if is_edu_date and _is_non_edu_context(el):
+            return None
+
         appearance = 0
         total = 0
         for item in obs.elements:
@@ -473,10 +694,21 @@ class HybridLangGraphAgent:
                 continue
             if (item.label or "").strip() != label:
                 continue
+            if is_edu_date and _is_non_edu_context(item):
+                continue
             total += 1
             if item.element_id == el.element_id:
                 appearance = total - 1
         if total <= 1:
+            return None
+        if is_edu_date and base_key in ("start_date", "graduation_date"):
+            entities = self._education_entities()
+            if appearance < len(entities):
+                binding = next(
+                    (b for b in bindings if b.entity_key == entities[appearance]), None
+                )
+                if binding is not None:
+                    return binding.unique_key, binding.ref
             return None
         if appearance < len(bindings):
             binding = bindings[appearance]
@@ -563,6 +795,21 @@ class HybridLangGraphAgent:
                 return live_ref
         return None
 
+    def _safe_fact_preview(self, field_key: str, value: str, sensitivity: str) -> str:
+        if sensitivity in ("private", "secret") or is_sensitive_field_key(field_key):
+            return "[SENSITIVE_MASKED]"
+        return self._redaction.sanitize_text((value or "")[:240])
+
+    def _resume_full_text(self, *, max_chars: int = 4500) -> str:
+        getter = getattr(self._resolver, "resume_full_text", None)
+        if not callable(getter):
+            return ""
+        try:
+            raw = str(getter(max_chars=max_chars) or "")
+            return self._redaction.sanitize_text(raw)[:max_chars]
+        except Exception:
+            return ""
+
     def _build_safe_fact_refs(self, task_id: str) -> list[FactRefSummary]:
         """Assemble sanitized FactRefSummary list for ContextBuilder (ZERO raw private/secret plaintext!)."""
         if self._explicit_fact_refs is not None:
@@ -571,9 +818,9 @@ class HybridLangGraphAgent:
         seen_refs: set[str] = set()
         summaries: list[FactRefSummary] = []
         for field_key, ref in self._field_map.values():
-            if ref in seen_refs:
+            if not ref or ref in seen_refs:
                 continue
-            if field_key == "resume_file":
+            if field_key in ("resume_file", "photo") or ref.startswith("vault:attachment:"):
                 try:
                     att = self._resolver.resolve_attachment(ref)
                     seen_refs.add(ref)
@@ -592,18 +839,15 @@ class HybridLangGraphAgent:
             if self._resolver.has_field(ref):
                 field = self._resolver.resolve_field(ref)
                 seen_refs.add(ref)
-                preview = (
-                    "[SENSITIVE_MASKED]"
-                    if field.sensitivity.value in ("private", "secret")
-                    else self._redaction.sanitize_text(field.value[:40])
-                )
                 summaries.append(
                     FactRefSummary(
                         ref=ref,
                         field_key=field_key,
                         label=FIELD_LABELS_ZH.get(field_key, field_key),
                         sensitivity=field.sensitivity.value,
-                        masked_preview=preview,
+                        masked_preview=self._safe_fact_preview(
+                            field_key, field.value, field.sensitivity.value
+                        ),
                     )
                 )
         # Also include task-resolved human answers
@@ -611,20 +855,41 @@ class HybridLangGraphAgent:
             if req.answer_ref and req.answer_ref not in seen_refs and self._resolver.has_field(req.answer_ref):
                 field = self._resolver.resolve_field(req.answer_ref)
                 seen_refs.add(req.answer_ref)
-                preview = (
-                    "[SENSITIVE_MASKED]"
-                    if field.sensitivity.value in ("private", "secret")
-                    else self._redaction.sanitize_text(field.value[:40])
-                )
                 summaries.append(
                     FactRefSummary(
                         ref=req.answer_ref,
                         field_key=req.field_key,
                         label=req.field_label or FIELD_LABELS_ZH.get(req.field_key, req.field_key),
                         sensitivity=field.sensitivity.value,
-                        masked_preview=preview,
+                        masked_preview=self._safe_fact_preview(
+                            req.field_key, field.value, field.sensitivity.value
+                        ),
                     )
                 )
+        # Include ALL confirmed profile fields (including skills/projects/awards not in field_map)
+        list_profile_facts = getattr(self._resolver, "list_confirmed_profile_facts", None)
+        if callable(list_profile_facts):
+            try:
+                for ref, field_key, sensitivity, preview in list_profile_facts():
+                    if ref in seen_refs:
+                        continue
+                    seen_refs.add(ref)
+                    base_key = field_key.split(".")[-1]
+                    summaries.append(
+                        FactRefSummary(
+                            ref=ref,
+                            field_key=field_key,
+                            label=FIELD_LABELS_ZH.get(base_key, field_key),
+                            sensitivity=sensitivity,
+                            masked_preview=(
+                                "[SENSITIVE_MASKED]"
+                                if sensitivity != "public" or is_sensitive_field_key(field_key)
+                                else self._redaction.sanitize_text(preview)
+                            ),
+                        )
+                    )
+            except Exception:
+                pass
         # Include multi-entry profile bindings (education/family/work/project/award) as safe refs
         # so AI can map unfamiliar labels to the same confirmed entries deterministic fill uses.
         if self._fill_context is not None:
@@ -637,20 +902,35 @@ class HybridLangGraphAgent:
                     except Exception:
                         continue
                     seen_refs.add(binding.ref)
-                    preview = (
-                        "[SENSITIVE_MASKED]"
-                        if field.sensitivity.value in ("private", "secret")
-                        else self._redaction.sanitize_text(field.value[:40])
-                    )
                     summaries.append(
                         FactRefSummary(
                             ref=binding.ref,
                             field_key=f"{binding.entity_key}.{entry_field}",
                             label=FIELD_LABELS_ZH.get(entry_field, entry_field),
                             sensitivity=field.sensitivity.value,
-                            masked_preview=preview,
+                            masked_preview=self._safe_fact_preview(
+                                entry_field, field.value, field.sensitivity.value
+                            ),
                         )
                     )
+            for category, att_refs in self._fill_context.attachments.items():
+                for unique_key, att_ref in att_refs:
+                    if not att_ref or att_ref in seen_refs:
+                        continue
+                    try:
+                        att = self._resolver.resolve_attachment(att_ref)
+                        seen_refs.add(att_ref)
+                        summaries.append(
+                            FactRefSummary(
+                                ref=att_ref,
+                                field_key=unique_key,
+                                label=f"附件({category})",
+                                sensitivity="private",
+                                masked_preview=f"attachment:{att.display_name}",
+                            )
+                        )
+                    except Exception:
+                        continue
         # Include profile-scoped confirmed memories so AI can map unknown fields to facts the
         # user confirmed previously (only opaque refs + masked previews, never private plaintext).
         list_memory_facts = getattr(self._resolver, "list_confirmed_memory_facts", None)
@@ -665,6 +945,30 @@ class HybridLangGraphAgent:
                             ref=ref,
                             field_key=field_key,
                             label=FIELD_LABELS_ZH.get(field_key, field_key),
+                            sensitivity=sensitivity,
+                            masked_preview=(
+                                "[SENSITIVE_MASKED]"
+                                if sensitivity != "public" or is_sensitive_field_key(field_key)
+                                else self._redaction.sanitize_text(preview)
+                            ),
+                        )
+                    )
+            except Exception:
+                pass
+        # Include resume-grounded public refs (education periods, experiences, skills) so the planner
+        # can fill fields directly from the uploaded resume instead of asking the user.
+        list_resume_refs = getattr(self._resolver, "list_resume_fact_refs", None)
+        if callable(list_resume_refs):
+            try:
+                for ref, field_key, label, sensitivity, preview in list_resume_refs():
+                    if ref in seen_refs:
+                        continue
+                    seen_refs.add(ref)
+                    summaries.append(
+                        FactRefSummary(
+                            ref=ref,
+                            field_key=field_key,
+                            label=label,
                             sensitivity=sensitivity,
                             masked_preview=self._redaction.sanitize_text(preview),
                         )
@@ -693,8 +997,316 @@ class HybridLangGraphAgent:
             return False
         return any(
             key.startswith((f"fill:{field_key}:", f"select:{field_key}:", f"upload:{field_key}:"))
+            and not key.endswith(":STALE_OBSERVATION")
             for key in failure_counts
         )
+
+    @staticmethod
+    def _is_invalid_date_fill(el: ObservedElement, value: str) -> bool:
+        label = (el.label or "").strip()
+        if not label or not _DATE_LIKE_LABEL_RE.search(label):
+            return False
+        norm = (value or "").strip().lower()
+        return norm in _NON_DATE_PLACEHOLDER_VALUES
+
+    @staticmethod
+    def _attachment_compatible_with_element(el: ObservedElement, att: object) -> bool:
+        meta = f"{el.label or ''} {el.name_attr or ''} {el.section_hint or ''}".lower()
+        mime = str(getattr(att, "mime", "") or "").lower()
+        purpose = str(getattr(att, "purpose", "") or "").lower()
+        name = str(getattr(att, "display_name", "") or "").lower()
+        is_image = mime.startswith("image/") or "photo" in purpose or name.endswith((".jpg", ".jpeg", ".png", ".webp", ".bmp"))
+        is_pdf_resume = mime == "application/pdf" or purpose == "resume"
+        wants_photo = any(k in meta for k in ("证件照", "照片", "头像", "photo", "avatar", "寸照"))
+        wants_resume = any(k in meta for k in ("简历", "resume", "cv")) and not wants_photo
+        if wants_resume and is_image:
+            return False
+        if wants_photo and is_pdf_resume:
+            return False
+        return True
+
+    def _fallback_attachment_ref_for_element(self, el: ObservedElement) -> str | None:
+        """Resolve a compatible authorized vault attachment when field_map had no explicit ref."""
+        fn = getattr(self._resolver, "resolve_default_attachment_ref", None)
+        if not callable(fn):
+            return None
+        meta = f"{el.label or ''} {el.name_attr or ''} {el.section_hint or ''}".lower()
+        wants_photo = any(k in meta for k in ("证件照", "照片", "头像", "photo", "avatar", "寸照"))
+        wants_resume = any(k in meta for k in ("简历", "resume", "cv")) and not wants_photo
+        kind = "photo" if wants_photo else ("resume" if wants_resume else "")
+        if not kind:
+            return None
+        ref = fn(kind)
+        if not ref:
+            return None
+        try:
+            att = self._resolver.resolve_attachment(ref)
+        except Exception:
+            return None
+        return ref if self._attachment_compatible_with_element(el, att) else None
+
+    def _lookup_learned_option(
+        self,
+        *,
+        origin: str,
+        field_label: str,
+        source_value: str,
+        field_key: str,
+    ) -> str | None:
+        if self._site_experience is None:
+            return None
+        lookup = getattr(self._site_experience, "lookup_option_mapping", None)
+        if not callable(lookup):
+            return None
+        try:
+            return lookup(
+                origin=origin,
+                field_label=field_label,
+                source_value=source_value,
+                field_key=field_key,
+            )
+        except Exception:
+            return None
+
+    def _stage_link_hints(self) -> list[str]:
+        profile = getattr(self._resolver, "_profile", None)
+        if profile is None:
+            return []
+        try:
+            return format_stage_linked_hints(profile, redaction=self._redaction)
+        except Exception:
+            return []
+
+    def _profile_negates_section(self, kind: str) -> bool:
+        """Return True when the confirmed profile explicitly marks a section as absent ('否')."""
+        flag_map = {
+            "work": "has_internship",
+            "campus": "has_campus_experience",
+            "project": "has_project_experience",
+            "paper": "has_publications",
+            "award": "has_awards",
+        }
+        flag_key = flag_map.get(kind)
+        if not flag_key:
+            return False
+        for cand_ref in (f"live:{flag_key}", f"profile:self:{flag_key}"):
+            if not self._resolver.has_field(cand_ref):
+                continue
+            try:
+                val = str(self._resolver.resolve_field(cand_ref).value or "").strip().lower()
+                if val in ("否", "无", "没有", "no", "false", "0"):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _maybe_remove_empty_section_plan(
+        self, task: TaskRecord, obs: PageObservation
+    ) -> ActionPlan | None:
+        """Delete an empty optional section block with required fields when profile says '否'."""
+        if not self._config.real_site_pilot:
+            return None
+        for blk in group_observation_blocks(obs):
+            if not blk.section_kind or not blk.remove_buttons:
+                continue
+            if not blk.is_completely_empty or not blk.required_unfilled:
+                continue
+            if not self._profile_negates_section(blk.section_kind):
+                continue
+            rem_btn = blk.remove_buttons[0]
+            guard_key = (task.id, rem_btn.dom_uid)
+            if guard_key in self._removed_empty_blocks:
+                continue
+            self._removed_empty_blocks.add(guard_key)
+            self._emit_ai_fill_event(
+                task.id,
+                f"remove_empty:{blk.section_kind}",
+                blk.section_label,
+                f"档案标注无{blk.section_label}，自动删除空白必填块",
+            )
+            self._remember_site(
+                obs.origin,
+                f"empty_section_remove:{blk.section_kind}",
+                "section_strategy",
+                f"无「{blk.section_label}」时可点击「{rem_btn.label}」移除默认空白块",
+                {"section_kind": blk.section_kind, "button": rem_btn.label},
+            )
+            return ClickToolCall(
+                tool="click",
+                arguments=ClickArgs(
+                    observation_id=obs.observation_id,
+                    element_id=rem_btn.element_id,
+                    intent=SafeClickIntent.REMOVE_ENTRY,
+                ),
+                rationale=f"档案标注无{blk.section_label}，删除空白必填块",
+            )
+        return None
+
+    def _reflect_failed_action_plan(
+        self,
+        task: TaskRecord,
+        obs: PageObservation,
+        state: AgentState,
+    ) -> ActionPlan | None:
+        """1-shot failure reflection micro-loop: adapt format/option once before escalating."""
+        if not self._config.real_site_pilot:
+            return None
+        recent = list(state.get("recent_results") or [])
+        if not recent:
+            return None
+        for el in obs.elements:
+            if el.disabled or el.is_submit_like or not el.visible or el.filled:
+                continue
+            if el.role in ("button", "link", "checkbox", "file_input") or is_search_like_element(el):
+                continue
+            if self._is_sensitive_element(el):
+                continue
+            guard_key = (task.id, el.dom_uid)
+            if guard_key in self._reflected_failed_uids:
+                continue
+            fkey, default_ref = self._semantic_field_key(obs, el)
+            last_fail = next(
+                (
+                    r
+                    for r in reversed(recent)
+                    if r.get("field_key") == fkey and r.get("status") not in ("ok", "verified")
+                ),
+                None,
+            )
+            if last_fail is None:
+                continue
+            val_ref = self._lookup_value_ref(task.id, fkey, default_ref) or str(
+                last_fail.get("value_ref") or ""
+            ).strip()
+            if not val_ref or not self._resolver.has_field(val_ref):
+                continue
+            try:
+                resolved_field = self._resolver.resolve_field(val_ref)
+            except Exception:
+                continue
+            if resolved_field.sensitivity.value != "public":
+                continue
+            attempted = str(resolved_field.value or "").strip()
+            if not attempted:
+                continue
+
+            self._reflected_failed_uids.add(guard_key)
+            label = (el.label or fkey).strip()
+            err_msg = str(last_fail.get("message") or "")
+            val_err = str(el.validation_error or "")
+
+            # Fast deterministic format adaptation (YYYY-MM-DD -> YYYY-MM, strip cm/kg/万)
+            adapted: str | None = None
+            adapt_reason = ""
+            m_ymd = re.fullmatch(r"(\d{4})-(\d{2})-\d{2}", attempted)
+            if m_ymd and _DATE_LIKE_LABEL_RE.search(label):
+                adapted = f"{m_ymd.group(1)}-{m_ymd.group(2)}"
+                adapt_reason = "调整日期格式为 YYYY-MM 重试"
+            else:
+                m_unit = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(cm|kg|厘米|公斤|千克|万|万元|元|分)", attempted, re.IGNORECASE)
+                if m_unit:
+                    adapted = m_unit.group(1)
+                    adapt_reason = "去除单位仅保留纯数字重试"
+
+            if adapted and adapted != attempted:
+                ref = f"reflect:{task.id}:{el.dom_uid}"
+                self._resolver.register_field(
+                    ref, adapted, sensitivity=SensitivityLevel.PUBLIC, label=label
+                )
+                self._emit_ai_fill_event(task.id, fkey, label, adapt_reason)
+                return FillToolCall(
+                    tool="fill",
+                    arguments=FillArgs(
+                        observation_id=obs.observation_id,
+                        element_id=el.element_id,
+                        value_ref=ref,
+                    ),
+                    rationale=f"失败反思修正：{label}（{adapt_reason}）",
+                )
+
+            reflector = getattr(self._provider, "reflect_action_failure", None)
+            if not callable(reflector):
+                continue
+            opts = [o.label for o in el.options[:25]] or list(
+                self._peeked_options.get((task.id, el.dom_uid)) or ()
+            )[:25]
+            try:
+                res = reflector(
+                    field_label=label,
+                    section_hint=el.section_hint or "",
+                    attempted_value=attempted[:120],
+                    error_message=err_msg[:180],
+                    validation_error=val_err[:140],
+                    available_options=opts or None,
+                )
+            except Exception:
+                res = None
+            if not isinstance(res, dict):
+                continue
+            act = str(res.get("action") or "").lower()
+            reason = self._redaction.sanitize_text(str(res.get("reason") or "调整策略重试"))[:100]
+            if act == "retry_option":
+                opt_lbl = str(res.get("option") or "").strip()
+                if opt_lbl and (not opts or opt_lbl in opts):
+                    ref = f"reflect:{task.id}:{el.dom_uid}"
+                    self._resolver.register_field(
+                        ref, opt_lbl, sensitivity=SensitivityLevel.PUBLIC, label=label
+                    )
+                    self._emit_ai_fill_event(task.id, fkey, label, f"反思重选：{reason}")
+                    if el.tag == "select":
+                        matched = next((o for o in el.options if o.label == opt_lbl), None)
+                        if matched is not None:
+                            return SelectToolCall(
+                                tool="select",
+                                arguments=SelectArgs(
+                                    observation_id=obs.observation_id,
+                                    element_id=el.element_id,
+                                    option_id=matched.option_id,
+                                ),
+                                rationale=f"AI匹配选项：{opt_lbl}（{reason}）",
+                            )
+                    return FillToolCall(
+                        tool="fill",
+                        arguments=FillArgs(
+                            observation_id=obs.observation_id,
+                            element_id=el.element_id,
+                            value_ref=ref,
+                            option_label=opt_lbl,
+                        ),
+                        rationale=f"AI匹配选项：{opt_lbl}（{reason}）",
+                    )
+            elif act == "retry_value":
+                new_val = str(res.get("value") or "").strip()
+                if (
+                    new_val
+                    and new_val != attempted
+                    and not self._redaction.find_leaks(new_val)
+                    and not self._is_invalid_date_fill(el, new_val)
+                ):
+                    ref = f"reflect:{task.id}:{el.dom_uid}"
+                    self._resolver.register_field(
+                        ref, new_val, sensitivity=SensitivityLevel.PUBLIC, label=label
+                    )
+                    self._emit_ai_fill_event(task.id, fkey, label, f"反思修正：{reason}")
+                    return FillToolCall(
+                        tool="fill",
+                        arguments=FillArgs(
+                            observation_id=obs.observation_id,
+                            element_id=el.element_id,
+                            value_ref=ref,
+                        ),
+                        rationale=f"失败反思修正：{label}（{reason}）",
+                    )
+        return None
+
+    def _has_manual_takeover_for(self, task_id: str, field_key: str) -> bool:
+        try:
+            for req in self._store.list_human_requests(task_id, status="resolved"):
+                if req.field_key == field_key and str(req.answer_ref or "").startswith("takeover:"):
+                    return True
+        except Exception:
+            return False
+        return False
 
     def _deterministic_plan(
         self,
@@ -745,7 +1357,7 @@ class HybridLangGraphAgent:
             # auto-filled from a single profile fact; ask the human for each occurrence.
             field_key, default_ref = self._semantic_field_key(obs, el)
 
-            if self._field_automation_failed(failure_counts, field_key):
+            if (not el.filled or el.validation_error) and self._field_automation_failed(failure_counts, field_key):
                 # Repeated tool-level failure (e.g. dropdown has no matching option): never
                 # overwrite/guess; hand the field to the human instead of failing the task.
                 if el.required and missing_known_required is None:
@@ -758,6 +1370,12 @@ class HybridLangGraphAgent:
                 continue
 
             if el.filled:
+                # Respect manual takeover or AI-audited corrections so read-back never reverts them.
+                if not el.validation_error and (
+                    self._has_manual_takeover_for(task_id, field_key)
+                    or (task_id, el.dom_uid) in self._audit_overridden_uids
+                ):
+                    continue
                 # Already-filled value on page (draft / recovery / restart): read-back verify it
                 # against the confirmed fact instead of blindly trusting the page (07_DB §11).
                 if default_ref is None:
@@ -786,14 +1404,15 @@ class HybridLangGraphAgent:
 
             # File upload control
             if el.role == "file_input":
-                if default_ref:
+                upload_ref = default_ref or self._fallback_attachment_ref_for_element(el)
+                if upload_ref:
                     return (
                         UploadToolCall(
                             tool="upload",
                             arguments=UploadArgs(
                                 observation_id=obs.observation_id,
                                 element_id=el.element_id,
-                                attachment_ref=default_ref,
+                                attachment_ref=upload_ref,
                             ),
                             rationale=f"上传授权附件 {field_key}",
                         ),
@@ -833,7 +1452,22 @@ class HybridLangGraphAgent:
                             missing_known_required = (field_key, el.label)
                     continue
 
+            try:
+                resolved_val_check = self._resolver.resolve_field(val_ref).value
+            except Exception:
+                resolved_val_check = ""
+            if self._is_invalid_date_fill(el, resolved_val_check):
+                if el.required and missing_known_required is None:
+                    missing_known_required = (field_key, label or el.element_id)
+                continue
+
             if el.input_type in ("custom_select", "custom_radio"):
+                learned_opt = self._lookup_learned_option(
+                    origin=obs.origin,
+                    field_label=label,
+                    source_value=resolved_val_check,
+                    field_key=field_key,
+                )
                 return (
                     FillToolCall(
                         tool="fill",
@@ -841,8 +1475,13 @@ class HybridLangGraphAgent:
                             observation_id=obs.observation_id,
                             element_id=el.element_id,
                             value_ref=val_ref,
+                            option_label=learned_opt,
                         ),
-                        rationale=f"选择自定义控件 {field_key}",
+                        rationale=(
+                            f"命中站点经验选择 {field_key} -> {learned_opt}"
+                            if learned_opt
+                            else f"选择自定义控件 {field_key}"
+                        ),
                     ),
                     False,
                     None,
@@ -901,6 +1540,18 @@ class HybridLangGraphAgent:
                     False,
                     None,
                 )
+
+            if el.tag == "input":
+                try:
+                    resolved_val = self._resolver.resolve_field(val_ref).value
+                except Exception:
+                    resolved_val = ""
+                if "\n" in resolved_val or "\r" in resolved_val:
+                    if el.required and missing_known_required is None:
+                        missing_known_required = (field_key, label or el.element_id)
+                    if self._config.real_site_pilot:
+                        has_unmapped_unfilled = True
+                    continue
 
             return (
                 FillToolCall(
@@ -974,8 +1625,15 @@ class HybridLangGraphAgent:
         if state["no_progress_count"] >= self._config.max_no_progress_steps:
             return {"last_error_code": "NO_PROGRESS", "next_route": "stop_failed"}
 
-        # Wait briefly if a SPA is re-rendering after navigation or human takeover.
-        obs = self._tools.observe_settled(timeout_ms=4000 if not state["navigated"] else 3000)
+        # Reuse fresh post-fill observation when available to eliminate redundant full-DOM scans.
+        reused_obs = None
+        if self._skip_next_observe.pop(task.id, False):
+            cand = getattr(self._tools, "current_observation", None)
+            if cand is not None and cand.page_kind == PageKind.APPLICATION_FORM:
+                reused_obs = cand
+        obs = reused_obs if reused_obs is not None else self._tools.observe_settled(
+            timeout_ms=4000 if not state["navigated"] else 3000
+        )
         self._live_obs[task.id] = obs
 
         # Record already-uploaded file attachment ref if present on page
@@ -1173,7 +1831,7 @@ class HybridLangGraphAgent:
             return None, None
         options: list[str] = []
         failure_message = ""
-        if target_el.input_type == "custom_select":
+        if target_el.input_type in ("custom_select", "custom_radio"):
             if latest is None or latest.get("status") != "error":
                 return None, None
             options = [
@@ -1181,6 +1839,8 @@ class HybridLangGraphAgent:
                 for part in str(latest.get("options") or "").split("、")
                 if part.strip()
             ]
+            if not options and target_el.options:
+                options = [opt.label for opt in target_el.options if (opt.label or "").strip()]
             failure_message = str(latest.get("message") or "")
         elif target_el.role == "combobox" and target_el.options:
             options = [opt.label for opt in target_el.options if (opt.label or "").strip()]
@@ -1190,6 +1850,10 @@ class HybridLangGraphAgent:
         if not options:
             return None, None
         value_ref = self._lookup_value_ref(task.id, field_key, default_ref)
+        if value_ref is None and latest is not None:
+            candidate_ref = str(latest.get("value_ref") or "").strip()
+            if candidate_ref and self._resolver.has_field(candidate_ref):
+                value_ref = candidate_ref
         if value_ref is None:
             return None, None
         try:
@@ -1199,13 +1863,29 @@ class HybridLangGraphAgent:
         if field.sensitivity.value != "public":
             # Never send private/secret values to the model for option matching.
             return None, None
+        resume_facts: list[str] = []
+        get_rf = getattr(self._resolver, "resume_context_facts", None)
+        if callable(get_rf):
+            try:
+                resume_facts = [self._redaction.sanitize_text(str(x))[:180] for x in get_rf(limit=8)]
+            except Exception:
+                resume_facts = []
         try:
-            decision = chooser(
-                field_label=field_label,
-                current_value=field.value,
-                options=options[:40],
-                failure_message=failure_message[:200],
-            )
+            try:
+                decision = chooser(
+                    field_label=field_label,
+                    current_value=field.value,
+                    options=options[:40],
+                    failure_message=failure_message[:200],
+                    known_facts=resume_facts or None,
+                )
+            except TypeError:
+                decision = chooser(
+                    field_label=field_label,
+                    current_value=field.value,
+                    options=options[:40],
+                    failure_message=failure_message[:200],
+                )
         except (ApplyAgentError, PolicyDeniedError):
             return None, None
         except Exception:
@@ -1239,7 +1919,7 @@ class HybridLangGraphAgent:
             )
         except Exception:
             pass
-        if target_el.input_type == "custom_select":
+        if target_el.input_type in ("custom_select", "custom_radio"):
             return (
                 FillToolCall(
                     tool="fill",
@@ -1289,20 +1969,33 @@ class HybridLangGraphAgent:
         if not callable(suggester):
             return None
         facts: list[str] = []
+        # Ground the model in the resume first (education periods, experiences). These are
+        # sanitized public facts parsed from the user's own uploaded resume.
+        resume_context = getattr(self._resolver, "resume_context_facts", None)
+        if callable(resume_context):
+            try:
+                for line in resume_context(limit=10):
+                    safe_line = self._redaction.sanitize_text(str(line))[:240]
+                    if safe_line and safe_line not in facts:
+                        facts.append(safe_line)
+            except Exception:
+                pass
         try:
             for fact in self._build_safe_fact_refs(task.id):
                 preview = fact.masked_preview or ""
                 if fact.sensitivity in ("private", "secret"):
                     preview = "[SENSITIVE_MASKED]"
                 if fact.label:
-                    facts.append(f"{fact.label}：{preview}")
+                    line = f"{fact.label}：{preview}"
+                    if line not in facts:
+                        facts.append(line)
         except Exception:
-            facts = []
+            pass
         try:
             result = suggester(
                 field_label=field_label,
                 field_key=field_key,
-                known_facts=facts[:12],
+                known_facts=facts[:24],
                 page_path=obs.url_path,
             )
         except (ApplyAgentError, PolicyDeniedError):
@@ -1337,11 +2030,1126 @@ class HybridLangGraphAgent:
             suggestion=suggestion or None,
         )
 
+    @staticmethod
+    def _is_sensitive_element(el: ObservedElement) -> bool:
+        if (el.input_type or "").lower() == "password":
+            return True
+        meta = " ".join(filter(None, [el.label, el.name_attr]))
+        return bool(_SENSITIVE_ELEMENT_RE.search(meta))
+
+    def _emit_ai_fill_event(self, task_id: str, field_key: str, field_label: str, reason: str) -> None:
+        try:
+            self._store.append_event(
+                task_id=task_id,
+                event_type="action.started",
+                payload={
+                    "action_key": f"ai_fill:{field_key}",
+                    "operation": "ai_fill",
+                    "field_label": self._redaction.sanitize_text(field_label)[:120],
+                    "reason": self._redaction.sanitize_text(reason)[:120],
+                },
+            )
+        except Exception:
+            pass
+
+    def _ai_page_mapping_plan(
+        self,
+        task: TaskRecord,
+        obs: PageObservation,
+        state: AgentState,
+    ) -> tuple[ActionPlan | None, dict[str, object] | None]:
+        """Holistically map all unfilled fields on the page via the configured LLM.
+
+        Uses one sanitized model call per (task_id, page_fingerprint), caches decisions by
+        ``dom_uid``, executes all grounded fills/selects/uploads first, and only falls back to
+        ``ask_human`` for genuinely missing required facts.
+        """
+        mapper = getattr(self._provider, "map_form_fields", None)
+        if not callable(mapper):
+            return None, None
+
+        resolved_reqs = self._store.list_human_requests(task.id, status="resolved")
+        resolved_sig = ",".join(req.id for req in resolved_reqs[-20:])
+        cache_key = (task.id, obs.page_fingerprint, resolved_sig)
+        failure_counts = state["failure_counts"]
+
+        # Collect visible form controls in DOM order with block/entry context for stage alignment.
+        obs_blocks = group_observation_blocks(obs)
+        block_info_by_id: dict[str, tuple[int, str]] = {}
+        for blk in obs_blocks:
+            hint = blk.summary_hint(self._redaction)
+            b_summary = f"{blk.section_label}#{blk.entry_index}" + (f"({hint})" if hint else "")
+            for blk_el in (*blk.fields, *blk.file_inputs):
+                block_info_by_id[blk_el.element_id] = (blk.entry_index, b_summary[:80])
+        compact_elements: list[dict[str, object]] = []
+        unfilled_eligible: list[ObservedElement] = []
+        el_by_id: dict[str, ObservedElement] = {}
+        for el in obs.elements:
+            if el.disabled or el.is_submit_like:
+                continue
+            label = (el.label or "").strip()
+            if not el.visible and not (el.role == "file_input" and label):
+                continue
+            if el.role in ("button", "link", "checkbox") or is_search_like_element(el):
+                continue
+            el_by_id[el.element_id] = el
+            field_key, _ = self._semantic_field_key(obs, el)
+            failed = self._field_automation_failed(failure_counts, field_key)
+            entry: dict[str, object] = {
+                "element_id": el.element_id,
+                "label": self._redaction.sanitize_text(label)[:120],
+                "role": el.role,
+                "required": bool(el.required),
+                "filled": bool(el.filled),
+            }
+            if el.element_id in block_info_by_id:
+                e_idx, b_sum = block_info_by_id[el.element_id]
+                entry["entry_index"] = e_idx
+                entry["block_summary"] = b_sum
+            if el.name_attr:
+                entry["name_attr"] = self._redaction.sanitize_text(el.name_attr)[:80]
+            if el.input_type:
+                entry["input_type"] = el.input_type
+            if el.section_hint:
+                entry["section_hint"] = self._redaction.sanitize_text(el.section_hint)[:60]
+            if el.filled and el.masked_preview:
+                entry["preview"] = self._redaction.sanitize_text(el.masked_preview)[:80]
+            if el.validation_error:
+                entry["validation_error"] = self._redaction.sanitize_text(el.validation_error)[:120]
+            if not el.filled:
+                dom_opts = [
+                    self._redaction.sanitize_text(opt.label)[:80]
+                    for opt in el.options[:25]
+                    if (opt.label or "").strip()
+                ]
+                peeked = self._peeked_options.get((task.id, el.dom_uid)) or []
+                effective_opts = dom_opts or [self._redaction.sanitize_text(x)[:80] for x in peeked[:25]]
+                if effective_opts:
+                    entry["options"] = effective_opts
+            compact_elements.append(entry)
+            if not el.filled and not failed:
+                unfilled_eligible.append(el)
+
+        if not unfilled_eligible:
+            return None, None
+
+        def _collect_user_answers() -> list[dict[str, str]]:
+            out: list[dict[str, str]] = []
+            for req in resolved_reqs[-12:]:
+                ans_ref = str(req.answer_ref or "")
+                if not ans_ref or ans_ref.startswith("takeover:") or not self._resolver.has_field(ans_ref):
+                    continue
+                try:
+                    resolved_field = self._resolver.resolve_field(ans_ref)
+                except Exception:
+                    continue
+                if resolved_field.sensitivity.value != "public" or is_sensitive_field_key(req.field_key):
+                    continue
+                q_text = str((req.question_schema or {}).get("question") or "")
+                out.append(
+                    {
+                        "field": self._redaction.sanitize_text(req.field_label or req.field_key)[:80],
+                        "question": self._redaction.sanitize_text(q_text)[:180],
+                        "answer": self._redaction.sanitize_text(resolved_field.value)[:600],
+                    }
+                )
+            return out
+
+        def _invoke_mapper(target_elements: list[dict[str, object]]) -> dict[str, dict[str, object]]:
+            fact_summaries = self._build_safe_fact_refs(task.id)
+            fact_dicts = [
+                {
+                    "ref": f.ref,
+                    "field_key": f.field_key,
+                    "label": self._redaction.sanitize_text(f.label),
+                    "sensitivity": f.sensitivity,
+                    "preview": self._redaction.sanitize_text(f.masked_preview),
+                }
+                for f in fact_summaries
+            ]
+            resume_text = self._resume_full_text(max_chars=4500)
+            user_answers = _collect_user_answers()
+            structured_resume = None
+            get_structured = getattr(self._resolver, "structured_resume_json", None)
+            if callable(get_structured):
+                try:
+                    structured_resume = get_structured(self._provider)
+                except Exception:
+                    structured_resume = None
+            job_ctx = dict(self._job_context)
+            if obs.title and "page_title" not in job_ctx:
+                job_ctx["page_title"] = self._redaction.sanitize_text(obs.title)[:100]
+            display_job_title = (
+                f"{job_ctx.get('company_name', '')} {job_ctx.get('job_title', '')}".strip()
+                or self._redaction.sanitize_text(task.job_ref)[:120]
+            )
+            kwargs: dict[str, object] = {
+                "job_title": display_job_title[:120],
+                "page_path": obs.url_path,
+                "elements": target_elements,
+                "fact_refs": fact_dicts,
+                "resume_text": resume_text,
+                "recent_results": list(state["recent_results"])[-6:],
+            }
+            if user_answers:
+                kwargs["user_answers"] = user_answers
+            if structured_resume:
+                kwargs["structured_resume"] = structured_resume
+            if job_ctx:
+                kwargs["job_context"] = job_ctx
+            stage_links = self._stage_link_hints()
+            if stage_links:
+                kwargs["stage_links"] = stage_links
+            try:
+                try:
+                    raw_decisions = mapper(**kwargs)
+                except TypeError:
+                    kwargs.pop("stage_links", None)
+                    kwargs.pop("structured_resume", None)
+                    kwargs.pop("job_context", None)
+                    raw_decisions = mapper(**kwargs)
+            except PolicyDeniedError:
+                if not self._config.real_site_pilot:
+                    raise
+                raw_decisions = []
+            except (ApplyAgentError, Exception):
+                raw_decisions = []
+            mapped: dict[str, dict[str, object]] = {}
+            for dec in raw_decisions or []:
+                if not isinstance(dec, dict):
+                    continue
+                target_el = el_by_id.get(str(dec.get("element_id") or ""))
+                if target_el is None:
+                    continue
+                mapped[target_el.dom_uid] = dec
+            return mapped
+
+        if cache_key not in self._ai_page_queried:
+            self._ai_page_queried.add(cache_key)
+            self._ai_page_plans[cache_key] = _invoke_mapper(compact_elements)
+
+        page_decisions = self._ai_page_plans.get(cache_key) or {}
+        # If a very long form omitted some required tail fields from the first response, run one
+        # focused follow-up pass for just those undecided elements plus their immediate context.
+        undecided_required = [
+            el for el in unfilled_eligible if el.required and el.dom_uid not in page_decisions
+        ]
+        if undecided_required and cache_key not in self._ai_page_tail_queried:
+            self._ai_page_tail_queried.add(cache_key)
+            undecided_ids = {el.element_id for el in undecided_required}
+            tail_elements = [
+                entry
+                for entry in compact_elements
+                if entry["element_id"] in undecided_ids or entry.get("filled")
+            ]
+            extra = _invoke_mapper(tail_elements[-45:])
+            if extra:
+                merged = dict(page_decisions)
+                merged.update(extra)
+                self._ai_page_plans[cache_key] = merged
+                page_decisions = merged
+        if not page_decisions:
+            return None, None
+
+        # Pass 0: Prioritize boolean section-gate radios (是否有实习经历 / 是否有校园经历 ...)
+        # so answering "否" collapses irrelevant sections before filling or questioning child fields.
+        gate_ordered = sorted(
+            unfilled_eligible,
+            key=lambda item: (
+                0
+                if item.input_type == "custom_radio"
+                and re.search(r"^(是否|有无)", (item.label or "").strip())
+                else 1
+            ),
+        )
+
+        # Pass 1a: Collect ready plain <input>/<textarea> AI fills for fast batch execution (real-site).
+        if self._config.real_site_pilot and callable(getattr(self._tools, "fill_batch", None)):
+            first_gate = next(
+                (
+                    el
+                    for el in gate_ordered
+                    if el.input_type == "custom_radio"
+                    and re.search(r"^(是否|有无)", (el.label or "").strip())
+                    and (page_decisions.get(el.dom_uid) or {}).get("action") in ("use_option", "fill_value", "use_ref")
+                ),
+                None,
+            )
+            if first_gate is None:
+                plain_batch: list[tuple[ObservedElement, str, str, str | None]] = []
+                for el in gate_ordered:
+                    if el.tag not in ("input", "textarea") or el.role == "file_input":
+                        continue
+                    if el.input_type in ("custom_select", "custom_radio", "checkbox", "radio", "file"):
+                        continue
+                    dec = page_decisions.get(el.dom_uid)
+                    if not dec:
+                        continue
+                    action = str(dec.get("action") or "").lower()
+                    field_key, _ = self._semantic_field_key(obs, el)
+                    label = (el.label or field_key).strip()
+                    reason = self._redaction.sanitize_text(str(dec.get("reason") or ""))[:120]
+                    if action == "use_ref":
+                        ref = str(dec.get("value_ref") or "").strip()
+                        if not ref or not self._resolver.has_field(ref):
+                            continue
+                        try:
+                            val = self._resolver.resolve_field(ref).value
+                        except Exception:
+                            continue
+                        if el.tag == "input" and ("\n" in val or "\r" in val):
+                            continue
+                        plain_batch.append((el, field_key, ref, reason or "匹配已确认资料"))
+                    elif action == "fill_value":
+                        raw_val = str(dec.get("value") or "").strip()
+                        evidence = str(dec.get("evidence") or "").strip()
+                        if not raw_val or not evidence:
+                            continue
+                        if self._is_sensitive_element(el) or self._redaction.find_leaks(raw_val):
+                            continue
+                        if self._is_invalid_date_fill(el, raw_val):
+                            continue
+                        if el.tag == "input":
+                            raw_val = " ".join(raw_val.splitlines()).strip()
+                            if not raw_val:
+                                continue
+                        ai_ref = f"ai:{task.id}:{el.dom_uid}"
+                        self._resolver.register_field(
+                            ai_ref,
+                            raw_val,
+                            sensitivity=SensitivityLevel.PUBLIC,
+                            label=label,
+                        )
+                        plain_batch.append((el, field_key, ai_ref, reason or "从简历/资料提取"))
+                if len(plain_batch) >= 2:
+                    self._pending_fill_batch[task.id] = plain_batch
+                    return "__BATCH_FILL__", None  # type: ignore[return-value]
+
+        # Pass 1: Execute all grounded fill/select/upload actions BEFORE interrupting for ask_human.
+        for el in gate_ordered:
+            dec = page_decisions.get(el.dom_uid)
+            if not dec:
+                continue
+            action = str(dec.get("action") or "").lower()
+            if action in ("skip", "ask_human"):
+                continue
+            field_key, _ = self._semantic_field_key(obs, el)
+            label = (el.label or field_key).strip()
+            reason = self._redaction.sanitize_text(str(dec.get("reason") or ""))[:120]
+
+            if action == "use_ref":
+                ref = str(dec.get("value_ref") or "").strip()
+                if not ref:
+                    continue
+                if el.role == "file_input":
+                    try:
+                        att = self._resolver.resolve_attachment(ref)
+                    except Exception:
+                        continue
+                    if not self._attachment_compatible_with_element(el, att):
+                        continue
+                    self._emit_ai_fill_event(task.id, field_key, label, reason or "匹配已上传附件")
+                    return (
+                        UploadToolCall(
+                            tool="upload",
+                            arguments=UploadArgs(
+                                observation_id=obs.observation_id,
+                                element_id=el.element_id,
+                                attachment_ref=ref,
+                            ),
+                            rationale=f"AI匹配附件：{label}" + (f"（{reason}）" if reason else ""),
+                        ),
+                        None,
+                    )
+                if not self._resolver.has_field(ref):
+                    continue
+                if el.tag == "select":
+                    target_val = self._resolver.resolve_field(ref).value
+                    matched_label = pick_choice_label(target_val, [o.label for o in el.options])
+                    matched = next((o for o in el.options if o.label == matched_label), None)
+                    if matched is None and el.required:
+                        matched = next(
+                            (o for o in el.options if _GENERIC_SELECT_OPTION_RE.match((o.label or "").strip())),
+                            None,
+                        )
+                    if matched is None:
+                        continue
+                    self._emit_ai_fill_event(task.id, field_key, label, reason or "匹配已确认资料")
+                    return (
+                        SelectToolCall(
+                            tool="select",
+                            arguments=SelectArgs(
+                                observation_id=obs.observation_id,
+                                element_id=el.element_id,
+                                option_id=matched.option_id,
+                            ),
+                            rationale=f"AI匹配字段：{label}" + (f"（{reason}）" if reason else ""),
+                        ),
+                        None,
+                    )
+                self._emit_ai_fill_event(task.id, field_key, label, reason or "匹配已确认资料")
+                return (
+                    FillToolCall(
+                        tool="fill",
+                        arguments=FillArgs(
+                            observation_id=obs.observation_id,
+                            element_id=el.element_id,
+                            value_ref=ref,
+                        ),
+                        rationale=f"AI匹配字段：{label}" + (f"（{reason}）" if reason else ""),
+                    ),
+                    None,
+                )
+
+            if action == "use_option":
+                option = str(dec.get("option") or "").strip()
+                dom_opt_labels = [o.label for o in el.options if (o.label or "").strip()]
+                peeked_opt_labels = list(self._peeked_options.get((task.id, el.dom_uid)) or ())
+                available_opt_labels = dom_opt_labels or peeked_opt_labels
+                if not option or option not in available_opt_labels:
+                    continue
+                matched_opt = next((o for o in el.options if o.label == option), None)
+                if el.tag == "select":
+                    if matched_opt is None:
+                        continue
+                    self._emit_ai_fill_event(task.id, field_key, label, reason or f"选择 {option}")
+                    return (
+                        SelectToolCall(
+                            tool="select",
+                            arguments=SelectArgs(
+                                observation_id=obs.observation_id,
+                                element_id=el.element_id,
+                                option_id=matched_opt.option_id,
+                            ),
+                            rationale=f"AI匹配选项：{option}" + (f"（{reason}）" if reason else ""),
+                        ),
+                        None,
+                    )
+                if el.input_type in ("custom_select", "custom_radio"):
+                    ai_ref = f"ai:{task.id}:{el.dom_uid}"
+                    self._resolver.register_field(
+                        ai_ref,
+                        option,
+                        sensitivity=SensitivityLevel.PUBLIC,
+                        label=label,
+                    )
+                    self._emit_ai_fill_event(task.id, field_key, label, reason or f"选择 {option}")
+                    return (
+                        FillToolCall(
+                            tool="fill",
+                            arguments=FillArgs(
+                                observation_id=obs.observation_id,
+                                element_id=el.element_id,
+                                value_ref=ai_ref,
+                                option_label=option,
+                            ),
+                            rationale=f"AI匹配选项：{option}" + (f"（{reason}）" if reason else ""),
+                        ),
+                        None,
+                    )
+
+            if action == "fill_value":
+                raw_val = str(dec.get("value") or "").strip()
+                evidence = str(dec.get("evidence") or "").strip()
+                if not raw_val or not evidence:
+                    continue
+                if el.role == "file_input" or self._is_sensitive_element(el):
+                    continue
+                if self._redaction.find_leaks(raw_val):
+                    continue
+                if self._is_invalid_date_fill(el, raw_val):
+                    continue
+                if el.tag == "input":
+                    raw_val = " ".join(raw_val.splitlines()).strip()
+                    if not raw_val:
+                        continue
+                if el.tag == "select":
+                    matched_label = pick_choice_label(raw_val, [o.label for o in el.options])
+                    matched = next((o for o in el.options if o.label == matched_label), None)
+                    if matched is None and el.required:
+                        matched = next(
+                            (o for o in el.options if _GENERIC_SELECT_OPTION_RE.match((o.label or "").strip())),
+                            None,
+                        )
+                    if matched is None:
+                        continue
+                    self._emit_ai_fill_event(task.id, field_key, label, reason or "从简历/资料提取")
+                    return (
+                        SelectToolCall(
+                            tool="select",
+                            arguments=SelectArgs(
+                                observation_id=obs.observation_id,
+                                element_id=el.element_id,
+                                option_id=matched.option_id,
+                            ),
+                            rationale=f"AI提取并选择：{label}" + (f"（{reason}）" if reason else ""),
+                        ),
+                        None,
+                    )
+                ai_ref = f"ai:{task.id}:{el.dom_uid}"
+                self._resolver.register_field(
+                    ai_ref,
+                    raw_val,
+                    sensitivity=SensitivityLevel.PUBLIC,
+                    label=label,
+                )
+                self._emit_ai_fill_event(task.id, field_key, label, reason or "从简历/资料提取")
+                return (
+                    FillToolCall(
+                        tool="fill",
+                        arguments=FillArgs(
+                            observation_id=obs.observation_id,
+                            element_id=el.element_id,
+                            value_ref=ai_ref,
+                        ),
+                        rationale=f"AI提取填写：{label}" + (f"（{reason}）" if reason else ""),
+                    ),
+                    None,
+                )
+
+        # Pass 2: Return AI-drafted ask_human only for genuinely missing REQUIRED fields.
+        for el in unfilled_eligible:
+            if not el.required:
+                continue
+            dec = page_decisions.get(el.dom_uid)
+            if not dec or str(dec.get("action") or "").lower() != "ask_human":
+                continue
+            field_key, _ = self._semantic_field_key(obs, el)
+            label = (el.label or field_key).strip()
+            question = str(dec.get("question") or "").strip()
+            suggestion = str(dec.get("suggested_answer") or "").strip()
+            if question:
+                return None, self._human_missing_update(
+                    field_key,
+                    label,
+                    question=question,
+                    suggestion=suggestion or None,
+                )
+
+        return None, None
+
+    _SECTION_CLUSTER_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+        (
+            "校园经历/学生工作",
+            re.compile(r"(组织层级|担任职务|在校职务|校内职务|学生工作|学生干部|社团|工作职责|主要成果|校园经历|校内经历)", re.IGNORECASE),
+        ),
+        (
+            "实习/工作经历",
+            re.compile(r"(单位名称|公司名称|实习单位|实习内容|工作内容|实习职位|所在部门)", re.IGNORECASE),
+        ),
+        (
+            "项目经历",
+            re.compile(r"(项目名称|项目角色|项目描述|项目职责|项目成果)", re.IGNORECASE),
+        ),
+        (
+            "获奖经历",
+            re.compile(r"(获奖时间|奖项类型|奖项级别|奖项等级|奖项名称|竞赛名称|获奖经历)", re.IGNORECASE),
+        ),
+        (
+            "语言能力",
+            re.compile(r"(语言类型|语种|掌握程度|听说|读写|证书类型|外语水平|英语等级)", re.IGNORECASE),
+        ),
+        (
+            "教育经历",
+            re.compile(r"(学校名称|毕业院校|专业名称|学历|学位|学习形式|成绩排名|GPA)", re.IGNORECASE),
+        ),
+    )
+
+    def _infer_missing_section_name(self, el: ObservedElement) -> str | None:
+        hint = (el.section_hint or "").strip()
+        if (
+            hint
+            and len(hint) <= 20
+            and not re.search(r"^(是否|有无|请填写|请选择)", hint)
+            and hint not in ("个人信息", "基本信息", "求职意向", "其他信息")
+        ):
+            return hint
+        label = (el.label or "").strip()
+        for cluster_name, pattern in self._SECTION_CLUSTER_RULES:
+            if pattern.search(label):
+                return cluster_name
+        return None
+
+    _SKIP_PEEK_LABEL_RE = re.compile(
+        r"(时间|日期|年月|出生|户口|籍贯|出生地|意向.*地点|工作地点|城市|地区|省|市|地址)",
+        re.IGNORECASE,
+    )
+
+    def _collect_deterministic_plain_fills(
+        self,
+        task_id: str,
+        obs: PageObservation,
+        field_progress: dict[str, str] | None,
+        failure_counts: dict[str, int] | None,
+    ) -> list[tuple[ObservedElement, str, str, str | None]]:
+        """Collect all ready deterministic plain <input>/<textarea> fills for fast batch execution."""
+        ready: list[tuple[ObservedElement, str, str, str | None]] = []
+        seen_uids: set[str] = set()
+        for el in obs.elements:
+            if el.disabled or el.is_submit_like or not el.visible or el.filled:
+                continue
+            if el.tag not in ("input", "textarea") or el.role in ("button", "link", "checkbox", "radio", "file_input", "combobox"):
+                continue
+            if el.input_type in ("custom_select", "custom_radio", "checkbox", "radio", "file"):
+                continue
+            if is_search_like_element(el) or el.dom_uid in seen_uids:
+                continue
+            field_key, default_ref = self._semantic_field_key(obs, el)
+            if self._field_automation_failed(failure_counts, field_key):
+                continue
+            val_ref = self._lookup_value_ref(task_id, field_key, default_ref)
+            if val_ref is None:
+                continue
+            try:
+                val = self._resolver.resolve_field(val_ref).value
+            except Exception:
+                continue
+            if el.tag == "input" and ("\n" in val or "\r" in val):
+                continue
+            if self._is_invalid_date_fill(el, val):
+                continue
+            seen_uids.add(el.dom_uid)
+            ready.append((el, field_key, val_ref, None))
+        return ready
+
+    def _peek_unopened_required_dropdowns(
+        self, task: TaskRecord, obs: PageObservation, state: AgentState
+    ) -> bool:
+        """Read-only option peek for up to 8 unopened required custom_select dropdowns."""
+        peeker = getattr(self._tools, "peek_custom_select_options", None)
+        if not callable(peeker):
+            return False
+        failure_counts = state["failure_counts"]
+        discovered_any = False
+        peeked_now = 0
+        for el in obs.elements:
+            if peeked_now >= 8:
+                break
+            if el.disabled or el.is_submit_like or not el.visible or el.filled or not el.required:
+                continue
+            if el.input_type != "custom_select" or el.options:
+                continue
+            label = (el.label or "").strip()
+            if not label or self._SKIP_PEEK_LABEL_RE.search(label):
+                continue
+            key = (task.id, el.dom_uid)
+            if key in self._peeked_attempted:
+                continue
+            fkey, _ = self._semantic_field_key(obs, el)
+            if self._field_automation_failed(failure_counts, fkey):
+                continue
+            self._peeked_attempted.add(key)
+            peeked_now += 1
+            try:
+                opts = peeker(obs.observation_id, el.element_id)
+            except Exception:
+                opts = []
+            if opts:
+                self._peeked_options[key] = list(opts)[:25]
+                discovered_any = True
+        return discovered_any
+
+    def _format_missing_label_with_options(
+        self, task_id: str, el: ObservedElement, label: str
+    ) -> str:
+        opts = [o.label for o in el.options if (o.label or "").strip()] or list(
+            self._peeked_options.get((task_id, el.dom_uid)) or ()
+        )
+        if opts:
+            preview = "/".join(opts[:6]) + ("等" if len(opts) > 6 else "")
+            return f"{label}（可选：{preview}）"
+        return label
+
+    def _batch_section_human_update(
+        self,
+        task: TaskRecord,
+        obs: PageObservation,
+        state: AgentState,
+        target_field_key: str,
+    ) -> dict[str, object] | None:
+        """Consolidate ALL remaining missing required fields on the page into ONE summary prompt.
+
+        - If 1 section has >=2 missing required fields -> single-section consolidated prompt
+          (`section_batch:<section>`).
+        - If >=2 sections across the page have missing required fields -> ONE whole-page summary
+          prompt (`page_batch:<fp>`) so the user answers everything in one natural-language reply!
+        """
+        if not self._config.real_site_pilot:
+            return None
+        if not callable(getattr(self._provider, "map_form_fields", None)):
+            return None
+        failure_counts = state["failure_counts"]
+        groups: dict[str, list[tuple[str, str, ObservedElement]]] = {}
+        last_section: str | None = None
+        total_missing = 0
+
+        for el in obs.elements:
+            if el.disabled or el.is_submit_like or not el.visible:
+                continue
+            if el.role in ("button", "link", "checkbox", "file_input") or is_search_like_element(el):
+                continue
+            sec = self._infer_missing_section_name(el)
+            if sec is not None:
+                last_section = sec
+            if el.filled or not el.required:
+                continue
+            fkey, _ = self._semantic_field_key(obs, el)
+            if self._field_automation_failed(failure_counts, fkey):
+                continue
+            label = (el.label or fkey).strip()
+            effective_sec = sec
+            if effective_sec is None and label in ("开始时间", "结束时间", "起始时间", "截止时间"):
+                effective_sec = last_section
+            if not effective_sec:
+                raw_hint = (el.section_hint or "").strip()
+                effective_sec = (
+                    raw_hint
+                    if raw_hint and len(raw_hint) <= 16 and not re.search(r"^(是否|有无)", raw_hint)
+                    else "其他必填项"
+                )
+            groups.setdefault(effective_sec, []).append((fkey, label, el))
+            total_missing += 1
+
+        if total_missing < 2:
+            return None
+
+        resolved = self._store.list_human_requests(task.id, status="resolved")
+        resolved_keys = {req.field_key for req in resolved}
+
+        # Case A: All missing required fields belong to ONE section -> crisp single-section prompt.
+        if len(groups) == 1:
+            only_sec, members = next(iter(groups.items()))
+            batch_key = f"section_batch:{only_sec}"
+            if batch_key in resolved_keys:
+                return None
+            formatted: list[str] = []
+            for _, lbl, el in members:
+                item = self._format_missing_label_with_options(task.id, el, lbl)
+                if item not in formatted:
+                    formatted.append(item)
+            labels_preview = "、".join(formatted[:8])
+            question = (
+                f"「{only_sec}」还需要补充 {len(members)} 个必填项（{labels_preview}）。"
+                f"你可以直接用一句话告诉我这段经历的大致信息，我会自动拆分填进对应栏位；"
+                f"如果没有这段经历，直接回复「无」即可。"
+            )
+            safe_label = self._redaction.sanitize_text(f"{only_sec}（{len(members)}项）")[:120]
+            try:
+                self._store.append_event(
+                    task_id=task.id,
+                    event_type="action.started",
+                    payload={
+                        "action_key": f"ai_question:{batch_key}",
+                        "operation": "ai_question",
+                        "field_label": safe_label,
+                        "question": self._redaction.sanitize_text(question)[:180],
+                    },
+                )
+            except Exception:
+                pass
+            return self._human_missing_update(
+                batch_key,
+                safe_label,
+                question=question,
+                suggestion="无",
+            )
+
+        # Case B: Multiple sections across the page have gaps -> ONE whole-page summary card!
+        page_batch_key = f"page_batch:{obs.page_fingerprint[:12]}"
+        if page_batch_key in resolved_keys:
+            return None
+        lines: list[str] = []
+        for idx, (sec_name, members) in enumerate(groups.items(), start=1):
+            formatted_items: list[str] = []
+            for _, lbl, el in members:
+                item = self._format_missing_label_with_options(task.id, el, lbl)
+                if item not in formatted_items:
+                    formatted_items.append(item)
+            lines.append(f"{idx}. 【{sec_name}】" + "、".join(formatted_items[:6]))
+        summary_body = "；".join(lines[:6])
+        question = (
+            f"本页其余字段已全部自动填完，还剩 {len(groups)} 处（共 {total_missing} 项）需要你确认——"
+            f"你可以直接用一段话打包回复，没有某段经历写「无」即可：{summary_body}"
+        )
+        safe_label = self._redaction.sanitize_text(f"本页待补充（{total_missing}项）")[:120]
+        try:
+            self._store.append_event(
+                task_id=task.id,
+                event_type="action.started",
+                payload={
+                    "action_key": f"ai_question:{page_batch_key}",
+                    "operation": "ai_question",
+                    "field_label": safe_label,
+                    "question": self._redaction.sanitize_text(question)[:180],
+                },
+            )
+        except Exception:
+            pass
+        return self._human_missing_update(
+            page_batch_key,
+            safe_label,
+            question=question,
+            suggestion=None,
+        )
+
+    def _failed_widget_human_update(
+        self,
+        task: TaskRecord,
+        obs: PageObservation,
+        state: AgentState,
+        field_key: str,
+        field_label: str,
+    ) -> dict[str, object] | None:
+        """Distinguish a UI control failure on an ALREADY-KNOWN value from a missing user fact.
+
+        Prevents infinite loops where a broken date/region picker repeatedly asks the user to
+        confirm a fact already present in their profile/resume.
+        """
+        if not self._field_automation_failed(state["failure_counts"], field_key):
+            return None
+        latest: dict[str, str] | None = None
+        for item in reversed(state["recent_results"]):
+            if item.get("field_key") == field_key and item.get("status") != "ok":
+                latest = item
+                break
+        target_el = next(
+            (
+                el
+                for el in obs.elements
+                if not el.disabled
+                and not el.is_submit_like
+                and not el.filled
+                and self._semantic_field_key(obs, el)[0] == field_key
+            ),
+            None,
+        )
+        default_ref = self._semantic_field_key(obs, target_el)[1] if target_el is not None else None
+        val_ref = self._lookup_value_ref(task.id, field_key, default_ref)
+        if val_ref is None and latest is not None:
+            cand_ref = str(latest.get("value_ref") or "").strip()
+            if cand_ref and self._resolver.has_field(cand_ref):
+                val_ref = cand_ref
+        if val_ref is None:
+            return None
+        try:
+            field = self._resolver.resolve_field(val_ref)
+        except Exception:
+            return None
+
+        safe_label = self._redaction.sanitize_text(field_label or field_key)[:240]
+        is_public = (
+            field.sensitivity.value == "public" and not is_sensitive_field_key(field_key)
+        )
+        safe_val = self._redaction.sanitize_text(field.value)[:80] if is_public else ""
+        opts = str(latest.get("options") or "").strip() if latest else ""
+        if opts:
+            # Dropdown/radio had real options that neither rules nor AI could match: ask user to pick.
+            if safe_val:
+                question = (
+                    f"页面「{safe_label}」的可选项为：{opts}，当前资料值「{safe_val}」无法自动匹配，"
+                    f"请从上述选项中回复最符合的一项。"
+                )
+            else:
+                question = f"页面「{safe_label}」的可选项为：{opts}，请从上述选项中选择并回复一项。"
+            return self._human_missing_update(field_key, safe_label, question=question)
+
+        # Custom widget (e.g. calendar / region cascader / non-standard control) failed even though
+        # we ALREADY have the user's value: ask for one-click manual completion in the browser.
+        if safe_val:
+            question = (
+                f"已查到「{safe_label}」的资料值为「{safe_val}」，但页面上的自定义控件未能自动填入。"
+                f"请在可见浏览器中手动选择或填写该项，完成后点击「我已完成」。"
+            )
+        else:
+            question = (
+                f"已查到「{safe_label}」的资料，但页面上的自定义控件未能自动填入。"
+                f"请在可见浏览器中手动填写该项，完成后点击「我已完成」。"
+            )
+        return {
+            "pending_request_kind": "unsupported_control",
+            "pending_field_key": field_key,
+            "pending_field_label": safe_label,
+            "pending_question": self._redaction.sanitize_text(question)[:300],
+            "pending_suggestion": None,
+            "pending_interaction": "manual",
+            "pending_sms_controls": None,
+            "next_route": "human",
+        }
+
+    def _refresh_fill_context(self, task: TaskRecord) -> None:
+        if self._fill_context_refresher is not None:
+            try:
+                refreshed = self._fill_context_refresher(task)
+                if refreshed is not None:
+                    self._fill_context = refreshed
+            except Exception:
+                pass
+
+    def _ai_audit_filled_form_plan(
+        self,
+        task: TaskRecord,
+        obs: PageObservation,
+        state: AgentState,
+    ) -> ActionPlan | None:
+        """Post-fill AI Form Auditor: inspects all filled controls on the page once after
+        rules + AI filling finish, fixing unit/format errors, misplacements, or validation issues.
+        """
+        if not self._config.real_site_pilot:
+            return None
+        # First verify no required file_input (e.g. 简历附件 / 证件照) was silently missed!
+        for f_el in obs.elements:
+            if f_el.role != "file_input" or f_el.disabled or f_el.filled or not f_el.required:
+                continue
+            fkey_f, default_f = self._semantic_field_key(obs, f_el)
+            if self._field_automation_failed(state["failure_counts"], fkey_f):
+                continue
+            att_ref = default_f or self._fallback_attachment_ref_for_element(f_el)
+            if att_ref:
+                self._emit_ai_fill_event(
+                    task.id, fkey_f, (f_el.label or "附件上传").strip(), "复核补传必填附件"
+                )
+                return UploadToolCall(
+                    tool="upload",
+                    arguments=UploadArgs(
+                        observation_id=obs.observation_id,
+                        element_id=f_el.element_id,
+                        attachment_ref=att_ref,
+                    ),
+                    rationale=f"复核补传必填附件：{f_el.label or fkey_f}",
+                )
+
+        auditor = getattr(self._provider, "audit_filled_form", None)
+        if not callable(auditor):
+            return None
+
+        audit_key = (task.id, obs.page_fingerprint)
+        obs_blocks = group_observation_blocks(obs)
+        block_info_by_id: dict[str, tuple[int, str]] = {}
+        for blk in obs_blocks:
+            hint = blk.summary_hint(self._redaction)
+            b_sum = f"{blk.section_label}#{blk.entry_index}" + (f"({hint})" if hint else "")
+            for blk_el in blk.fields:
+                block_info_by_id[blk_el.element_id] = (blk.entry_index, b_sum[:80])
+        el_by_id: dict[str, ObservedElement] = {}
+        compact_elements: list[dict[str, object]] = []
+        filled_count = 0
+        for el in obs.elements:
+            if el.disabled or el.is_submit_like or not el.visible:
+                continue
+            if el.role in ("button", "link", "checkbox", "file_input") or is_search_like_element(el):
+                continue
+            el_by_id[el.element_id] = el
+            sensitive = self._is_sensitive_element(el)
+            preview = "[SENSITIVE_MASKED]" if sensitive else self._redaction.sanitize_text(el.masked_preview or "")[:120]
+            if el.filled:
+                filled_count += 1
+            entry: dict[str, object] = {
+                "element_id": el.element_id,
+                "label": self._redaction.sanitize_text((el.label or "").strip())[:100],
+                "role": el.role,
+                "required": bool(el.required),
+                "filled": bool(el.filled),
+                "preview": preview,
+            }
+            if el.element_id in block_info_by_id:
+                e_idx, b_sum = block_info_by_id[el.element_id]
+                entry["entry_index"] = e_idx
+                entry["block_summary"] = b_sum
+            if el.section_hint:
+                entry["section_hint"] = self._redaction.sanitize_text(el.section_hint)[:60]
+            if el.input_type:
+                entry["input_type"] = el.input_type
+            if el.validation_error:
+                entry["validation_error"] = self._redaction.sanitize_text(el.validation_error)[:120]
+            opts = [
+                self._redaction.sanitize_text(o.label)[:60]
+                for o in el.options[:25]
+                if (o.label or "").strip()
+            ] or list(self._peeked_options.get((task.id, el.dom_uid)) or ())[:25]
+            if opts:
+                entry["options"] = opts
+            compact_elements.append(entry)
+
+        if audit_key not in self._ai_page_audited:
+            if filled_count < 2:
+                return None
+            self._ai_page_audited.add(audit_key)
+            fact_dicts = [
+                {
+                    "ref": f.ref,
+                    "field_key": f.field_key,
+                    "label": self._redaction.sanitize_text(f.label),
+                    "sensitivity": f.sensitivity,
+                    "preview": self._redaction.sanitize_text(f.masked_preview),
+                }
+                for f in self._build_safe_fact_refs(task.id)
+            ]
+            structured_resume = None
+            get_structured = getattr(self._resolver, "structured_resume_json", None)
+            if callable(get_structured):
+                try:
+                    structured_resume = get_structured(None)
+                except Exception:
+                    structured_resume = None
+            try:
+                fixes = auditor(
+                    job_context=dict(self._job_context) or None,
+                    page_path=obs.url_path,
+                    elements=compact_elements,
+                    fact_refs=fact_dicts,
+                    structured_resume=structured_resume,
+                    resume_text=self._resume_full_text(max_chars=3000),
+                )
+            except Exception:
+                fixes = []
+            queued: list[dict[str, object]] = []
+            for fx in fixes or []:
+                if not isinstance(fx, dict):
+                    continue
+                target_el = el_by_id.get(str(fx.get("element_id") or ""))
+                if target_el is None or self._is_sensitive_element(target_el):
+                    continue
+                # Only audit ALREADY-FILLED controls; unfilled/failed fields belong to human handoff!
+                if not target_el.filled:
+                    continue
+                fkey_cand, _ = self._semantic_field_key(obs, target_el)
+                if self._field_automation_failed(state["failure_counts"], fkey_cand):
+                    continue
+                if self._has_manual_takeover_for(task.id, fkey_cand):
+                    continue
+                val = str(fx.get("value") or "").strip()
+                if not val or self._redaction.find_leaks(val):
+                    continue
+                if self._is_invalid_date_fill(target_el, val):
+                    continue
+                # Never let auditor replace an already-filled valid YYYY-MM date with '至今'
+                if (
+                    val in ("至今", "目前", "现在")
+                    and re.search(r"\d{4}[-/.年]\d{1,2}", str(target_el.masked_preview or ""))
+                ):
+                    continue
+                queued.append(
+                    {
+                        "dom_uid": target_el.dom_uid,
+                        "action": str(fx.get("action") or "fix_value"),
+                        "value": val,
+                        "reason": self._redaction.sanitize_text(str(fx.get("reason") or ""))[:120],
+                    }
+                )
+            self._ai_audit_fixes[audit_key] = queued
+            if not queued:
+                try:
+                    self._store.append_event(
+                        task_id=task.id,
+                        event_type="action.started",
+                        payload={
+                            "action_key": f"ai_audit_ok:{obs.page_fingerprint[:12]}",
+                            "operation": "ai_audit_ok",
+                            "summary": f"共复核 {filled_count} 项，无错填",
+                        },
+                    )
+                except Exception:
+                    pass
+                return None
+
+        pending = self._ai_audit_fixes.get(audit_key) or []
+        el_by_uid = {el.dom_uid: el for el in el_by_id.values()}
+        while pending:
+            fx = pending.pop(0)
+            target_el = el_by_uid.get(str(fx.get("dom_uid") or ""))
+            if target_el is None or self._is_sensitive_element(target_el):
+                continue
+            action = str(fx.get("action") or "fix_value").lower()
+            val = str(fx.get("value") or "").strip()
+            reason = str(fx.get("reason") or "").strip()
+            if not val or self._redaction.find_leaks(val):
+                continue
+            fkey, _ = self._semantic_field_key(obs, target_el)
+            label = (target_el.label or fkey).strip()
+            if target_el.tag == "input":
+                val = " ".join(val.splitlines()).strip()
+                if not val:
+                    continue
+            self._audit_overridden_uids.add((task.id, target_el.dom_uid))
+            try:
+                self._store.append_event(
+                    task_id=task.id,
+                    event_type="action.started",
+                    payload={
+                        "action_key": f"ai_audit_fix:{fkey}",
+                        "operation": "ai_audit_fix",
+                        "field_label": self._redaction.sanitize_text(label)[:120],
+                        "reason": reason,
+                    },
+                )
+            except Exception:
+                pass
+            if action == "fix_option" or target_el.tag == "select" or target_el.input_type in ("custom_select", "custom_radio"):
+                dom_opts = [o.label for o in target_el.options if (o.label or "").strip()]
+                peeked = list(self._peeked_options.get((task.id, target_el.dom_uid)) or ())
+                all_opts = dom_opts or peeked
+                if target_el.tag == "select":
+                    matched_lbl = val if val in dom_opts else pick_choice_label(val, dom_opts)
+                    matched_opt = next((o for o in target_el.options if o.label == matched_lbl), None)
+                    if matched_opt is None:
+                        continue
+                    return SelectToolCall(
+                        tool="select",
+                        arguments=SelectArgs(
+                            observation_id=obs.observation_id,
+                            element_id=target_el.element_id,
+                            option_id=matched_opt.option_id,
+                        ),
+                        rationale=f"AI复核修正：{label}" + (f"（{reason}）" if reason else ""),
+                    )
+                if target_el.input_type in ("custom_select", "custom_radio"):
+                    chosen = val if (not all_opts or val in all_opts) else (pick_choice_label(val, all_opts) or val)
+                    ref = f"ai_audit:{task.id}:{target_el.dom_uid}"
+                    self._resolver.register_field(
+                        ref, chosen, sensitivity=SensitivityLevel.PUBLIC, label=label
+                    )
+                    return FillToolCall(
+                        tool="fill",
+                        arguments=FillArgs(
+                            observation_id=obs.observation_id,
+                            element_id=target_el.element_id,
+                            value_ref=ref,
+                            option_label=chosen if chosen in all_opts else None,
+                        ),
+                        rationale=f"AI复核修正：{label}" + (f"（{reason}）" if reason else ""),
+                    )
+            ref = f"ai_audit:{task.id}:{target_el.dom_uid}"
+            self._resolver.register_field(
+                ref, val, sensitivity=SensitivityLevel.PUBLIC, label=label
+            )
+            return FillToolCall(
+                tool="fill",
+                arguments=FillArgs(
+                    observation_id=obs.observation_id,
+                    element_id=target_el.element_id,
+                    value_ref=ref,
+                ),
+                rationale=f"AI复核修正：{label}" + (f"（{reason}）" if reason else ""),
+            )
+        return None
+
     def _plan_node_body(self, state: AgentState) -> dict[str, object]:
         task = self._store.get_task(state["task_id"])
         obs = self._live_obs[task.id]
 
-        # 1. Deterministic-first planning
+        # 0. Fast batch execution for multiple ready deterministic plain text fields (real-site).
+        if self._config.real_site_pilot and callable(getattr(self._tools, "fill_batch", None)):
+            det_batch = self._collect_deterministic_plain_fills(
+                task.id, obs, state["field_progress"], state["failure_counts"]
+            )
+            if len(det_batch) >= 2:
+                self._pending_fill_batch[task.id] = det_batch
+                return {
+                    "plan_action_json": "__BATCH_FILL__",
+                    "next_route": "execute",
+                }
+
+        # 1. Deterministic-first planning for high-confidence standard fields
         det_plan, has_unmapped, missing_req = self._deterministic_plan(
             task.id, obs, state["field_progress"], state["failure_counts"]
         )
@@ -1351,23 +3159,106 @@ class HybridLangGraphAgent:
                 "next_route": "execute",
             }
 
-        # 1a. AI option analysis: when a required select/dropdown has real page options but
-        # the confirmed value did not literally match any of them, let the configured model
-        # reason about semantic equivalence / category fallback before interrupting the human.
+        # 1-clean. If an optional section (e.g. 实习经历) is explicitly absent in the profile
+        # but the page renders an empty required block with a safe '删除' button, remove it first!
+        remove_empty_plan = self._maybe_remove_empty_section_plan(task, obs)
+        if remove_empty_plan is not None:
+            return {
+                "plan_action_json": remove_empty_plan.model_dump_json(),
+                "next_route": "execute",
+            }
+
+        # 1-reflect. 1-shot failure reflection micro-loop before escalating a failed widget.
+        reflect_plan = self._reflect_failed_action_plan(task, obs, state)
+        if reflect_plan is not None:
+            return {
+                "plan_action_json": reflect_plan.model_dump_json(),
+                "next_route": "execute",
+            }
+
+        # 1a. AI option analysis: when any failed required select/dropdown/radio exposed real
+        # page options that did not literally match, let the model pick the semantic equivalent.
         human_question_hint: str | None = None
-        if missing_req is not None and self._provider is not None:
-            llm_option_plan, human_question_hint = self._llm_option_match_plan(
-                task, obs, state, missing_req
-            )
-            if llm_option_plan is not None:
+        if self._provider is not None:
+            option_candidates: list[tuple[str, str]] = []
+            if missing_req is not None:
+                option_candidates.append(missing_req)
+            for el in obs.elements:
+                if el.disabled or el.is_submit_like or not el.visible or el.filled or not el.required:
+                    continue
+                if el.role not in ("combobox",) and el.input_type not in ("custom_select", "custom_radio"):
+                    continue
+                fkey, _ = self._semantic_field_key(obs, el)
+                pair = (fkey, (el.label or el.element_id).strip())
+                if pair not in option_candidates:
+                    option_candidates.append(pair)
+            for cand_req in option_candidates:
+                llm_option_plan, hint = self._llm_option_match_plan(
+                    task, obs, state, cand_req
+                )
+                if llm_option_plan is not None:
+                    return {
+                        "plan_action_json": llm_option_plan.model_dump_json(),
+                        "next_route": "execute",
+                    }
+                if hint and cand_req == missing_req and human_question_hint is None:
+                    human_question_hint = hint
+
+        # 1b. Holistic AI form-field mapping: resolve ALL remaining unfilled fields directly from
+        # confirmed profile facts, structured resume, JD context, and user notes BEFORE asking.
+        ai_ask_update: dict[str, object] | None = None
+        if self._provider is not None:
+            ai_plan, ai_ask_update = self._ai_page_mapping_plan(task, obs, state)
+            if ai_plan == "__BATCH_FILL__":
                 return {
-                    "plan_action_json": llm_option_plan.model_dump_json(),
+                    "plan_action_json": "__BATCH_FILL__",
                     "next_route": "execute",
                 }
+            if ai_plan is not None:
+                return {
+                    "plan_action_json": ai_plan.model_dump_json(),
+                    "next_route": "execute",
+                }
+
+            # 1b-peek: Peek real options of remaining unopened required custom_select dropdowns
+            # (e.g. 奖项级别/奖项类型/语言类型/组织层级) so AI can auto-match them before asking!
+            if self._config.real_site_pilot and callable(
+                getattr(self._tools, "peek_custom_select_options", None)
+            ):
+                if self._peek_unopened_required_dropdowns(task, obs, state):
+                    for ck in list(self._ai_page_queried):
+                        if ck[0] == task.id and ck[1] == obs.page_fingerprint:
+                            self._ai_page_queried.discard(ck)
+                            self._ai_page_tail_queried.discard(ck)
+                    ai_plan2, ai_ask_update2 = self._ai_page_mapping_plan(task, obs, state)
+                    if ai_plan2 == "__BATCH_FILL__":
+                        return {
+                            "plan_action_json": "__BATCH_FILL__",
+                            "next_route": "execute",
+                        }
+                    if ai_plan2 is not None:
+                        return {
+                            "plan_action_json": ai_plan2.model_dump_json(),
+                            "next_route": "execute",
+                        }
+                    if ai_ask_update2 is not None:
+                        ai_ask_update = ai_ask_update2
 
         def _human_update_for_missing(
             fkey: str, flabel: str, *, fallback_question: str | None = None
         ) -> dict[str, object]:
+            widget_update = self._failed_widget_human_update(
+                task, obs, state, fkey, flabel
+            )
+            if widget_update is not None:
+                return widget_update
+            batch_update = self._batch_section_human_update(
+                task, obs, state, fkey
+            )
+            if batch_update is not None:
+                return batch_update
+            if ai_ask_update is not None and ai_ask_update.get("pending_field_key") == fkey:
+                return ai_ask_update
             drafted = self._llm_missing_field_update(
                 task,
                 obs,
@@ -1382,20 +3273,24 @@ class HybridLangGraphAgent:
                 )
             return self._human_missing_update(fkey, flabel)
 
-        # 1b. Safe expand/add-entry controls reveal hidden sections/fields before concluding.
-        if missing_req is None:
-            aux_plan = self._safe_auxiliary_control_plan(task.id, obs)
-            if aux_plan is not None:
-                return {
-                    "plan_action_json": aux_plan.model_dump_json(),
-                    "next_route": "execute",
-                }
+        # 1c. Safe expand/add-entry controls: click '+ 添加' for multi-entry sections (e.g. 硕士+本科)
+        # even if another unrelated section still has a missing optional/required field!
+        aux_plan = self._safe_auxiliary_control_plan(task.id, obs)
+        if aux_plan is not None:
+            return {
+                "plan_action_json": aux_plan.model_dump_json(),
+                "next_route": "execute",
+            }
 
-        # 2. Pluggable sanitized LLM Planner for unmapped/unknown controls and open questions.
-        # Deterministic known-field mapping always runs first; the model is only consulted for
-        # fields that cannot be resolved from confirmed facts, or when real-site AI mode needs
-        # semantic option matching / a subjective answer draft for human review.
-        if has_unmapped and self._provider is not None:
+        # 2. Pluggable sanitized LLM Planner fallback (offline FakeReplayProvider / complex actions).
+        # Skip when holistic map_form_fields already ran and produced an explicit ask_human or no
+        # further fills on a real-site form, to avoid redundant/distracted planner calls.
+        if (
+            has_unmapped
+            and self._provider is not None
+            and ai_ask_update is None
+            and not callable(getattr(self._provider, "map_form_fields", None))
+        ):
             ctx = self._context_builder.build(
                 task_id=task.id,
                 job_title=task.job_ref,
@@ -1404,6 +3299,7 @@ class HybridLangGraphAgent:
                 fact_refs=self._build_safe_fact_refs(task.id),
                 recent_results=list(state["recent_results"]),
                 site_experience_summary=self._site_experience_notes(task.allowed_origin),
+                resume_excerpt=self._resume_full_text(max_chars=4000),
             )
             plan: ActionPlan | None = None
             try:
@@ -1526,10 +3422,21 @@ class HybridLangGraphAgent:
                     "next_route": "execute",
                 }
 
+        # 2b. Post-fill AI Form Auditor: check rule+AI filled fields once before review or human handoff.
+        if self._provider is not None:
+            audit_plan = self._ai_audit_filled_form_plan(task, obs, state)
+            if audit_plan is not None:
+                return {
+                    "plan_action_json": audit_plan.model_dump_json(),
+                    "next_route": "execute",
+                }
+
         # 3. Missing required fact (never guess!) -> model-drafted follow-up -> human interrupt
         if missing_req is not None:
             fkey, flabel = missing_req
             return _human_update_for_missing(fkey, flabel)
+        if ai_ask_update is not None:
+            return ai_ask_update
 
         # Never treat an unrecognized/empty page as ready for review.
         if obs.page_kind == PageKind.UNKNOWN and not any(el.visible for el in obs.elements):
@@ -1576,6 +3483,76 @@ class HybridLangGraphAgent:
         raw_plan = state["plan_action_json"]
         if not raw_plan:
             return {"last_error_code": "EMPTY_PLAN", "next_route": "recover"}
+
+        if raw_plan == "__BATCH_FILL__":
+            batch_items = self._pending_fill_batch.pop(task_id, None) or []
+            if not batch_items:
+                return {"next_route": "observe"}
+            acts = []
+            for el, fkey, vref, ai_reason in batch_items:
+                if ai_reason:
+                    self._emit_ai_fill_event(task_id, fkey, (el.label or fkey).strip(), ai_reason)
+                act = self._store.record_action_intent(
+                    task_id=task_id,
+                    action_key=f"fill:{fkey}",
+                    operation="fill",
+                    observation_id=obs.observation_id,
+                    page_fingerprint=obs.page_fingerprint,
+                    field_ref=vref,
+                )
+                acts.append((act, el, fkey, vref))
+            batch_results = self._tools.fill_batch(
+                obs.observation_id,
+                [(el.element_id, vref) for _, el, _, vref in acts],
+            )
+            progress = dict(state["field_progress"])
+            fcounts = dict(state["failure_counts"])
+            recent = list(state["recent_results"])[-5:]
+            any_ok = False
+            for (act, el, fkey, vref), (_, _, res) in zip(acts, batch_results):
+                j_status = "verified" if res.status == "ok" else ("denied" if res.status == "denied" else "failed")
+                self._store.record_action_outcome(
+                    act.id,
+                    status=j_status,
+                    evidence=res.model_dump(),
+                    observation_id=res.observation_id,
+                )
+                self._emit_hook("after_tool_confirmed", {"task_id": task_id, "op": "fill", "status": j_status})
+                progress[fkey] = j_status
+                if res.status == "ok":
+                    any_ok = True
+                    for fk_key in list(fcounts):
+                        if fk_key.startswith((f"fill:{fkey}:", f"select:{fkey}:", f"upload:{fkey}:")):
+                            fcounts.pop(fk_key, None)
+                else:
+                    fk = f"fill:{fkey}:{res.code}"
+                    fcounts[fk] = fcounts.get(fk, 0) + 1
+                    for ck, cmap in self._ai_page_plans.items():
+                        if ck[0] == task_id and ck[1] == obs.page_fingerprint:
+                            cmap.pop(el.dom_uid, None)
+                recent = recent[-5:]
+                recent.append(
+                    {
+                        "op": "fill",
+                        "field_key": fkey,
+                        "status": res.status,
+                        "code": res.code,
+                        "value_ref": self._redaction.sanitize_text(vref)[:120],
+                        "message": self._redaction.sanitize_text(res.safe_message)[:200],
+                    }
+                )
+            if any_ok:
+                self._skip_next_observe[task_id] = True
+            return {
+                "field_progress": progress,
+                "failure_counts": fcounts,
+                "recent_results": recent,
+                "action_budget": max(0, state["action_budget"] - max(1, (len(acts) + 2) // 3)),
+                "no_progress_count": 0 if any_ok else state["no_progress_count"] + 1,
+                "last_tool_status": "ok" if any_ok else "error",
+                "last_tool_code": "FIELD_VERIFIED" if any_ok else "BATCH_FILL_FAILED",
+                "next_route": "observe",
+            }
 
         plan: ActionPlan = parse_action_plan(raw_plan)
         if isinstance(plan, ObserveToolCall):
@@ -1709,6 +3686,17 @@ class HybridLangGraphAgent:
             "code": res.code,
             "message": self._redaction.sanitize_text(res.safe_message)[:320],
         }
+        if field_ref:
+            recent_entry["value_ref"] = self._redaction.sanitize_text(field_ref)[:120]
+        if res.status != "ok" and isinstance(plan, (FillToolCall, SelectToolCall, UploadToolCall)):
+            failed_el = next(
+                (e for e in obs.elements if e.element_id == plan.arguments.element_id),
+                None,
+            )
+            if failed_el is not None:
+                for ck, cached_map in self._ai_page_plans.items():
+                    if ck[0] == task_id and ck[1] == obs.page_fingerprint:
+                        cached_map.pop(failed_el.dom_uid, None)
         available_options = parse_available_options(res.safe_message)
         if available_options:
             recent_entry["options"] = self._redaction.sanitize_text(
@@ -1724,8 +3712,53 @@ class HybridLangGraphAgent:
 
         fcounts = dict(state["failure_counts"])
         if res.status == "ok":
+            if op == "fill":
+                self._skip_next_observe[task_id] = True
+            if str(plan.rationale or "").startswith("AI匹配选项") and isinstance(plan, FillToolCall) and plan.arguments.option_label:
+                target_el_opt = obs.get_element(plan.arguments.element_id)
+                src_val = ""
+                try:
+                    if field_ref and self._resolver.has_field(field_ref):
+                        rf = self._resolver.resolve_field(field_ref)
+                        if rf.sensitivity.value == "public":
+                            src_val = str(rf.value or "")[:40]
+                except Exception:
+                    src_val = ""
+                if (
+                    self._site_experience is not None
+                    and hasattr(self._site_experience, "remember_option_mapping")
+                    and target_el_opt is not None
+                ):
+                    try:
+                        self._site_experience.remember_option_mapping(
+                            origin=obs.origin,
+                            field_label=(target_el_opt.label or field_key)[:40],
+                            source_value=src_val,
+                            option_label=plan.arguments.option_label[:60],
+                            section_hint=target_el_opt.section_hint or "",
+                        )
+                    except Exception:
+                        pass
+                else:
+                    self._remember_site(
+                        obs.origin,
+                        f"option:{field_key[:40]}",
+                        "option_map",
+                        f"字段「{field_key[:32]}」在该站点对应选项「{plan.arguments.option_label[:40]}」",
+                        {"field_key": field_key[:40], "option": plan.arguments.option_label[:40]},
+                    )
+            if op in ("fill", "select", "upload"):
+                for fk_key in list(fcounts):
+                    if (
+                        fk_key.startswith(
+                            (f"fill:{field_key}:", f"select:{field_key}:", f"upload:{field_key}:")
+                        )
+                        or fk_key.endswith(":STALE_OBSERVATION")
+                    ):
+                        fcounts.pop(fk_key, None)
             updates: dict[str, object] = {
                 "field_progress": progress,
+                "failure_counts": fcounts,
                 "used_attachment_refs": used_att,
                 "recent_results": recent,
                 "action_budget": state["action_budget"] - 1,
@@ -1759,8 +3792,16 @@ class HybridLangGraphAgent:
 
         # Retry STALE_OBSERVATION cleanly via re-observe within budget (08_Agent §10)
         if code == "STALE_OBSERVATION":
-            stale_retries = sum(v for k, v in state["failure_counts"].items() if "STALE_OBSERVATION" in k)
-            if stale_retries <= self._config.max_same_failure_retries:
+            stale_vals = [
+                v for k, v in state["failure_counts"].items() if k.endswith(":STALE_OBSERVATION")
+            ]
+            max_field_stale = max(stale_vals, default=0)
+            total_stale = sum(stale_vals)
+            max_total_stale = 25 if self._config.real_site_pilot else self._config.max_same_failure_retries
+            if (
+                max_field_stale <= self._config.max_same_failure_retries
+                and total_stale <= max_total_stale
+            ):
                 return {"next_route": "observe"}
             return {"last_error_code": code, "next_route": "stop_failed"}
 
@@ -1858,10 +3899,24 @@ class HybridLangGraphAgent:
         field_progress = dict(state["field_progress"])
         if field_progress.get(field_key) == "failed":
             field_progress.pop(field_key, None)
+        for ck in [k for k in self._ai_page_plans if k[0] == task.id]:
+            self._ai_page_plans.pop(ck, None)
+        for ck in [k for k in self._ai_page_queried if k[0] == task.id]:
+            self._ai_page_queried.discard(ck)
+        for ck in [k for k in self._ai_page_tail_queried if k[0] == task.id]:
+            self._ai_page_tail_queried.discard(ck)
+        for ck in [k for k in self._ai_page_audited if k[0] == task.id]:
+            self._ai_page_audited.discard(ck)
+        self._refresh_fill_context(task)
 
         # Upon resume, immediately re-observe the live page (08_Agent §4).
         # If the browser context was recreated (restart / browser closed), the page must be
         # navigated again first before re-observing.
+        resume_budget = (
+            max(int(state["action_budget"]), max(self._config.max_actions_per_page, 300))
+            if self._config.real_site_pilot
+            else state["action_budget"]
+        )
         return {
             "pending_request_id": None,
             "pending_field_key": None,
@@ -1872,6 +3927,7 @@ class HybridLangGraphAgent:
             "pending_interaction": None,
             "pending_sms_controls": None,
             "no_progress_count": 0,
+            "action_budget": resume_budget,
             "failure_counts": failure_counts,
             "field_progress": field_progress,
             "next_route": "initialize" if not state["navigated"] else "observe",
@@ -1990,6 +4046,7 @@ class HybridLangGraphAgent:
     ) -> ExecutionOutcome:
         """Invoke or resume the LangGraph workflow up to review, waiting_human, or terminal state."""
         task = self._store.get_task(task_id)
+        self._refresh_fill_context(task)
         if task.state == TaskState.QUEUED:
             task = self._store.claim_task(
                 task.id,
@@ -2000,7 +4057,7 @@ class HybridLangGraphAgent:
             return ExecutionOutcome(task=task)
 
         action_budget = (
-            max(self._config.max_actions_per_page, 200)
+            max(self._config.max_actions_per_page, 300)
             if self._config.real_site_pilot
             else self._config.max_actions_per_page
         )
@@ -2018,11 +4075,18 @@ class HybridLangGraphAgent:
         )
 
         if snapshot is not None and pending_interrupts:
+            resume_updates: dict[str, object] = {}
             if navigate_on_start:
                 # Fresh browser context (restart / browser was closed): mark the page as
                 # un-navigated so the resumed human node routes through initialize -> navigate
-                # before re-observing (07_DB §11 browser-closed recovery).
-                self._graph.update_state(lg_config, {"navigated": False})
+                # before re-observing (07_DB §11 browser-closed recovery), and replenish the
+                # per-run action budget since the entire form must be re-filled after reload.
+                resume_updates["navigated"] = False
+                resume_updates["action_budget"] = action_budget
+            elif self._config.real_site_pilot:
+                resume_updates["action_budget"] = action_budget
+            if resume_updates:
+                self._graph.update_state(lg_config, resume_updates)
             result = self._graph.invoke(
                 Command(resume=resume_payload or {"resumed": True}),
                 config=lg_config,
@@ -2070,6 +4134,7 @@ def make_langgraph_worker_runner(
     provider_resolver: Callable[[], BasePlannerProvider | None] | None = None,
     field_map_provider: Callable[[TaskRecord], dict[str, tuple[str, str]] | None] | None = None,
     fill_context_provider: Callable[[TaskRecord], ProfileFillContext | None] | None = None,
+    job_context_provider: Callable[[TaskRecord], dict[str, str]] | None = None,
     site_experience: SiteExperienceService | None = None,
     lease_owner: str = "worker-langgraph",
 ):
@@ -2095,6 +4160,9 @@ def make_langgraph_worker_runner(
             fill_context = (
                 fill_context_provider(task) if fill_context_provider is not None else None
             )
+            job_context = (
+                job_context_provider(task) if job_context_provider is not None else None
+            )
             agent = HybridLangGraphAgent(
                 store=store,
                 tools=ctx.tools,
@@ -2107,6 +4175,8 @@ def make_langgraph_worker_runner(
                 field_map=fmap,
                 fill_context=fill_context,
                 site_experience=site_experience,
+                job_context=job_context,
+                fill_context_refresher=fill_context_provider,
             )
             agents_by_task[task.id] = (ctx, agent)
         return agent.run_until_review_or_wait(

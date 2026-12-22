@@ -46,8 +46,18 @@ def normalize_apply_url(url: str, *, allow_loopback: bool = False) -> tuple[str,
         for k, v in parse_qsl(parsed.query, keep_blank_values=False)
         if k.lower() not in _TRACKING_PARAMS
     )
-    query_str = urlencode(kept_params)
     path = parsed.path or "/"
+    # Beisen/Zhiye embedded shell URLs (/custom/xq?hideAll=true&jobAdId=...) render blank when
+    # opened directly; rewrite them to the official same-origin /form application page.
+    if host.endswith(".zhiye.com") and "/custom/xq" in path.lower():
+        job_ad_id = next(
+            (v.strip() for k, v in kept_params if k.lower() == "jobadid" and v.strip()),
+            "",
+        )
+        if job_ad_id:
+            path = "/form"
+            kept_params = [("fromPage", "job"), ("jobAdId", job_ad_id)]
+    query_str = urlencode(kept_params)
     fragment = parsed.fragment
     if fragment and any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in fragment):
         raise PolicyDeniedError(

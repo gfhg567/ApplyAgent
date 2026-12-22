@@ -90,6 +90,11 @@ class ExpectedRevisionRequest(StrictModel):
     expected_revision: int = Field(ge=0)
 
 
+class VerifyTaskRequest(StrictModel):
+    expected_revision: int = Field(ge=0)
+    manual_outcome: Literal["succeeded", "failed"] | None = None
+
+
 class HumanAnswerRequest(StrictModel):
     request_id: str = Field(min_length=1, max_length=120)
     answer: str = Field(min_length=1, max_length=4000)
@@ -139,6 +144,20 @@ class DiscoverySearchRequest(StrictModel):
     city: str = Field(default="", max_length=40)
     source_ids: list[str] | None = Field(default=None, max_length=20)
     limit: int = Field(default=20, ge=1, le=200)
+
+
+class DiscoveryImportDocRequest(StrictModel):
+    url: str = Field(min_length=8, max_length=2048)
+    keyword: str = Field(default="", max_length=60)
+    city: str = Field(default="", max_length=40)
+    limit: int = Field(default=100, ge=1, le=300)
+
+
+class DiscoveryImportFileRequest(StrictModel):
+    file_path: str = Field(min_length=1, max_length=1024)
+    keyword: str = Field(default="", max_length=60)
+    city: str = Field(default="", max_length=40)
+    limit: int = Field(default=100, ge=1, le=300)
 
 
 class ChatMessageSendRequest(StrictModel):

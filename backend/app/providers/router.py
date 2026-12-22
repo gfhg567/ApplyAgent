@@ -57,6 +57,82 @@ class FallbackPlannerProvider:
                 return None
             return method(**kwargs)
 
+    def extract_resume_structured(self, **kwargs: object) -> dict[str, object] | None:
+        """LLM deep resume structuring with local-first / cloud-fallback semantics."""
+        try:
+            method = getattr(self._primary, "extract_resume_structured", None)
+            if not callable(method):
+                raise AttributeError("primary provider does not support extract_resume_structured")
+            result = method(**kwargs)
+            return dict(result) if isinstance(result, dict) else None
+        except PolicyDeniedError:
+            raise
+        except (ApplyAgentError, AttributeError):
+            if self._fallback is None:
+                return None
+            method = getattr(self._fallback, "extract_resume_structured", None)
+            if not callable(method):
+                return None
+            result = method(**kwargs)
+            return dict(result) if isinstance(result, dict) else None
+
+    def extract_facts_from_narrative(self, **kwargs: object) -> dict[str, object] | None:
+        """Natural-language narrative -> structured profile facts with local-first/cloud-fallback."""
+        try:
+            method = getattr(self._primary, "extract_facts_from_narrative", None)
+            if not callable(method):
+                raise AttributeError("primary provider does not support extract_facts_from_narrative")
+            result = method(**kwargs)
+            return dict(result) if isinstance(result, dict) else None
+        except PolicyDeniedError:
+            raise
+        except (ApplyAgentError, AttributeError):
+            if self._fallback is None:
+                return None
+            method = getattr(self._fallback, "extract_facts_from_narrative", None)
+            if not callable(method):
+                return None
+            result = method(**kwargs)
+            return dict(result) if isinstance(result, dict) else None
+
+    def audit_filled_form(self, **kwargs: object) -> list[dict[str, object]]:
+        """Post-fill AI form auditor with local-first/cloud-fallback semantics."""
+        try:
+            method = getattr(self._primary, "audit_filled_form", None)
+            if not callable(method):
+                raise AttributeError("primary provider does not support audit_filled_form")
+            result = method(**kwargs)
+            return list(result) if isinstance(result, list) else []
+        except PolicyDeniedError:
+            raise
+        except (ApplyAgentError, AttributeError):
+            if self._fallback is None:
+                return []
+            method = getattr(self._fallback, "audit_filled_form", None)
+            if not callable(method):
+                return []
+            result = method(**kwargs)
+            return list(result) if isinstance(result, list) else []
+
+    def map_form_fields(self, **kwargs: object) -> list[dict[str, object]]:
+        """Holistic AI form-field mapping with local-first / cloud-fallback semantics."""
+        try:
+            method = getattr(self._primary, "map_form_fields", None)
+            if not callable(method):
+                raise AttributeError("primary provider does not support map_form_fields")
+            result = method(**kwargs)
+            return list(result) if isinstance(result, list) else []
+        except PolicyDeniedError:
+            raise
+        except (ApplyAgentError, AttributeError):
+            if self._fallback is None:
+                return []
+            method = getattr(self._fallback, "map_form_fields", None)
+            if not callable(method):
+                return []
+            result = method(**kwargs)
+            return list(result) if isinstance(result, list) else []
+
     def suggest_missing_field(self, **kwargs: object) -> dict[str, object] | None:
         """Model-drafted missing-field follow-up with local-first/cloud-fallback semantics."""
         try:

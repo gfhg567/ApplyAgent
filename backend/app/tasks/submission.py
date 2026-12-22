@@ -23,12 +23,14 @@ class SubmissionController:
         review_manager: ReviewManager,
         submitter: IsolatedSubmitter,
         on_event_hook: Callable[[str, dict[str, object]], None] | None = None,
+        real_site_mode: bool = False,
     ) -> None:
         self._store = store
         self._observer = observer
         self._review_manager = review_manager
         self._submitter = submitter
         self._on_event_hook = on_event_hook
+        self._real_site_mode = real_site_mode
 
     def submit_approved_task(
         self,
@@ -99,22 +101,24 @@ class SubmissionController:
             return final_task
 
         if exec_res.outcome == "explicit_failure":
-            # Confirm absent from /applications before declaring verified_failure
-            found, receipt_id = self._submitter.check_applications_page(
-                applications_url_ref="url:applications",
-                expected_application_key=task.application_key,
-            )
-            if found:
-                _, final_task = self._store.finalize_submission_attempt(
-                    attempt_id=attempt.id,
-                    task_id=submitting_task.id,
-                    expected_task_revision=submitting_task.revision,
-                    attempt_status="verified_success",
-                    target_task_state=TaskState.SUCCEEDED,
-                    evidence={"receipt_id": receipt_id, "verified_via": "applications_list"},
-                    receipt_id=receipt_id,
+            # On real sites, inline form validation failure proves we are still on the form;
+            # never navigate away to a fake /applications URL (keep the filled form intact!).
+            if not self._real_site_mode:
+                found, receipt_id = self._submitter.check_applications_page(
+                    applications_url_ref="url:applications",
+                    expected_application_key=task.application_key,
                 )
-                return final_task
+                if found:
+                    _, final_task = self._store.finalize_submission_attempt(
+                        attempt_id=attempt.id,
+                        task_id=submitting_task.id,
+                        expected_task_revision=submitting_task.revision,
+                        attempt_status="verified_success",
+                        target_task_state=TaskState.SUCCEEDED,
+                        evidence={"receipt_id": receipt_id, "verified_via": "applications_list"},
+                        receipt_id=receipt_id,
+                    )
+                    return final_task
 
             _, failed_task = self._store.finalize_submission_attempt(
                 attempt_id=attempt.id,
@@ -142,8 +146,10 @@ class SubmissionController:
         *,
         task_id: str,
         applications_url_ref: str = "url:applications",
+        fallback_apply_url_ref: str | None = None,
+        real_site_mode: bool | None = None,
     ) -> TaskRecord:
-        """Independently verify a VERIFYING task via /applications list without resubmitting."""
+        """Independently verify a VERIFYING task without resubmitting."""
         task = self._store.get_task(task_id)
         if task.state != TaskState.VERIFYING:
             raise InvalidStateTransitionError(
@@ -155,9 +161,12 @@ class SubmissionController:
             raise InvalidStateTransitionError("No submission attempt found to verify")
         latest_attempt = attempts[-1]
 
+        use_real = self._real_site_mode if real_site_mode is None else real_site_mode
         found, receipt_id = self._submitter.check_applications_page(
             applications_url_ref=applications_url_ref,
             expected_application_key=task.application_key,
+            fallback_apply_url_ref=fallback_apply_url_ref or task.apply_url_ref,
+            real_site_mode=use_real,
         )
         if found and receipt_id:
             _, succeeded_task = self._store.finalize_submission_attempt(

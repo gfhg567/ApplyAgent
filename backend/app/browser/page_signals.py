@@ -27,7 +27,7 @@ _EXPAND_LABELS = {
     "loadmore",
     "more",
 }
-_ADD_ENTRY_RE = re.compile(r"(添加|新增|继续添加|add(?:another|entry|education|experience|item)?)", re.IGNORECASE)
+_ADD_ENTRY_RE = re.compile(r"(添加|新增|继续添加|增加|再加一条|add(?:another|entry|education|experience|item)?)", re.IGNORECASE)
 _ADD_ENTRY_EXCLUDE_RE = re.compile(
     r"(删除|移除|取消|提交|保存|清空|附件|上传|简历|remove|delete|submit|save|cancel|upload|resume)",
     re.IGNORECASE,
@@ -127,11 +127,17 @@ def find_expand_control(obs: PageObservation) -> ObservedElement | None:
     return None
 
 
-def find_add_entry_control(obs: PageObservation) -> ObservedElement | None:
+def find_all_add_entry_controls(obs: PageObservation) -> list[ObservedElement]:
+    out: list[ObservedElement] = []
     for el in obs.elements:
         if el.role not in ("button", "link") or not _is_safe_form_control(el):
             continue
         if not is_safe_add_entry_label(el.label):
             continue
-        return el
-    return None
+        out.append(el)
+    return out
+
+
+def find_add_entry_control(obs: PageObservation) -> ObservedElement | None:
+    found = find_all_add_entry_controls(obs)
+    return found[0] if found else None

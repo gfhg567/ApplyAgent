@@ -53,6 +53,7 @@ FIELD_LABELS_ZH: dict[str, str] = {
     "degree": "最高学历",
     "academic_degree": "最高学位",
     "study_form": "学习形式",
+    "start_date": "开始时间",
     "graduation_date": "毕业时间",
     "work_experience": "实习/工作经历",
     "project_experience": "项目经历",
@@ -79,6 +80,7 @@ _CLICK_INTENT_LABELS = {
     "prev_step": "上一步",
     "open_dropdown": "下拉选项",
     "add_entry": "添加经历条目",
+    "remove_entry": "删除空白条目",
     "expand_section": "展开更多",
     "save_draft": "保存草稿",
     "navigate_tab": "切换标签",
@@ -147,9 +149,30 @@ def _describe_action(payload: dict[str, Any]) -> tuple[str, str]:
         if reason:
             text = f"{text}（{reason}）"
         return text[:160], "key"
+    if operation == "ai_fill":
+        label = _str(payload, "field_label") or _field_label_from_key(action_key) or "字段"
+        reason = _str(payload, "reason")
+        text = f"AI 智能填写：{label}"
+        if reason:
+            text = f"{text}（{reason}）"
+        return text[:160], "key"
     if operation == "ai_question":
         label = _str(payload, "field_label") or _field_label_from_key(action_key) or "字段"
         return f"AI 正在组织追问：{label}", "key"
+    if operation == "ai_audit_fix":
+        label = _str(payload, "field_label") or _field_label_from_key(action_key) or "字段"
+        reason = _str(payload, "reason")
+        text = f"AI 复核修正：{label}" + (f"（{reason}）" if reason else "")
+        return text[:160], "warn"
+    if operation == "ai_audit_ok":
+        count = _str(payload, "summary") or "整页已填项"
+        return f"AI 全页复核通过（{count}）", "ok"
+    if operation == "ai_memory":
+        summary = _str(payload, "summary") or "已记住你的补充经历与偏好"
+        return f"已永久记住：{summary}"[:160], "ok"
+    if operation == "verify":
+        summary = _str(payload, "summary") or "已打开原岗位页面供你核对投递状态"
+        return summary[:160], "err" if failed else "ok"
     if operation == "navigate":
         label = "招聘页面"
         if intent:

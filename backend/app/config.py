@@ -147,7 +147,7 @@ class AppConfig(BaseModel):
         return frozenset(self.real_site_allowed_origins) | frozenset(self.real_site_resource_origins)
 
     # Step 2 task pool: concurrent tasks sharing one visible browser window (tabs).
-    max_concurrent_tasks: int = Field(default=2, ge=1, le=8)
+    max_concurrent_tasks: int = Field(default=4, ge=1, le=8)
 
     # Job discovery (找工作): read-only multi-source job search.
     # Mock sources are injected only in local-mock/demo mode and restricted to loopback.

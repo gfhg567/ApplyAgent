@@ -98,7 +98,14 @@ _EDU_FIELD_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("degree", _label_pattern(r"最高学历|学历|Degree")),
     ("academic_degree", _label_pattern(r"所获学位|最高学位|学位|Academic\s*Degree")),
     ("study_form", _label_pattern(r"学习形式|培养方式|Study\s*Form")),
-    ("graduation_date", _label_pattern(r"毕业时间|毕业年月|Graduation\s*Date")),
+    (
+        "start_date",
+        _label_pattern(r"开始时间|起始时间|入学时间|入学年月|开始年月|就读起始时间|Start\s*Date"),
+    ),
+    (
+        "graduation_date",
+        _label_pattern(r"毕业时间|毕业年月|毕业日期|结束时间|结束年月|Graduation\s*Date|End\s*Date"),
+    ),
 ]
 
 _EXP_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -111,11 +118,50 @@ _EMAIL_FALLBACK_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}
 _PHONE_FALLBACK_RE = re.compile(
     r"(?<!\d)(?:\+?86[-\s]?)?(1[3-9]\d)[-\s]?(\d{4})[-\s]?(\d{4})(?!\d)"
 )
+_ID_NUMBER_FALLBACK_RE = re.compile(
+    r"(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)"
+)
+
+
+def scrub_sensitive_resume_text(text: str) -> str:
+    """Scrub raw mobile phone numbers and 18-digit ID numbers from extracted resume text."""
+    cleaned = _PHONE_FALLBACK_RE.sub("[REDACTED:PHONE]", text or "")
+    cleaned = _ID_NUMBER_FALLBACK_RE.sub("[REDACTED:ID]", cleaned)
+    return cleaned
+
+
+def extract_pdf_resume_text(pdf_bytes: bytes, *, max_chars: int = 6000) -> str:
+    """Extract normalized plain text from a PDF resume with phone/ID identifiers scrubbed."""
+    try:
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    except Exception:
+        return ""
+    try:
+        lines: list[str] = []
+        for idx in range(len(doc)):
+            raw = doc[idx].get_text("text") or ""
+            for ln in raw.splitlines():
+                cleaned = re.sub(r"\s+", " ", ln).strip()
+                if cleaned:
+                    lines.append(scrub_sensitive_resume_text(cleaned))
+    finally:
+        doc.close()
+    joined = "\n".join(lines).strip()
+    return joined[: max(500, max_chars)]
 _DATE_RANGE_RE = re.compile(
     r"((?:19|20)?\d{2})\s*[./年\-]\s*(\d{1,2})\s*月?\s*"
     r"[-–—~～至到]+\s*"
     r"((?:19|20)?\d{2})\s*[./年\-]\s*(\d{1,2})\s*月?"
 )
+# Open-ended ranges such as "2025.09 —至今" / "2023.03-present". Only the start month is
+# extracted; the end is intentionally left unknown (never fabricate a graduation date).
+_OPEN_DATE_RANGE_RE = re.compile(
+    r"((?:19|20)?\d{2})\s*[./年\-]\s*(\d{1,2})\s*月?\s*"
+    r"[-–—~～至到]+\s*"
+    r"(?:至今|现在|目前|今|在读中?|present|now|current)",
+    re.IGNORECASE,
+)
+_OPEN_END_TOKEN_RE = re.compile(r"^(?:至今|现在|目前|今|在读中?|present|now|current)$", re.IGNORECASE)
 _SINGLE_DATE_RE = re.compile(r"((?:19|20)\d{2})\s*[./年\-]\s*(\d{1,2})\s*月?")
 _SCHOOL_RE = re.compile(
     r"(?:毕业于|就读于)?([\u4e00-\u9fa5·]{2,20}?(?:大学|学院|学校)|"
@@ -325,16 +371,22 @@ def _parse_education_line(line: str) -> dict[str, str]:
     if not raw:
         return {}
     parsed: dict[str, str] = {}
-    date_match = _DATE_RANGE_RE.search(raw)
     remainder = raw
+    date_match = _DATE_RANGE_RE.search(raw)
     if date_match:
         remainder = remainder.replace(date_match.group(0), " ", 1)
+        parsed["start_date"] = _normalize_month(date_match.group(1), date_match.group(2))
         parsed["graduation_date"] = _normalize_month(date_match.group(3), date_match.group(4))
-    elif "毕业" in raw:
-        single = _SINGLE_DATE_RE.search(raw)
-        if single:
-            remainder = remainder.replace(single.group(0), " ", 1)
-            parsed["graduation_date"] = _normalize_month(single.group(1), single.group(2))
+    else:
+        open_match = _OPEN_DATE_RANGE_RE.search(raw)
+        if open_match:
+            remainder = remainder.replace(open_match.group(0), " ", 1)
+            parsed["start_date"] = _normalize_month(open_match.group(1), open_match.group(2))
+        elif "毕业" in raw:
+            single = _SINGLE_DATE_RE.search(raw)
+            if single:
+                remainder = remainder.replace(single.group(0), " ", 1)
+                parsed["graduation_date"] = _normalize_month(single.group(1), single.group(2))
 
     school_match = _SCHOOL_RE.search(remainder)
     if school_match:
@@ -352,13 +404,76 @@ def _parse_education_line(line: str) -> dict[str, str]:
         parsed["study_form"] = study_form_match.group(1)
         remainder = remainder.replace(study_form_match.group(0), " ", 1)
 
+    # Date-only lines (e.g. "2025.09 —至今") must never produce a bogus major.
     cleaned = _GPA_RE.sub(" ", remainder)
     tokens = [tok.strip(" ,，;；:：()（）[]【】-–—") for tok in re.split(r"\s+", cleaned)]
-    tokens = [tok for tok in tokens if len(tok) >= 2 and not re.fullmatch(r"[\d.\-]+", tok)]
+    tokens = [
+        tok
+        for tok in tokens
+        if len(tok) >= 2
+        and not re.fullmatch(r"[\d.\-]+", tok)
+        and not _OPEN_END_TOKEN_RE.match(tok)
+        and re.search(r"[\u4e00-\u9fa5A-Za-z]{2,}", tok)
+    ]
     if tokens:
         hinted = next((tok for tok in tokens if _MAJOR_HINT_RE.search(tok)), None)
         parsed["major"] = hinted or tokens[0]
     return parsed
+
+
+def _line_has_date_range(line: str) -> bool:
+    stripped = line.strip()
+    return bool(_DATE_RANGE_RE.search(stripped) or _OPEN_DATE_RANGE_RE.search(stripped))
+
+
+def _is_date_only_line(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if _DATE_RANGE_RE.fullmatch(stripped) or _OPEN_DATE_RANGE_RE.fullmatch(stripped):
+        return True
+    without_dates = _OPEN_DATE_RANGE_RE.sub(" ", stripped)
+    without_dates = _DATE_RANGE_RE.sub(" ", without_dates)
+    without_dates = _SINGLE_DATE_RE.sub(" ", without_dates)
+    leftover = re.sub(r"[\s,，;；|｜/\\()（）\[\]【】\-–—~～至到年月日.]+", "", without_dates)
+    return not leftover
+
+
+def _looks_like_entry_title(line: str) -> bool:
+    raw = line.strip()
+    if not raw or len(raw) > 36 or _line_has_date_range(raw):
+        return False
+    if raw[0] in "•·*-–—":
+        return False
+    if re.search(r"[。；;，,]", raw):
+        return False
+    return bool(re.search(r"[\u4e00-\u9fa5A-Za-z]{2,}", raw))
+
+
+_RESUME_DEFERRAL_PHRASES = (
+    "简历上有",
+    "简历里有",
+    "简历中有",
+    "简历上写",
+    "简历写了",
+    "看简历",
+    "见简历",
+    "详见简历",
+    "以简历为准",
+    "按简历",
+)
+
+
+def is_resume_deferral_answer(value: str) -> bool:
+    """Detect meta answers like '简历上有，你自己看' that defer to the resume instead of giving a value."""
+    text = re.sub(r"[\s，,。.!！、;；:：~～]+", "", value or "")
+    if not text or len(text) > 24:
+        return False
+    if any(phrase in text for phrase in _RESUME_DEFERRAL_PHRASES):
+        return True
+    if any(phrase in text for phrase in ("你自己看", "自己看", "你自己找", "自己找", "你自己查", "自己查")):
+        return True
+    return any(phrase in text for phrase in ("上面有", "上面写")) and "简历" in text
 
 
 def _flush_section(state: _ParseState) -> None:
@@ -409,12 +524,40 @@ def _flush_section(state: _ParseState) -> None:
     entries: list[list[str]] = []
     current: list[str] = []
     for ln in lines:
-        if current and _DATE_RANGE_RE.match(ln.strip()):
-            entries.append(current)
-            current = []
+        if _line_has_date_range(ln) and any(_line_has_date_range(x) for x in current):
+            # A second date range marks the next entry. If the previous line looks like the
+            # next entry's title, carry it over instead of leaving it in the previous block.
+            carry: str | None = None
+            if current and _looks_like_entry_title(current[-1]):
+                carry = current.pop()
+            if current:
+                entries.append(current)
+            current = [carry, ln] if carry else [ln]
+            continue
         current.append(ln)
     if current:
         entries.append(current)
+    # Date-only blocks belong to the adjacent experience entry (title/description), not a
+    # standalone project/work item of their own.
+    merged: list[list[str]] = []
+    pending_dates: list[str] = []
+    for entry in entries:
+        if all(_is_date_only_line(ln) for ln in entry):
+            if merged and not any(_line_has_date_range(ln) for ln in merged[-1]):
+                merged[-1].extend(entry)
+            else:
+                pending_dates.extend(entry)
+            continue
+        if pending_dates:
+            entry = pending_dates + entry
+            pending_dates = []
+        merged.append(entry)
+    if pending_dates:
+        if merged:
+            merged[-1].extend(pending_dates)
+        else:
+            merged.append(pending_dates)
+    entries = merged
     for entry in entries or [lines]:
         value = "\n".join(entry).strip()[:800]
         if not value:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -24,6 +25,8 @@ from backend.app.domain.models import (
     SensitivityLevel,
 )
 from backend.app.policy.gateway import SUBMIT_TEXT_PATTERN, canonical_origin
+import re
+from backend.app.memory.resume_parser import scrub_sensitive_resume_text
 from backend.app.policy.redaction import RedactionGuard, sha256_text
 
 _SECRET_FIELD_NAMES = {"id_number", "idcard", "identity", "password", "passwd", "ssn"}
@@ -56,7 +59,7 @@ _EXTRACT_JS = r"""
 
   const RADIO_GROUP_SEL = '.phoenix-radio-group, .ant-radio-group, .el-radio-group, .arco-radio-group, .ivu-radio-group, [role="radiogroup"], [class*="radio-group"], [class*="radioGroup"]';
   const RADIO_OPTION_SEL = '.phoenix-radio, .ant-radio-wrapper, .el-radio, .arco-radio, .ivu-radio-wrapper, [role="radio"], label';
-  const SELECT_ROOT_SEL = '.phoenix-select, .ant-select, .el-select, .arco-select, .ivu-select';
+  const SELECT_ROOT_SEL = '.phoenix-select, .ant-select, .el-select, .arco-select, .ivu-select, .ant-picker, .el-date-editor, .arco-picker';
   const FORM_ITEM_SEL = '.form-item, .ant-form-item, .el-form-item, .arco-form-item, .ivu-form-item, .form-item__content, .field, .field-item, .question-item, .form-group';
   const LABEL_SEL = '.form-item__title .form-item__text, .form-item__text, .ant-form-item-label label, .ant-form-item-label, .el-form-item__label, .arco-form-item-label, .ivu-form-item-label, legend, .form-label, .field-label, .question-title, .question-label';
   const ERROR_SEL = '.field-error, .ant-form-item-explain-error, .el-form-item__error, .arco-form-item-message, .ivu-form-item-error-tip, [role="alert"]';
@@ -152,21 +155,92 @@ _EXTRACT_JS = r"""
   }
 
   const SECTION_KEYWORDS = [
-    '家庭成员', '家庭主要成员', '主要家庭成员', '家庭成员信息', '亲属', '社会关系',
+    '家庭成员', '家庭主要成员', '主要家庭成员', '家庭成员信息', '亲属关系', '社会关系',
     '教育经历', '教育背景', '学历信息', '教育信息',
-    '实习经历', '工作经历', '职业经历', '工作经验',
+    '实习经历', '工作经历', '职业经历', '工作经验', '实习背景', '工作背景',
     '项目经历', '项目经验', '科研经历',
-    '获奖情况', '获奖经历', '荣誉奖项', '获奖记录',
+    '校园经历', '校内经历', '在校经历', '学生工作', '学生干部', '校园活动',
+    '社团经历', '社团活动', '在校职务', '校内职务', '社会实践', '志愿服务', '实践经历', '组织经历',
+    '学术成果', '科研成果', '论文', '专利', '竞赛经历', '竞赛获奖',
+    '获奖情况', '获奖经历', '荣誉奖项', '获奖记录', '荣誉奖励', '奖学金',
+    '语言能力', '语言水平', '外语能力', '外语水平', '专业技能', '技能特长', '个人特长', '自我评价',
+    '基本信息', '个人信息', '求职意向', '其他信息',
     '成绩单', '成绩表', '证书', '资格证书', '作品集', '其他附件', '补充材料'
   ];
+  const FORM_CONTROL_DESCENDANT_SEL =
+    'input, select, textarea, [role="radiogroup"], [role="combobox"], ' +
+    '.form-item, [class*="form-item"], [class*="radio-group"], [class*="radioGroup"], ' +
+    '[class*="phoenix-select"], [class*="phoenix-radio"]';
   function normalizeHint(text) {
-    const cleaned = (text || '').replace(/\s+/g, ' ').trim();
-    if (!cleaned || cleaned.length > 30) return '';
+    const cleaned = (text || '').replace(/\s+/g, ' ').replace(/^[\*\s]+/, '').trim();
+    if (!cleaned || cleaned.length > 36) return '';
+    if (/^(是否|有无|请填写|请选择|请输入)/.test(cleaned) || /[？?]/.test(cleaned)) return '';
     return SECTION_KEYWORDS.some(k => cleaned.includes(k)) ? cleaned : '';
   }
+  function normalizeGenericHeading(text) {
+    const cleaned = (text || '').replace(/\s+/g, ' ').replace(/^[\*\s]+/, '').trim();
+    if (!cleaned || cleaned.length < 2 || cleaned.length > 18) return '';
+    if (/^(是否|有无|请填写|请选择|请输入|添加|新增|删除|保存|提交)/.test(cleaned)) return '';
+    if (/[？?:：,，。]/.test(cleaned)) return '';
+    return cleaned;
+  }
+  const NAV_ANCESTOR_SEL =
+    'nav, aside, footer, [role="navigation"], [role="tablist"], [role="menu"], ' +
+    '[class*="anchor"], [class*="sidebar"], [class*="aside"], [class*="toc"], ' +
+    '[class*="nav-"], [class*="navbar"], [class*="menu"], [class*="step"], #apply-agent-panel-root';
+
+  // Pre-collect visible form section headings with their true document Y coordinate so deeply
+  // nested SPA controls (e.g. Beisen/Moka/Feishu wrappers 15-30 divs deep) and clickable
+  // "+ 添加" spans/divs ALWAYS inherit the right section regardless of DOM nesting depth.
+  const sectionHeadings = [];
+  {
+    const headingCandidates = [];
+    const candNodes = Array.from(
+      document.querySelectorAll(
+        'h1, h2, h3, h4, h5, legend, caption, [class*="title"], [class*="Title"], ' +
+        '[class*="heading"], [class*="header"], [class*="section"], div, span, p'
+      )
+    );
+    for (const h of candNodes) {
+      if (h.closest && (h.closest(NAV_ANCESTOR_SEL) || h.closest(FORM_ITEM_SEL))) continue;
+      if (h.matches && h.matches('.form-item__title, [class*="form-item__title"], [class*="form-item__label"]')) continue;
+      if (h.querySelector && h.querySelector(FORM_CONTROL_DESCENDANT_SEL)) continue;
+      const raw = h.textContent || '';
+      if (!raw || raw.length > 48) continue;
+      const hit = normalizeHint(raw);
+      if (!hit) continue;
+      if (Array.from(h.children).some(ch => normalizeHint(ch.textContent || '') === hit)) continue;
+      if (!isVisible(h)) continue;
+      let fixedAnc = false;
+      for (let p = h, d = 0; p && d < 7; d += 1, p = p.parentElement) {
+        const ps = window.getComputedStyle(p);
+        if (ps && ps.position === 'fixed') { fixedAnc = true; break; }
+      }
+      if (fixedAnc) continue;
+      const rect = h.getBoundingClientRect();
+      if (rect.height <= 0 || rect.width <= 0) continue;
+      headingCandidates.push({
+        el: h,
+        text: hit,
+        top: rect.top + window.scrollY,
+        left: rect.left + window.scrollX,
+      });
+    }
+    for (const cand of headingCandidates) {
+      // Ignore horizontal tab bars where 3+ distinct section keywords sit on the exact same row
+      const sameRow = headingCandidates.filter(other => Math.abs(other.top - cand.top) <= 6);
+      if (sameRow.length >= 3) continue;
+      if (sectionHeadings.some(ex => ex.text === cand.text && Math.abs(ex.top - cand.top) <= 12)) continue;
+      sectionHeadings.push(cand);
+    }
+    sectionHeadings.sort((a, b) => a.top - b.top);
+  }
+
   function findSectionHint(el) {
+    const ownFormItem = el.closest && el.closest(FORM_ITEM_SEL);
     let node = el.parentElement;
-    for (let depth = 0; node && depth < 8; depth += 1, node = node.parentElement) {
+    let genericFallback = '';
+    for (let depth = 0; node && depth < 24; depth += 1, node = node.parentElement) {
       if (node === document.body || node === document.documentElement) break;
       const attrHit = normalizeHint(
         [node.getAttribute && node.getAttribute('data-title'), node.getAttribute && node.getAttribute('aria-label')]
@@ -174,17 +248,35 @@ _EXTRACT_JS = r"""
           .join(' ')
       );
       if (attrHit) return attrHit;
-      if (node.previousElementSibling) {
-        const prevHit = normalizeHint(node.previousElementSibling.innerText || node.previousElementSibling.textContent || '');
+      let prev = node.previousElementSibling;
+      for (let sib = 0; prev && sib < 5; sib += 1, prev = prev.previousElementSibling) {
+        if (prev.matches && prev.matches(FORM_CONTROL_DESCENDANT_SEL)) continue;
+        if (prev.querySelector && prev.querySelector(FORM_CONTROL_DESCENDANT_SEL)) continue;
+        const prevText = prev.innerText || prev.textContent || '';
+        const prevHit = normalizeHint(prevText);
         if (prevHit) return prevHit;
+        if (!genericFallback && prev.matches && prev.matches('h1, h2, h3, h4, legend, [class*="title"], [class*="Title"], [class*="heading"], [class*="header"]')) {
+          genericFallback = normalizeGenericHeading(prevText);
+        }
       }
-      if (node.querySelectorAll) {
+      if (node.querySelectorAll && node !== ownFormItem) {
         const headings = node.querySelectorAll(
-          ':scope > legend, :scope > caption, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > .form-item__title, :scope > .section-title, :scope > .card-title, :scope > .panel-title'
+          ':scope > legend, :scope > caption, :scope > h1, :scope > h2, :scope > h3, :scope > h4, ' +
+          ':scope > .section-title, :scope > .block-title, :scope > .card-title, :scope > .panel-title, ' +
+          ':scope > [class*="title"], :scope > [class*="Title"], :scope > [class*="header"], :scope > [class*="heading"], ' +
+          ':scope > div > h1, :scope > div > h2, :scope > div > h3, :scope > div > h4, ' +
+          ':scope > div > [class*="title"], :scope > div > [class*="Title"], :scope > div > [class*="heading"]'
         );
-        for (const heading of Array.from(headings).slice(0, 4)) {
-          const hit = normalizeHint(heading.innerText || heading.textContent || '');
+        for (const heading of Array.from(headings).slice(0, 6)) {
+          if (ownFormItem && ownFormItem.contains(heading)) continue;
+          if (heading.matches && heading.matches('.form-item__title, [class*="form-item__title"]')) continue;
+          if (heading.querySelector && heading.querySelector(FORM_CONTROL_DESCENDANT_SEL)) continue;
+          const hText = heading.innerText || heading.textContent || '';
+          const hit = normalizeHint(hText);
           if (hit) return hit;
+          if (!genericFallback) {
+            genericFallback = normalizeGenericHeading(hText);
+          }
         }
       }
       if (node.tagName === 'TABLE' && node.caption) {
@@ -192,27 +284,74 @@ _EXTRACT_JS = r"""
         if (captionHit) return captionHit;
       }
     }
-    return '';
+    // Universal visual Y-coordinate fallback: immune to arbitrary framework div nesting.
+    if (sectionHeadings.length > 0 && isVisible(el)) {
+      const elTop = el.getBoundingClientRect().top + window.scrollY;
+      let bestHeading = null;
+      for (const h of sectionHeadings) {
+        if (h.top <= elTop + 12) {
+          bestHeading = h;
+        } else {
+          break;
+        }
+      }
+      if (bestHeading) return bestHeading.text;
+    }
+    return genericFallback;
   }
 
-  // Some portals render clickable actions as plain spans/divs (e.g. Beisen "获取验证码").
-  // Include short, leaf-like clickable send-code controls so they can be observed as buttons.
+  // Universal discovery of non-native clickable controls (spans, divs, href-less anchors) used by
+  // modern React/Vue ATS frameworks (Beisen Phoenix, Moka, Feishu, AntD, Element UI) for
+  // "+ 添加", "添加教育经历", "展开更多", "下一步", and "获取验证码".
   const SEND_CODE_TEXT_RE = /^(获取验证码|发送验证码|重新发送|重新获取|获取短信验证码|发送短信|发送动态码|获取动态码|获取邮箱验证码|发送邮箱验证码|获取语音验证码)(\s*[（(]?\s*\d+\s*[sS秒]?\s*[)）]?)?$/;
-  for (const el of Array.from(document.querySelectorAll('span, div, label, strong, a'))) {
+  const ADD_OR_AUX_TEXT_RE = /^[+＋•·\s]*(添加|新增|继续添加|增加|再加一条|展开|展开更多|展开全部|查看更多|显示更多|add(\s+(another|entry|education|experience|item|more))?|show\s*more)[\u4e00-\u9fffa-zA-Z0-9\s/（）()]{0,14}$/i;
+  const REMOVE_ENTRY_TEXT_RE = /^(删除|移除|删除该条|删除本条|删除此项|删除此段|remove|delete)$/i;
+  const AUX_EXCLUDE_RE = /(取消|提交|保存|清空|附件|上传|简历|下载|登录|注册|搜索|submit|save|cancel|upload|resume|download|login|search)/i;
+  const nodeSet = new Set(nodes);
+  const extraCandidates = [];
+  for (const el of Array.from(document.querySelectorAll('span, div, label, strong, a, p'))) {
+    if (nodeSet.has(el)) continue;
     if (el.tagName === 'A' && el.hasAttribute('href')) continue;
+    if (el.closest && el.closest('#apply-agent-panel-root')) continue;
+    if (el.querySelector && el.querySelector('button, a[href], input, select, textarea')) continue;
     const rawText = el.textContent || '';
-    if (!rawText || rawText.length > 80) continue;
+    if (!rawText || rawText.length > 60) continue;
     const text = rawText.replace(/\s+/g, ' ').trim();
-    if (!text || text.length > 24 || !SEND_CODE_TEXT_RE.test(text)) continue;
+    if (!text || text.length > 24) continue;
+    const isSendCode = SEND_CODE_TEXT_RE.test(text);
+    const isRemoveEntry = !isSendCode && REMOVE_ENTRY_TEXT_RE.test(text) && !(el.closest && el.closest(NAV_ANCESTOR_SEL));
+    const isAddOrAux = !isSendCode && !isRemoveEntry && ADD_OR_AUX_TEXT_RE.test(text) && !AUX_EXCLUDE_RE.test(text);
+    if (!isSendCode && !isAddOrAux && !isRemoveEntry) continue;
     if (Array.from(el.children).some(child => (child.textContent || '').replace(/\s+/g, ' ').trim() === text)) continue;
     const style = window.getComputedStyle(el);
     if (!style || style.display === 'none' || style.visibility === 'hidden') continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
     const roleAttr = (el.getAttribute('role') || '').toLowerCase();
-    const clickable = style.cursor === 'pointer' || roleAttr === 'button' || el.hasAttribute('onclick');
+    const cls = typeof el.className === 'string' ? el.className : '';
+    const clickable = (
+      style.cursor === 'pointer' ||
+      roleAttr === 'button' ||
+      el.hasAttribute('onclick') ||
+      el.tagName === 'A' ||
+      ((isAddOrAux || isRemoveEntry) && /(^|[-_\s])(btn|button|add|plus|del|delete|remove|action|link|expand)([-_\s]|$)/i.test(cls))
+    );
     if (!clickable) continue;
-    if (el.closest && el.closest('#apply-agent-panel-root')) continue;
-    extraClickable.add(el);
-    nodes.push(el);
+    extraCandidates.push(el);
+  }
+  // Keep only the innermost matching clickable element when nested (e.g. div.add-btn > span)
+  for (const cand of extraCandidates) {
+    if (extraCandidates.some(other => other !== cand && cand.contains(other))) continue;
+    extraClickable.add(cand);
+    nodes.push(cand);
+  }
+  // Keep all observed elements in true top-to-bottom DOM order
+  if (extraClickable.size > 0) {
+    nodes.sort((a, b) => {
+      if (a === b) return 0;
+      const pos = a.compareDocumentPosition(b);
+      return (pos & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1;
+    });
   }
 
   const elements = [];
@@ -296,6 +435,27 @@ _EXTRACT_JS = r"""
       if (el.files && el.files.length > 0) {
         filled = true;
         uploadedFilename = el.files[0].name;
+      } else {
+        // Modern SPA uploaders (Beisen Phoenix / AntD / Element UI) often clear el.value after
+        // XHR upload and render the uploaded filename pill or preview thumbnail inside formItem.
+        const container = el.closest && (el.closest(FORM_ITEM_SEL) || el.parentElement);
+        if (container) {
+          const pill = container.querySelector(
+            '.ant-upload-list-item-name, .el-upload-list__item-name, [class*="upload"][class*="name"], [class*="file-name"], [class*="fileName"], a[href*=".pdf"], a[href*=".doc"]'
+          );
+          const pillText = pill ? normText(pill) : '';
+          if (pillText && /\.(pdf|docx?|png|jpe?g|webp)$/i.test(pillText)) {
+            filled = true;
+            uploadedFilename = pillText.slice(0, 120);
+          } else {
+            const containerText = normText(container);
+            const fileMatch = containerText.match(/[^\s/\\:：]{1,60}\.(pdf|docx?|png|jpe?g|webp)\b/i);
+            if (fileMatch) {
+              filled = true;
+              uploadedFilename = fileMatch[0].slice(0, 120);
+            }
+          }
+        }
       }
     } else if (isRadioGroup) {
       const selectedOption = options.find(opt => opt.selected);
@@ -448,7 +608,16 @@ _EXTRACT_JS = r"""
 """
 
 
-def _infer_sensitivity(name_attr: str | None, sensitivity_attr: str, input_type: str | None) -> SensitivityLevel:
+_SECRET_LABEL_RE = re.compile(r"(身份证|证件号|护照号|银行卡|密码|password|id\s*number|ssn)", re.IGNORECASE)
+_PRIVATE_LABEL_RE = re.compile(r"(手机号|手机号码|联系电话|电话|手机|微信号|微信|紧急联系|phone|mobile|wechat)", re.IGNORECASE)
+
+
+def _infer_sensitivity(
+    name_attr: str | None,
+    sensitivity_attr: str,
+    input_type: str | None,
+    label: str | None = None,
+) -> SensitivityLevel:
     if sensitivity_attr == "secret" or (input_type or "").lower() == "password":
         return SensitivityLevel.SECRET
     if sensitivity_attr == "private":
@@ -458,6 +627,12 @@ def _infer_sensitivity(name_attr: str | None, sensitivity_attr: str, input_type:
         return SensitivityLevel.SECRET
     if name_l in _PRIVATE_FIELD_NAMES:
         return SensitivityLevel.PRIVATE
+    lbl = (label or "").strip()
+    if lbl:
+        if _SECRET_LABEL_RE.search(lbl):
+            return SensitivityLevel.SECRET
+        if _PRIVATE_LABEL_RE.search(lbl):
+            return SensitivityLevel.PRIVATE
     return SensitivityLevel.PUBLIC
 
 
@@ -550,6 +725,7 @@ class PageObserver:
         self._session = session
         self._redaction = redaction
         self._counter = 0
+        self._session_nonce = uuid.uuid4().hex[:6]
         self._current_obs: PageObservation | None = None
         # Internal maps scoped to current observation_id (never leaked to external callers)
         self._option_raw_values: dict[tuple[str, str], str] = {}
@@ -659,7 +835,7 @@ class PageObserver:
         self._element_frames = frame_map
 
         self._counter += 1
-        obs_id = f"obs_{self._counter}"
+        obs_id = f"obs_{self._session_nonce}_{self._counter}"
 
         parsed = urlsplit(raw["url"])
         origin = (
@@ -695,7 +871,7 @@ class PageObserver:
         for idx, item in enumerate(raw["elements"], start=1):
             el_id = f"e{idx}"
             sensitivity = _infer_sensitivity(
-                item["name_attr"], item["sensitivity_attr"], item["input_type"]
+                item["name_attr"], item["sensitivity_attr"], item["input_type"], item.get("label")
             )
             element_sensitivity[el_id] = sensitivity
 
@@ -707,7 +883,9 @@ class PageObserver:
                 val_hash = sha256_text(raw_val) if raw_val else None
                 preview = (
                     self._redaction.sanitize_text(
-                        self._redaction.mask_value(raw_val, sensitivity)
+                        scrub_sensitive_resume_text(
+                            self._redaction.mask_value(raw_val, sensitivity)
+                        )
                     )
                     if raw_val
                     else None

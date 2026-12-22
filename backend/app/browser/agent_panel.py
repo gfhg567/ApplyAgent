@@ -468,7 +468,7 @@ class TaskPanelBridge:
                 return {"ok": False, "error": exc.safe_message}
             except Exception:
                 return {"ok": False, "error": "AI 暂时不可用，请稍后重试"}
-        if action in ("continue_takeover", "answer", "submit_code", "send_code"):
+        if action in ("continue_takeover", "answer", "submit_code", "send_code", "pause", "resume", "retry"):
             if self._handle_action is None:
                 return {"ok": False, "error": "当前任务不支持该操作"}
             try:
@@ -537,7 +537,18 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     .send { border: none; border-radius: 7px; background: #2563eb; color: #fff; font-size: 12px; padding: 5px 12px; cursor: pointer; flex: none; }
     .send:disabled { background: #bfdbfe; cursor: default; }
     .err { color: #b91c1c; font-size: 11px; }
-    .toggle { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; cursor: pointer; background: #18181b; color: #fff; border: none; font: inherit; font-size: 11px; writing-mode: vertical-rl; letter-spacing: 2px; border-radius: 10px 0 0 10px; }
+    .toggle { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; gap: 4px; cursor: pointer; background: #18181b; color: #fff; border: none; font: inherit; font-size: 11.5px; font-weight: 600; writing-mode: vertical-rl; letter-spacing: 2px; border-radius: 10px 0 0 10px; box-shadow: -3px 2px 12px rgba(0,0,0,0.18); }
+    .toggle.alert { background: #d97706; }
+    .toggle.ok { background: #15803d; }
+    .toggle.err { background: #dc2626; }
+    .meta-row { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+    .pool-pill { font-size: 10.5px; color: #52525b; background: #f4f4f5; border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+    .ctrl-btn { border: 1px solid #d4d4d8; background: #fff; color: #27272a; border-radius: 6px; font-size: 11px; padding: 1px 8px; cursor: pointer; }
+    .ctrl-btn:hover { border-color: #2563eb; color: #2563eb; }
+    .ctrl-btn:disabled { opacity: 0.5; cursor: default; }
+    .banner { display: none; margin: 8px 10px 0; padding: 9px 10px; border-radius: 9px; font-size: 12px; line-height: 1.55; flex-direction: column; gap: 6px; flex: none; }
+    .banner.review { display: flex; background: #f0fdf4; border: 1px solid #86efac; color: #166534; }
+    .banner.failed { display: flex; background: #fef2f2; border: 1px solid #fca5a5; color: #991b1b; }
     .reqs { max-height: 46%; overflow-y: auto; padding: 8px 10px 2px; background: #fffbeb; border-top: 1px solid #fde68a; display: flex; flex-direction: column; gap: 8px; flex: none; }
     .reqs:empty { display: none; }
     .req-card { background: #fff; border: 1px solid #fcd34d; border-radius: 9px; padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
@@ -565,7 +576,7 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     host.id = 'apply-agent-panel-root';
     host.setAttribute('data-apply-agent-panel', '1');
     const expandedStyle = 'all: initial; position: fixed; top: 0; right: 0; width: 360px; height: 100vh; z-index: 2147483647; display: block;';
-    const collapsedStyle = 'all: initial; position: fixed; top: 140px; right: 0; width: 34px; height: 92px; z-index: 2147483647; display: block;';
+    const collapsedStyle = 'all: initial; position: fixed; top: 140px; right: 0; width: 36px; height: 112px; z-index: 2147483647; display: block;';
     host.style.cssText = expandedStyle;
     const shadow = host.attachShadow({ mode: 'open' });
     try {
@@ -583,7 +594,7 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     const toggle = document.createElement('button');
     toggle.className = 'toggle';
     toggle.type = 'button';
-    toggle.textContent = 'AI 助手';
+    toggle.textContent = '网申助手';
     wrap.appendChild(toggle);
 
     const head = document.createElement('div');
@@ -595,7 +606,7 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     brand.textContent = 'A';
     const title = document.createElement('span');
     title.className = 'title';
-    title.textContent = 'AI 投递助手';
+    title.textContent = '网申助手 · AI 投递助手';
     const status = document.createElement('span');
     status.className = 'status';
     status.textContent = '连接中';
@@ -607,7 +618,20 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     const sub = document.createElement('div');
     sub.className = 'sub';
     sub.textContent = '正在读取任务状态…';
-    head.append(headRow, sub);
+    const metaRow = document.createElement('div');
+    metaRow.className = 'meta-row';
+    const poolPill = document.createElement('span');
+    poolPill.className = 'pool-pill';
+    poolPill.textContent = '就绪';
+    const ctrlBtn = document.createElement('button');
+    ctrlBtn.className = 'ctrl-btn';
+    ctrlBtn.type = 'button';
+    ctrlBtn.style.display = 'none';
+    metaRow.append(poolPill, ctrlBtn);
+    head.append(headRow, sub, metaRow);
+
+    const banner = document.createElement('div');
+    banner.className = 'banner';
 
     const pending = document.createElement('div');
     pending.className = 'pending';
@@ -625,7 +649,7 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     const composer = document.createElement('div');
     composer.className = 'composer';
     const textarea = document.createElement('textarea');
-    textarea.placeholder = '问问 AI 现在在做什么，或输入你的要求…';
+    textarea.placeholder = '直接和 AI 聊想法、口述经历或纠错（闲聊自动过滤，有效信息自动记住并填表）…';
     textarea.maxLength = 4000;
     const row = document.createElement('div');
     row.className = 'composer-row';
@@ -641,7 +665,7 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     errLine.className = 'err';
     composer.append(textarea, row, errLine);
 
-    wrap.append(head, pending, feed, reqsBox, composer);
+    wrap.append(head, banner, pending, feed, reqsBox, composer);
     shadow.appendChild(wrap);
     document.documentElement.appendChild(host);
 
@@ -664,10 +688,11 @@ AGENT_PANEL_INIT_SCRIPT = r"""
       poll();
     });
 
-    let state = { conversation_id: null, pending_requests: [], steps: [], messages: [], state_label: '', company: '', title: '', state: '', revision: 0 };
+    let state = { conversation_id: null, pending_requests: [], steps: [], messages: [], state_label: '', company: '', title: '', state: '', revision: 0, active_task_count: 0, max_concurrent_tasks: 0, pending_task_count: 0 };
     let pendingLocal = null;
     let lastSignature = '';
     let requestSig = '';
+    let lastAttentionSig = '';
     let polling = false;
     let sending = false;
     const drafts = new Map();
@@ -675,13 +700,85 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     const sendStates = new Map();
     const sendEls = new Map();
 
+    function runQuickControl(action) {
+      const fn = bridge();
+      if (!fn) return;
+      ctrlBtn.disabled = true;
+      (async () => {
+        try {
+          await fn({ action });
+          await poll();
+        } finally {
+          ctrlBtn.disabled = false;
+        }
+      })();
+    }
+
     function setStatus() {
       const st = state.state || '';
+      const reqs = Array.isArray(state.pending_requests) ? state.pending_requests : [];
       status.textContent = state.state_label || '处理中';
       status.className = 'status' + (st === 'waiting_human' || st === 'review' || st === 'verifying' ? ' warn'
         : st === 'succeeded' ? ' ok' : st === 'failed' ? ' err' : '');
       const parts = [state.company, state.title].filter(Boolean).join(' · ');
-      sub.textContent = parts || 'ApplyAgent 自动投递中';
+      sub.textContent = parts || '网申助手自动投递中';
+
+      const maxC = Number(state.max_concurrent_tasks || 0);
+      const actC = Number(state.active_task_count || 0);
+      const pendC = Number(state.pending_task_count || 0);
+      if (maxC > 0) {
+        poolPill.textContent = pendC > 0 ? ('并行 ' + actC + '/' + maxC + ' · 排队 ' + pendC) : ('并行 ' + actC + '/' + maxC);
+      }
+
+      if (st === 'running' || st === 'queued') {
+        ctrlBtn.style.display = 'inline-block';
+        ctrlBtn.textContent = '暂停';
+        ctrlBtn.onclick = () => runQuickControl('pause');
+      } else if (st === 'paused') {
+        ctrlBtn.style.display = 'inline-block';
+        ctrlBtn.textContent = '继续';
+        ctrlBtn.onclick = () => runQuickControl('resume');
+      } else if (st === 'failed') {
+        ctrlBtn.style.display = 'inline-block';
+        ctrlBtn.textContent = '重试';
+        ctrlBtn.onclick = () => runQuickControl('retry');
+      } else {
+        ctrlBtn.style.display = 'none';
+      }
+
+      toggle.className = 'toggle' + (reqs.length > 0 ? ' alert' : st === 'review' ? ' ok' : st === 'failed' ? ' err' : '');
+      toggle.textContent = reqs.length > 0 ? '需你处理' : st === 'review' ? '待你提交' : st === 'failed' ? '投递异常' : '网申助手';
+
+      banner.className = 'banner';
+      banner.textContent = '';
+      if (st === 'review') {
+        banner.className = 'banner review';
+        const txt = document.createElement('div');
+        txt.textContent = '表单已自动填写完成！请在左侧页面核对内容无误后，由你本人手动点击页面上的「提交」按钮。';
+        banner.appendChild(txt);
+      } else if (st === 'failed') {
+        banner.className = 'banner failed';
+        const txt = document.createElement('div');
+        txt.textContent = '当前投递遇到问题' + (state.error_code ? '（' + state.error_code + '）' : '') + '，可以点击重试或在下方询问 AI。';
+        const retryB = document.createElement('button');
+        retryB.type = 'button';
+        retryB.className = 'req-btn';
+        retryB.textContent = '重新尝试';
+        retryB.style.alignSelf = 'flex-start';
+        retryB.onclick = () => runQuickControl('retry');
+        banner.append(txt, retryB);
+      }
+
+      const attnSig = (reqs.length > 0 ? 'req:' + reqs.map((r) => r.request_id).join(',') : '')
+        || (st === 'review' || st === 'failed' ? 'st:' + st + ':' + (state.error_code || '') : '');
+      if (attnSig && attnSig !== lastAttentionSig) {
+        lastAttentionSig = attnSig;
+        if (collapsed) {
+          collapsed = false;
+          try { window.sessionStorage.removeItem('applyAgentPanelCollapsed'); } catch (e) {}
+          applyCollapsed();
+        }
+      }
     }
 
     function submitRequest(action, payload, card) {
@@ -800,9 +897,11 @@ AGENT_PANEL_INIT_SCRIPT = r"""
         title.className = 'req-title';
         const interaction = req.interaction || ((req.kind === 'login' || req.kind === 'captcha') ? 'manual' : 'text');
         const isTakeover = req.kind === 'login' || req.kind === 'captcha' || interaction === 'manual';
+        const isBatch = typeof req.field_key === 'string' && (req.field_key.startsWith('page_batch:') || req.field_key.startsWith('section_batch:'));
         if (req.kind === 'login') title.textContent = '需要你完成登录';
         else if (req.kind === 'captcha') title.textContent = interaction === 'sms_code' ? '需要短信验证码' : '需要完成安全验证';
-        else if (isTakeover) title.textContent = '需要你打开职位申请页面';
+        else if (isTakeover) title.textContent = req.field_label ? ('需手动处理：' + req.field_label) : '请在网页中手动处理';
+        else if (isBatch) title.textContent = '需要你补充信息（支持一段话打包回复）';
         else title.textContent = '需要你补充信息';
         const text = document.createElement('div');
         text.className = 'req-text';
@@ -885,9 +984,9 @@ AGENT_PANEL_INIT_SCRIPT = r"""
         } else {
           const input = document.createElement('textarea');
           input.className = 'req-input';
-          input.rows = 2;
+          input.rows = isBatch ? 4 : 2;
           input.maxLength = 4000;
-          input.placeholder = '输入你的回答';
+          input.placeholder = isBatch ? '用一段话打包回复上面几项即可，没有某段经历写「无」，Ctrl+Enter 提交' : '输入你的回答（Ctrl+Enter 快速提交）';
           const saved = drafts.get(rid);
           input.value = saved && typeof saved.value === 'string' ? saved.value : (req.suggested_answer || '');
           if (!saved && input.value) drafts.set(rid, { value: input.value, only: false });
@@ -923,6 +1022,15 @@ AGENT_PANEL_INIT_SCRIPT = r"""
               answer: value,
               remember_scope: cb.checked ? 'task_only' : 'profile',
             }, card);
+          });
+          if (isBatch) {
+            checkLabel.style.display = 'none';
+          }
+          input.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+              ev.preventDefault();
+              btn.click();
+            }
           });
           row.append(checkLabel, btn);
           card.append(input, row);
@@ -1051,6 +1159,13 @@ AGENT_PANEL_INIT_SCRIPT = r"""
       Array.from(sendStates.keys()).forEach((rid) => applySendState(rid));
     }, 500);
   }
+
+  // Self-heal if an SPA framework replaces documentElement children during route transitions.
+  window.setInterval(() => {
+    if (!document.getElementById('apply-agent-panel-root') && document.documentElement) {
+      mount();
+    }
+  }, 2000);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', mount, { once: true });

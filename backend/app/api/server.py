@@ -37,6 +37,8 @@ from backend.app.api.schemas import (
     CareerAnalysisRequest,
     ChatMessageSendRequest,
     CompanyCreateRequest,
+    DiscoveryImportDocRequest,
+    DiscoveryImportFileRequest,
     DiscoverySearchRequest,
     ExpectedRevisionRequest,
     HumanAnswerRequest,
@@ -52,6 +54,7 @@ from backend.app.api.schemas import (
     TaskCreateRequest,
     VerificationCodeRequest,
     VerificationCodeSendRequest,
+    VerifyTaskRequest,
 )
 from backend.app.api.security import LocalSecurityMiddleware
 from backend.app.config import AppConfig
@@ -69,6 +72,8 @@ from backend.app.domain.exceptions import (
 from backend.app.domain.models import SensitivityLevel
 from backend.app.domain.state_machine import TaskState
 from backend.app.memory.memory_service import MemoryEntryRecord
+from backend.app.memory.resolver import is_ephemeral_element_key
+from backend.app.memory.resume_parser import is_resume_deferral_answer
 from backend.app.persistence.idempotency import compute_request_digest
 from backend.app.policy.site_authorization import canonical_https_origin
 from backend.app.persistence.repositories import TaskEventRecord, TaskRecord
@@ -471,6 +476,24 @@ def create_app(
     def list_discovered_jobs(limit: int = Query(default=50, ge=1, le=200)):
         return {"items": runtime.discovery.list_saved_jobs(limit=limit)}
 
+    @app.post("/api/v1/discovery/import-doc")
+    def import_discovery_doc(req: DiscoveryImportDocRequest):
+        return runtime.import_jobs_from_doc_url(
+            url=req.url,
+            keyword=req.keyword,
+            city=req.city,
+            limit=req.limit,
+        )
+
+    @app.post("/api/v1/discovery/import-file")
+    def import_discovery_file(req: DiscoveryImportFileRequest):
+        return runtime.import_jobs_from_local_file(
+            file_path=req.file_path,
+            keyword=req.keyword,
+            city=req.city,
+            limit=req.limit,
+        )
+
     # --- AI Assistant Chat (sanitized local context + configured cloud/local model) ---
 
     @app.get("/api/v1/chat/conversations")
@@ -658,6 +681,15 @@ def create_app(
             pdf_bytes=data,
             display_name=Path(file.filename or "resume.pdf").name,
         )
+        # Best-effort LLM deep structuring on upload (fills missing structured sections without
+        # overwriting confirmed user edits; zero PII sent to LLM).
+        try:
+            runtime.smart_parse_resume_to_profile(
+                resume_version_id=rep.resume_version_id,
+                overwrite_existing=False,
+            )
+        except Exception:
+            pass
         return {
             "resume_id": rep.resume_version_id,
             "attachment_id": rep.attachment.id,
@@ -681,6 +713,10 @@ def create_app(
     @app.get("/api/v1/resumes")
     def list_resumes(limit: int = Query(default=30, ge=1, le=100)):
         return {"items": runtime.profile.list_resume_versions(limit=limit)}
+
+    @app.post("/api/v1/resumes/ai-reparse")
+    def ai_reparse_resume():
+        return runtime.smart_parse_resume_to_profile(overwrite_existing=True)
 
     @app.get("/api/v1/resumes/{resume_id}")
     def get_resume(resume_id: str):
@@ -788,7 +824,7 @@ def create_app(
 
     @app.delete("/api/v1/profile/entities/{entity_key}")
     def delete_profile_entity(
-        entity_key: str = PathParam(pattern=r"^(?:family|edu|work|proj|award)_[0-9]{1,3}$"),
+        entity_key: str = PathParam(pattern=r"^(?:family|edu|work|proj|award|campus|paper|lang)_[0-9]{1,3}$"),
     ):
         deleted = runtime.profile.delete_entity(entity_key)
         return {"entity_key": entity_key, "deleted": deleted}
@@ -1196,6 +1232,7 @@ def create_app(
                     )
 
                 answer_ref = f"live:{target_req.field_key}"
+                defer_to_resume = is_resume_deferral_answer(req.answer)
 
                 if target_req.status == "resolved":
                     # Idempotent duplicate answer guard (07_DB §11): no second memory write; only the
@@ -1222,29 +1259,50 @@ def create_app(
                         raise RevisionConflictError(
                             f"Expected revision {req.expected_revision}, got {task.revision}"
                         )
+                    effective_scope = (
+                        "task_only"
+                        if is_ephemeral_element_key(target_req.field_key)
+                        else req.remember_scope
+                    )
                     scope_id = (
                         "global"
-                        if req.remember_scope == "profile"
-                        else (task.job_ref if req.remember_scope == "job_scope" else task_id)
+                        if effective_scope == "profile"
+                        else (task.job_ref if effective_scope == "job_scope" else task_id)
                     )
-                    runtime.memory.write_memory(
-                        mem_key=target_req.field_key,
-                        kind="private" if req.sensitivity.value != "public" else "preference",
-                        value=req.answer,
-                        scope_type=req.remember_scope,
-                        scope_id=scope_id,
-                        source_ref=source_ref,
-                        sensitivity=req.sensitivity,
-                        confirm=True,
-                        allow_overwrite=True,
-                        expires_at=req.expires_at,
-                    )
-                    if req.remember_scope == "profile":
-                        runtime.sync_human_answer_to_profile(
-                            field_key=target_req.field_key,
-                            answer=req.answer,
+                    if defer_to_resume:
+                        # Never persist "简历上有，你自己看" as a fact value; requeue so
+                        # the planner resolves the field from parsed resume evidence.
+                        answer_ref = f"resume_lookup:{target_req.field_key}"
+                    else:
+                        runtime.memory.write_memory(
+                            mem_key=target_req.field_key,
+                            kind="private" if req.sensitivity.value != "public" else "preference",
+                            value=req.answer,
+                            scope_type=effective_scope,
+                            scope_id=scope_id,
                             source_ref=source_ref,
+                            sensitivity=req.sensitivity,
+                            confirm=True,
+                            allow_overwrite=True,
+                            expires_at=req.expires_at,
                         )
+                        if effective_scope == "profile":
+                            runtime.sync_human_answer_to_profile(
+                                field_key=target_req.field_key,
+                                answer=req.answer,
+                                source_ref=source_ref,
+                            )
+                        if req.remember_scope != "task_only" and req.sensitivity == SensitivityLevel.PUBLIC:
+                            try:
+                                q_ctx = str((target_req.question_schema or {}).get("question") or target_req.field_label or "")
+                                runtime.ingest_narrative_facts(
+                                    text=req.answer,
+                                    question=q_ctx,
+                                    source_ref=source_ref,
+                                    task_id=task_id,
+                                )
+                            except Exception:
+                                pass
                     resolved_req, updated_task = runtime.store.resolve_human_request(
                         task_id=task_id,
                         request_id=req.request_id,
@@ -1420,7 +1478,25 @@ def create_app(
             return JSONResponse(status_code=202, content=body)
 
     @app.post("/api/v1/tasks/{task_id}/verify", status_code=202)
-    def verify_task_submission(task_id: str, req: ExpectedRevisionRequest):
+    def verify_task_submission(task_id: str, req: VerifyTaskRequest):
+        task_before = runtime.store.get_task(task_id)
+        try:
+            job = runtime.registry.get_job(task_before.job_ref)
+            runtime.register_task_urls(task_before.id, job.apply_url)
+        except ApplyAgentError:
+            pass
+        if req.manual_outcome in ("succeeded", "failed"):
+            updated = runtime.resolve_verifying_manually(
+                task_id=task_id,
+                expected_revision=req.expected_revision,
+                outcome=req.manual_outcome,
+            )
+            return {
+                "task_id": updated.id,
+                "state": updated.state.value,
+                "revision": updated.revision,
+                "verification_queued": False,
+            }
         task = runtime.worker.request_verify_only(
             task_id, expected_revision=req.expected_revision
         )
@@ -1630,7 +1706,7 @@ def main() -> None:
     parser.add_argument("--browser-channel", choices=["msedge", "chrome"], default=None)
     parser.add_argument("--allow-loopback-jobs", action="store_true")
     parser.add_argument("--real-site-pilot", action="store_true")
-    parser.add_argument("--max-concurrent-tasks", type=int, default=2)
+    parser.add_argument("--max-concurrent-tasks", type=int, default=4)
     parser.add_argument("--discovery-mock-base-url", default=None)
     args = parser.parse_args()
 

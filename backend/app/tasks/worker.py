@@ -443,9 +443,14 @@ class TaskPoolWorker:
             return task
 
     def request_open_takeover(self, task_id: str) -> TaskRecord:
-        """Bring the visible browser tab to front (or reopen it) for a waiting task."""
+        """Bring the visible browser tab to front (or reopen it) for a waiting/review/verifying task."""
         task = self._store.get_task(task_id)
-        if task.state != TaskState.WAITING_HUMAN:
+        allowed_open = (
+            (TaskState.WAITING_HUMAN, TaskState.REVIEW, TaskState.VERIFYING)
+            if self._config.real_site_pilot
+            else (TaskState.WAITING_HUMAN,)
+        )
+        if task.state not in allowed_open:
             raise InvalidStateTransitionError(
                 f"Only 'waiting_human' tasks have a takeover window (actual={task.state.value})"
             )
@@ -657,7 +662,7 @@ class TaskPoolWorker:
             )
             panel_bridge = None
             if (
-                self._config.real_site_pilot
+                (self._config.real_site_pilot or not self._config.headless)
                 and self._panel_state_provider is not None
                 and self._task_chat_handler is not None
             ):
@@ -705,6 +710,7 @@ class TaskPoolWorker:
                 observer=observer,
                 review_manager=review_mgr,
                 submitter=submitter,
+                real_site_mode=self._config.real_site_pilot,
             )
             ctx = _LiveBrowserContext(
                 session=session,
@@ -825,6 +831,129 @@ class TaskPoolWorker:
             )
             return {"ok": False, "message": "滚动当前页面失败"}
 
+    def has_open_session(self, task_id: str) -> bool:
+        with self._session_lock:
+            ctx = self._sessions.get(task_id)
+        return bool(ctx is not None and ctx.session.is_open)
+
+    def run_with_live_session(
+        self,
+        task_id: str,
+        fn: Callable[[_LiveBrowserContext], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Run an in-place operation against a task's already-open browser session."""
+        with self._session_lock:
+            ctx = self._sessions.get(task_id)
+        if ctx is None or not ctx.session.is_open:
+            return {"ok": False, "error": "当前任务没有已打开的浏览器页面"}
+        try:
+            return fn(ctx)
+        except Exception as exc:
+            self.last_worker_error = self._redaction.sanitize_text(
+                f"{type(exc).__name__}: {exc}"
+            )
+            return {"ok": False, "error": f"实时网页操作失败：{type(exc).__name__}"}
+
+    def read_live_blocks_summary(self, task_id: str, *, max_chars: int = 2400) -> str | None:
+        """Return a fast sanitized block-grouped summary of the live open page, or None."""
+        with self._session_lock:
+            ctx = self._sessions.get(task_id)
+        if ctx is None or not ctx.session.is_open:
+            return None
+        try:
+            from backend.app.agent.form_blocks import format_live_blocks_summary
+
+            obs = ctx.tools.current_observation()
+            if obs is None:
+                obs = ctx.tools.observe_settled(timeout_ms=900)
+            return format_live_blocks_summary(
+                obs, redaction=self._redaction, max_chars=max_chars
+            )
+        except Exception:
+            return None
+
+    def patch_live_form_field(
+        self,
+        task_id: str,
+        *,
+        field_label: str = "",
+        value: str = "",
+        section_hint: str = "",
+        element_id: str = "",
+        entry_index: int | None = None,
+        option_label: str = "",
+    ) -> dict[str, object]:
+        """Directly fill/update one non-sensitive field via the unified LivePageToolBridge."""
+        from backend.app.agent.tool_core import LivePageToolBridge
+
+        bridge = LivePageToolBridge(
+            worker=self,
+            store=self._store,
+            resolver=self._resolver,
+            vault=None,
+            profile=None,
+            redaction=self._redaction,
+        )
+        return bridge.page_fill_field(
+            task_id,
+            value=value,
+            element_id=element_id,
+            field_label=field_label,
+            section_hint=section_hint,
+            entry_index=entry_index,
+            option_label=option_label,
+        )
+
+    def continue_fill_open_page(self, task_id: str) -> dict[str, object]:
+        """Re-enter filling on the ALREADY-OPEN page without reloading (e.g. add 2nd education or fill new facts)."""
+        task = self._store.get_task(task_id)
+        if not self.has_open_session(task_id):
+            return {"ok": False, "error": "当前任务的浏览器页面未打开，无法原地继续填表"}
+        if task.state == TaskState.REVIEW:
+            latest_rev = self._store.get_latest_review(task_id)
+            if latest_rev is not None:
+                queued = self._store.invalidate_review_and_requeue(
+                    task_id=task.id,
+                    review_id=latest_rev.id,
+                    expected_task_revision=task.revision,
+                )
+            else:
+                queued = self._store.transition_state(
+                    task.id,
+                    expected_revision=task.revision,
+                    target_state=TaskState.QUEUED,
+                    clear_lease=True,
+                )
+            try:
+                claimed = self.request_start(task.id, expected_revision=queued.revision)
+            except ApplyAgentError as exc:
+                if exc.code != "WORKER_UNAVAILABLE":
+                    raise
+                claimed = queued
+            return {
+                "ok": True,
+                "task_id": claimed.id,
+                "state": claimed.state.value,
+                "message": "已在当前打开的网页上继续补填（不刷新页面、保留已填字段）",
+            }
+        if task.state == TaskState.FAILED:
+            retried = self.request_retry(task.id, expected_revision=task.revision)
+            return {
+                "ok": True,
+                "task_id": retried.id,
+                "state": retried.state.value,
+                "message": "已在当前打开的网页上继续重试补填（不刷新页面、保留已填字段）",
+            }
+        if task.state == TaskState.PAUSED:
+            resumed = self.request_resume(task.id, expected_revision=task.revision)
+            return {
+                "ok": True,
+                "task_id": resumed.id,
+                "state": resumed.state.value,
+                "message": "已继续执行当前页面自动填表",
+            }
+        return {"ok": False, "error": f"当前任务状态为 {task.state.value}，暂不支持原地补填"}
+
     def _close_session(self, task_id: str) -> None:
         with self._session_lock:
             ctx = self._sessions.pop(task_id, None)
@@ -892,8 +1021,18 @@ class TaskPoolWorker:
                     # (native submit allowed only in this state) and focus the browser window.
                     ctx.session.set_human_input_armed(True)
                     ctx.session.bring_to_front()
+            elif outcome.task.state == TaskState.REVIEW and self._config.real_site_pilot:
+                # Real-site co-pilot UX: bring filled form right to the user's eyes so they can
+                # inspect or tweak any field directly in the visible browser.
+                ctx.session.set_human_input_armed(True)
+                ctx.session.bring_to_front()
 
-            if outcome.task.state in (TaskState.FAILED, TaskState.CANCELLED, TaskState.SUCCEEDED):
+            close_states = (
+                (TaskState.CANCELLED, TaskState.SUCCEEDED)
+                if self._config.real_site_pilot
+                else (TaskState.FAILED, TaskState.CANCELLED, TaskState.SUCCEEDED)
+            )
+            if outcome.task.state in close_states:
                 self._close_session(task.id)
         except Exception as exc:
             self.last_worker_error = self._redaction.sanitize_text(
@@ -909,7 +1048,8 @@ class TaskPoolWorker:
                     error_code=err_code,
                     clear_lease=True,
                 )
-            self._close_session(task.id)
+            if not self._config.real_site_pilot:
+                self._close_session(task.id)
 
     def _handle_submit_approved(self, task_id: str, review_id: str) -> None:
         task = self._store.get_task(task_id)
@@ -935,8 +1075,19 @@ class TaskPoolWorker:
                 attachment_refs=list(ctx.used_attachment_refs),
                 lease_owner=self._worker_id,
             )
-            if final_task.state in (TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED):
+            close_on_submit = (
+                (TaskState.SUCCEEDED, TaskState.CANCELLED)
+                if self._config.real_site_pilot
+                else (TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED)
+            )
+            if final_task.state in close_on_submit:
                 self._close_session(task.id)
+            elif self._config.real_site_pilot and final_task.state in (
+                TaskState.VERIFYING,
+                TaskState.FAILED,
+            ):
+                ctx.session.set_human_input_armed(True)
+                ctx.session.bring_to_front()
         except (ReviewStaleError, PolicyDeniedError) as exc:
             self.last_worker_error = self._redaction.sanitize_text(str(exc))
             fresh = self._store.get_task(task.id)
@@ -953,7 +1104,12 @@ class TaskPoolWorker:
 
     def _handle_open_takeover(self, task_id: str) -> None:
         task = self._store.get_task(task_id)
-        if task.state != TaskState.WAITING_HUMAN:
+        allowed_open = (
+            (TaskState.WAITING_HUMAN, TaskState.REVIEW, TaskState.VERIFYING)
+            if self._config.real_site_pilot
+            else (TaskState.WAITING_HUMAN,)
+        )
+        if task.state not in allowed_open:
             return
         self._bind_resolver_context(task)
         try:
@@ -968,7 +1124,10 @@ class TaskPoolWorker:
                 if nav.status == "ok":
                     ctx.navigated = True
             pending = self._store.list_human_requests(task.id, status="pending")
-            if self._has_pending_manual_takeover(pending):
+            if self._has_pending_manual_takeover(pending) or (
+                self._config.real_site_pilot
+                and task.state in (TaskState.REVIEW, TaskState.VERIFYING)
+            ):
                 ctx.session.set_human_input_armed(True)
             ctx.session.bring_to_front()
             self.last_open_result = {"task_id": task_id, "opened": True}
@@ -1003,16 +1162,48 @@ class TaskPoolWorker:
         self._bind_resolver_context(task)
         try:
             ctx = self._get_or_create_browser_ctx(task)
+            use_real = self._config.real_site_pilot and not is_private_or_loopback_host(
+                (urlsplit(task.allowed_origin).hostname or "").lower()
+            )
             final_task = ctx.submission_controller.verify_pending_submission(
                 task_id=task.id,
                 applications_url_ref=self._applications_url_ref,
+                fallback_apply_url_ref=task.apply_url_ref,
+                real_site_mode=use_real,
             )
             if final_task.state in (TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED):
                 self._close_session(task.id)
+            elif self._config.real_site_pilot:
+                ctx.session.set_human_input_armed(True)
+                ctx.session.bring_to_front()
+                try:
+                    self._store.append_event(
+                        task_id=task.id,
+                        event_type="action.started",
+                        payload={
+                            "action_key": f"verify_open:{task.id}",
+                            "operation": "verify",
+                            "summary": "已打开原岗位页面供你核对投递状态；确认后请在任务页点击「确认已投递」或「未投递，改为失败以重试」",
+                        },
+                    )
+                except Exception:
+                    pass
         except Exception as exc:
             self.last_worker_error = self._redaction.sanitize_text(
                 f"{type(exc).__name__}: {exc}"
             )
+            try:
+                self._store.append_event(
+                    task_id=task.id,
+                    event_type="action.failed",
+                    payload={
+                        "action_key": f"verify_err:{task.id}",
+                        "operation": "verify",
+                        "summary": f"打开核验页面失败：{self.last_worker_error[:120]}",
+                    },
+                )
+            except Exception:
+                pass
 
     def __enter__(self) -> TaskPoolWorker:
         self.start()

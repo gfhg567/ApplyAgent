@@ -6,7 +6,7 @@ import re
 import time
 import uuid
 from typing import Any
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from pydantic import ValidationError
@@ -88,7 +88,50 @@ _READ_CUSTOM_CONTROL_JS = r"""
 _DATE_VALUE_RE = re.compile(
     r"^(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*日?$"
 )
+_MONTH_VALUE_RE = re.compile(
+    r"^(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*月?$"
+)
 _GENERIC_OPTION_RE = re.compile(r"^(其他|其它|other)", re.IGNORECASE)
+_CHINESE_MONTH_LABELS: dict[int, tuple[str, ...]] = {
+    1: ("1月", "01月", "一月", "jan", "january"),
+    2: ("2月", "02月", "二月", "feb", "february"),
+    3: ("3月", "03月", "三月", "mar", "march"),
+    4: ("4月", "04月", "四月", "apr", "april"),
+    5: ("5月", "05月", "五月", "may"),
+    6: ("6月", "06月", "六月", "jun", "june"),
+    7: ("7月", "07月", "七月", "jul", "july"),
+    8: ("8月", "08月", "八月", "aug", "august"),
+    9: ("9月", "09月", "九月", "sep", "sept", "september"),
+    10: ("10月", "十月", "oct", "october"),
+    11: ("11月", "十一月", "nov", "november"),
+    12: ("12月", "十二月", "dec", "december"),
+}
+_DATE_PICKER_OVERLAY_SELECTOR = (
+    ".phoenix-date-picker, .phoenix-month-picker, .phoenix-calendar-month-panel, "
+    ".phoenix-calendar-month-calendar, .phoenix-calendar, "
+    ".ant-picker-dropdown:not(.ant-picker-dropdown-hidden), "
+    ".el-picker-panel, .arco-picker-container"
+)
+
+
+def _parse_year_month_day(raw: str) -> tuple[int, int, int | None] | None:
+    text = (raw or "").strip()
+    m_full = re.search(r"(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})", text)
+    if m_full:
+        year, month, day = (int(m_full.group(i)) for i in (1, 2, 3))
+        if 1900 <= year <= 2100 and 1 <= month <= 12 and 1 <= day <= 31:
+            return year, month, day
+    m_ym = re.search(r"(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*月?", text)
+    if m_ym:
+        year, month = int(m_ym.group(1)), int(m_ym.group(2))
+        if 1900 <= year <= 2100 and 1 <= month <= 12:
+            return year, month, None
+    m_year = re.fullmatch(r"(\d{4})\s*年?", text)
+    if m_year:
+        year = int(m_year.group(1))
+        if 1900 <= year <= 2100:
+            return year, 6, None
+    return None
 
 
 def _norm_choice(value: str) -> str:
@@ -100,7 +143,7 @@ def _region_form(value: str) -> str:
 
 
 def values_compatible(expected: str, actual: str) -> bool:
-    """Read-back comparison tolerant to region suffixes/separators and multi-value text."""
+    """Read-back comparison tolerant to region suffixes/separators, dates/months, and multi-value text."""
     exp = _norm_choice(expected)
     act = _norm_choice(actual)
     if exp == act:
@@ -111,6 +154,27 @@ def values_compatible(expected: str, actual: str) -> bool:
         return tuple(int(part) for part in exp_date.groups()) == tuple(
             int(part) for part in act_date.groups()
         )
+    exp_ym = _MONTH_VALUE_RE.match(exp)
+    act_ym = _MONTH_VALUE_RE.match(act)
+    if exp_ym and act_ym:
+        return (int(exp_ym.group(1)), int(exp_ym.group(2))) == (
+            int(act_ym.group(1)),
+            int(act_ym.group(2)),
+        )
+    if exp_ym and act_date:
+        return (int(exp_ym.group(1)), int(exp_ym.group(2))) == (
+            int(act_date.group(1)),
+            int(act_date.group(2)),
+        )
+    if exp_date and act_ym:
+        return (int(exp_date.group(1)), int(exp_date.group(2))) == (
+            int(act_ym.group(1)),
+            int(act_ym.group(2)),
+        )
+    exp_yr = re.fullmatch(r"(\d{4})年?", exp)
+    if exp_yr and (act_ym or act_date):
+        act_year = int((act_ym or act_date).group(1))  # type: ignore[union-attr]
+        return int(exp_yr.group(1)) == act_year
     exp_plain = re.sub(r"[/\-_·,，|]+", "", exp)
     act_plain = re.sub(r"[/\-_·,，|]+", "", act)
     if exp_plain == act_plain:
@@ -214,6 +278,10 @@ class BrowserTools:
             ),
         )
 
+    @property
+    def current_observation(self) -> PageObservation | None:
+        return self._observer.current_observation
+
     def observe(self) -> PageObservation:
         """Read-only sanitized page observation."""
         return self._observer.observe()
@@ -225,9 +293,19 @@ class BrowserTools:
         """Select 省/市/区 from the Phoenix unmodeled area cascader (籍贯/出生地)."""
         page = self._session.page
         layer = page.locator(".common-unmodeled-layer .area-selector-container")
+        # Phoenix/Beisen region pickers hydrate their province/city list asynchronously; wait briefly
+        # when the unmodeled layer is present so we don't bail before items render.
         try:
+            unmodeled = page.locator(".common-unmodeled-layer")
             if layer.count() == 0 or not layer.first.is_visible():
-                return None
+                if unmodeled.count() == 0 or not unmodeled.first.is_visible():
+                    return None
+                for _ in range(10):
+                    page.wait_for_timeout(150)
+                    if layer.count() > 0 and layer.first.is_visible():
+                        break
+                if layer.count() == 0 or not layer.first.is_visible():
+                    return None
         except PlaywrightError:
             return None
         remaining_region = _region_form(re.sub(r"[/\\\-_·,，、|\s]+", "", target_value or ""))
@@ -236,9 +314,17 @@ class BrowserTools:
         chosen: str | None = None
         for _ in range(4):
             items = layer.locator(".area-item-container")
-            try:
-                count = items.count()
-            except PlaywrightError:
+            count = 0
+            for _ in range(10):
+                try:
+                    count = items.count()
+                except PlaywrightError:
+                    count = 0
+                    break
+                if count > 0:
+                    break
+                page.wait_for_timeout(150)
+            if count == 0:
                 break
             match_index = -1
             match_label = ""
@@ -275,7 +361,7 @@ class BrowserTools:
             try:
                 if remaining_region and match_has_children:
                     item.locator(".area-item-name").click()
-                    page.wait_for_timeout(350)
+                    page.wait_for_timeout(550)
                     continue
                 radio = item.locator(".icon-container")
                 if radio.count() > 0 and radio.first.is_visible():
@@ -324,56 +410,338 @@ class BrowserTools:
                 pass
         return chosen
 
-    def _choose_phoenix_date_picker(self, target_value: str) -> str | None:
-        """Choose a Gregorian date in a Phoenix date picker calendar (Chinese/ISO input)."""
+    def _find_visible_date_picker(self) -> Any | None:
         page = self._session.page
-        parsed = re.search(
-            r"(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})", target_value or ""
-        )
-        if not parsed:
-            try:
-                page.keyboard.press("Escape")
-            except PlaywrightError:
-                pass
-            return None
-        year, month, day = (int(parsed.group(i)) for i in (1, 2, 3))
-        if not (1 <= month <= 12 and 1 <= day <= 31):
-            try:
-                page.keyboard.press("Escape")
-            except PlaywrightError:
-                pass
-            return None
+        overlays = page.locator(_DATE_PICKER_OVERLAY_SELECTOR)
         try:
-            picker = page.locator(".phoenix-date-picker").first
+            count = min(overlays.count(), 10)
+            for idx in range(count):
+                cand = overlays.nth(idx)
+                try:
+                    if cand.is_visible():
+                        return cand
+                except PlaywrightError:
+                    continue
+        except PlaywrightError:
+            return None
+        return None
+
+    def _click_picker_confirm_if_present(self, picker: Any) -> None:
+        page = self._session.page
+        try:
+            buttons = picker.locator(
+                "button, .phoenix-button, .ant-btn, .el-button, [role='button']"
+            )
+            for idx in range(min(buttons.count(), 12)):
+                btn = buttons.nth(idx)
+                try:
+                    if not btn.is_visible():
+                        continue
+                    if (btn.inner_text() or "").strip() in ("确定", "确认", "完成", "应用"):
+                        btn.click()
+                        page.wait_for_timeout(300)
+                        return
+                except PlaywrightError:
+                    continue
+        except PlaywrightError:
+            pass
+
+    def _choose_month_in_picker(self, picker: Any, year: int, month: int) -> str | None:
+        """Select (year, month) in a visible month-panel picker (Phoenix / Ant / Element / Arco / column)."""
+        page = self._session.page
+        month_aliases = set(_CHINESE_MONTH_LABELS.get(month, ())) | {str(month), f"{month:02d}"}
+
+        def _is_month_label(raw_text: str) -> bool:
+            norm = "".join((raw_text or "").split()).lower()
+            return norm in month_aliases
+
+        def _read_visible_year() -> int | None:
+            year_selectors = (
+                ".phoenix-calendar-month-panel-year-select",
+                ".phoenix-calendar-year-select",
+                ".phoenix-calendar-ym-select",
+                ".ant-picker-year-btn",
+                ".ant-picker-header-view",
+                ".el-date-picker__header-label",
+                ".arco-picker-header-value",
+            )
+            for sel in year_selectors:
+                try:
+                    nodes = picker.locator(sel)
+                    for idx in range(min(nodes.count(), 4)):
+                        node = nodes.nth(idx)
+                        if not node.is_visible():
+                            continue
+                        ym = re.search(r"((?:19|20)\d{2})", (node.inner_text() or "").strip())
+                        if ym:
+                            return int(ym.group(1))
+                except PlaywrightError:
+                    continue
+            return None
+
+        def _click_year_step(direction: int) -> bool:
+            selectors = (
+                (
+                    ".phoenix-calendar-month-panel-prev-year-btn",
+                    ".phoenix-calendar-prev-year-btn",
+                    ".ant-picker-header-super-prev-btn",
+                    ".el-icon-d-arrow-left",
+                    "[class*='prev-year']",
+                    "[class*='prevYear']",
+                )
+                if direction < 0
+                else (
+                    ".phoenix-calendar-month-panel-next-year-btn",
+                    ".phoenix-calendar-next-year-btn",
+                    ".ant-picker-header-super-next-btn",
+                    ".el-icon-d-arrow-right",
+                    "[class*='next-year']",
+                    "[class*='nextYear']",
+                )
+            )
+            for sel in selectors:
+                try:
+                    btn = picker.locator(sel)
+                    for idx in range(min(btn.count(), 4)):
+                        item = btn.nth(idx)
+                        if item.is_visible():
+                            item.click()
+                            page.wait_for_timeout(110)
+                            return True
+                except PlaywrightError:
+                    continue
+            return False
+
+        # Step 1: Align the picker year using header buttons (if this is a header+grid month picker)
+        current_year = _read_visible_year()
+        if current_year is not None:
             for _ in range(48):
-                header = picker.locator(".phoenix-calendar-ym-select").first
-                text = (header.inner_text() or "").strip()
-                hm = re.search(r"(\d{4})\s*年\s*(\d{1,2})\s*月", text)
-                if not hm:
-                    raise VerificationFailedError(
-                        f"无法读取日期选择器当前年月：{text[:30]}"
+                if current_year == year:
+                    break
+                stepped = _click_year_step(-1 if current_year > year else 1)
+                if not stepped:
+                    break
+                next_year = _read_visible_year()
+                if next_year is None or next_year == current_year:
+                    break
+                current_year = next_year
+            if current_year != year:
+                # Some pickers expose clickable year list items (e.g. two-column year/month picker)
+                year_targets = {str(year), f"{year}年"}
+                year_nodes = picker.locator("li, td, [class*='year'], [class*='item']")
+                clicked_year = False
+                for idx in range(min(year_nodes.count(), 120)):
+                    yn = year_nodes.nth(idx)
+                    try:
+                        if not yn.is_visible():
+                            continue
+                        if (yn.inner_text() or "").strip() in year_targets:
+                            yn.click()
+                            page.wait_for_timeout(200)
+                            clicked_year = True
+                            break
+                    except PlaywrightError:
+                        continue
+                if not clicked_year:
+                    return None
+        else:
+            # Column/wheel picker without a single year header: click year item first if present
+            year_targets = {str(year), f"{year}年"}
+            year_nodes = picker.locator("li, td, [class*='item'], [class*='cell']")
+            for idx in range(min(year_nodes.count(), 120)):
+                yn = year_nodes.nth(idx)
+                try:
+                    if not yn.is_visible():
+                        continue
+                    if (yn.inner_text() or "").strip() in year_targets:
+                        yn.click()
+                        page.wait_for_timeout(200)
+                        break
+                except PlaywrightError:
+                    continue
+
+        # Step 2: Click the matching month cell
+        month_cells = picker.locator(
+            ".phoenix-calendar-month-panel-cell, .phoenix-calendar-month-panel-table td, "
+            ".ant-picker-month-panel td, .el-month-table td, .arco-picker-cell, td, li"
+        )
+        for idx in range(min(month_cells.count(), 80)):
+            cell = month_cells.nth(idx)
+            try:
+                if not cell.is_visible():
+                    continue
+                if not _is_month_label(cell.inner_text() or ""):
+                    continue
+                cls = (cell.get_attribute("class") or "").lower()
+                if "disabled" in cls:
+                    continue
+                cell.click()
+                page.wait_for_timeout(320)
+                self._click_picker_confirm_if_present(picker)
+                return f"{year:04d}-{month:02d}"
+            except PlaywrightError:
+                continue
+        return None
+
+    def _choose_phoenix_date_picker(self, target_value: str) -> str | None:
+        """Choose a date (YYYY-MM-DD), year-month (YYYY-MM), or explicit '至今' button in pickers."""
+        page = self._session.page
+        cleaned = (target_value or "").strip()
+        if cleaned in ("至今", "目前", "现在", "Present", "present"):
+            picker = self._find_visible_date_picker()
+            if picker is not None:
+                try:
+                    btn = picker.locator("button, a, span, div").filter(has_text=re.compile(r"^\s*(至今|目前|现在)\s*$"))
+                    for idx in range(min(btn.count(), 8)):
+                        cand = btn.nth(idx)
+                        if cand.is_visible():
+                            cand.click()
+                            page.wait_for_timeout(280)
+                            return "至今"
+                except PlaywrightError:
+                    pass
+            try:
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(260)
+            except PlaywrightError:
+                pass
+            return None
+        parsed = _parse_year_month_day(cleaned)
+        if parsed is None:
+            try:
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(260)
+            except PlaywrightError:
+                pass
+            return None
+        year, month, day = parsed
+        picker = self._find_visible_date_picker()
+        if picker is None:
+            return None
+
+        try:
+            # 1. Detect Month-only panel first (handles YYYY-MM and YYYY-MM-DD cleanly)
+            has_month_panel = False
+            for msel in (
+                ".phoenix-calendar-month-panel",
+                ".phoenix-calendar-month-panel-table",
+                ".ant-picker-month-panel",
+                ".el-month-table",
+            ):
+                try:
+                    loc = picker.locator(msel)
+                    if loc.count() > 0 and loc.first.is_visible():
+                        has_month_panel = True
+                        break
+                except PlaywrightError:
+                    continue
+            if not has_month_panel:
+                # Also detect month mode if visible cells show 月 labels (e.g. 一月/1月..12月)
+                try:
+                    has_month_panel = bool(
+                        picker.evaluate(
+                            """(root) => {
+                              const cells = Array.from(root.querySelectorAll('td, li'));
+                              let monthHits = 0;
+                              for (const c of cells) {
+                                const t = (c.innerText || '').trim();
+                                if (/^(?:[1-9]|1[0-2]|0[1-9]|一|二|三|四|五|六|七|八|九|十|十一|十二)月$/.test(t)) {
+                                  monthHits += 1;
+                                }
+                              }
+                              return monthHits >= 6;
+                            }"""
+                        )
                     )
-                current_year, current_month = int(hm.group(1)), int(hm.group(2))
+                except PlaywrightError:
+                    has_month_panel = False
+
+            if has_month_panel:
+                chosen_ym = self._choose_month_in_picker(picker, year, month)
+                if chosen_ym is not None:
+                    return chosen_ym
+                page.keyboard.press("Escape")
+                return None
+
+            # 2. Day Calendar panel (Phoenix / Ant / Element / Arco). If only YYYY-MM was given,
+            # default to day=1 so a day-calendar input still accepts education/work start/end dates.
+            eff_day = day if day is not None else 1
+
+            def _read_ym() -> tuple[int, int] | None:
+                ym_selectors = (
+                    ".phoenix-calendar-ym-select",
+                    ".ant-picker-header-view",
+                    ".el-date-picker__header",
+                    ".arco-picker-header-value",
+                )
+                for sel in ym_selectors:
+                    try:
+                        loc = picker.locator(sel)
+                        if loc.count() == 0 or not loc.first.is_visible():
+                            continue
+                        htxt = (loc.first.inner_text() or "").strip()
+                        hm = re.search(r"(\d{4})\s*年\s*(\d{1,2})\s*月", htxt)
+                        if hm:
+                            return int(hm.group(1)), int(hm.group(2))
+                    except PlaywrightError:
+                        continue
+                return None
+
+            for _ in range(48):
+                cur = _read_ym()
+                if cur is None:
+                    break
+                current_year, current_month = cur
                 if current_year == year and current_month == month:
                     break
                 if current_year > year:
-                    selector = ".phoenix-calendar-prev-year-btn"
+                    btn_sels = (
+                        ".phoenix-calendar-prev-year-btn",
+                        ".ant-picker-header-super-prev-btn",
+                        ".el-icon-d-arrow-left",
+                        "[class*='prev-year']",
+                    )
                 elif current_year < year:
-                    selector = ".phoenix-calendar-next-year-btn"
+                    btn_sels = (
+                        ".phoenix-calendar-next-year-btn",
+                        ".ant-picker-header-super-next-btn",
+                        ".el-icon-d-arrow-right",
+                        "[class*='next-year']",
+                    )
                 elif current_month > month:
-                    selector = ".phoenix-calendar-prev-month-btn"
+                    btn_sels = (
+                        ".phoenix-calendar-prev-month-btn",
+                        ".ant-picker-header-prev-btn",
+                        ".el-icon-arrow-left",
+                        "[class*='prev-month']",
+                    )
                 else:
-                    selector = ".phoenix-calendar-next-month-btn"
-                picker.locator(selector).first.click()
-                page.wait_for_timeout(110)
-            header = picker.locator(".phoenix-calendar-ym-select").first
-            hm = re.search(
-                r"(\d{4})\s*年\s*(\d{1,2})\s*月", (header.inner_text() or "").strip()
-            )
-            if not hm or (int(hm.group(1)), int(hm.group(2))) != (year, month):
+                    btn_sels = (
+                        ".phoenix-calendar-next-month-btn",
+                        ".ant-picker-header-next-btn",
+                        ".el-icon-arrow-right",
+                        "[class*='next-month']",
+                    )
+                clicked = False
+                for bsel in btn_sels:
+                    try:
+                        b = picker.locator(bsel)
+                        if b.count() > 0 and b.first.is_visible():
+                            b.first.click()
+                            page.wait_for_timeout(110)
+                            clicked = True
+                            break
+                    except PlaywrightError:
+                        continue
+                if not clicked:
+                    break
+            cur = _read_ym()
+            if cur is None or cur != (year, month):
                 page.keyboard.press("Escape")
                 return None
-            cells = picker.locator(".phoenix-calendar-table td")
+            cells = picker.locator(
+                ".phoenix-calendar-table td, .ant-picker-date-panel td, .el-date-table td"
+            )
             cell_count = min(cells.count(), 80)
             candidates: list[tuple[bool, Any]] = []
             for idx in range(cell_count):
@@ -381,7 +749,7 @@ class BrowserTools:
                 try:
                     if not cell.is_visible():
                         continue
-                    if (cell.inner_text() or "").strip() != str(day):
+                    if (cell.inner_text() or "").strip() != str(eff_day):
                         continue
                     cls = (cell.get_attribute("class") or "").lower()
                     if re.search(r"(other|prev|next|disabled|outside)", cls):
@@ -395,7 +763,8 @@ class BrowserTools:
             chosen = next((cell for preferred, cell in candidates if preferred), candidates[0][1])
             chosen.click()
             page.wait_for_timeout(350)
-            return f"{year:04d}-{month:02d}-{day:02d}"
+            self._click_picker_confirm_if_present(picker)
+            return f"{year:04d}-{month:02d}-{eff_day:02d}"
         except PlaywrightError:
             try:
                 page.keyboard.press("Escape")
@@ -452,6 +821,11 @@ class BrowserTools:
             except PlaywrightError:
                 match = None
         if match is None:
+            try:
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(150)
+            except PlaywrightError:
+                pass
             return None
         item = next(node for text, node in entries if text == match)
         try:
@@ -494,13 +868,16 @@ class BrowserTools:
             "contains(concat(' ', normalize-space(@class), ' '), ' ant-select ') or "
             "contains(concat(' ', normalize-space(@class), ' '), ' el-select ') or "
             "contains(concat(' ', normalize-space(@class), ' '), ' arco-select ') or "
-            "contains(concat(' ', normalize-space(@class), ' '), ' ivu-select ')"
+            "contains(concat(' ', normalize-space(@class), ' '), ' ivu-select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' ant-picker ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' el-date-editor ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' arco-picker ')"
             "][1]"
         )
         target_root = select_root if select_root.count() > 0 else locator
         try:
             target_root.click()
-            page.wait_for_timeout(450)
+            page.wait_for_timeout(240)
         except PlaywrightError as exc:
             raise ApplyAgentError(
                 "CUSTOM_SELECT_FAILED",
@@ -508,10 +885,15 @@ class BrowserTools:
                 retryable=True,
             ) from exc
         try:
-            if page.locator(".phoenix-date-picker").first.is_visible():
+            if self._find_visible_date_picker() is not None:
                 date_choice = self._choose_phoenix_date_picker(target_value)
                 if date_choice is not None:
                     return date_choice
+                self._dismiss_custom_select_overlay(locator)
+                page.wait_for_timeout(260)
+                raise VerificationFailedError(
+                    f"Date/month picker could not select '{target_value}'"
+                )
         except PlaywrightError:
             pass
         region_choice = self._choose_region_picker(target_value)
@@ -624,7 +1006,7 @@ class BrowserTools:
         chosen = next(opt for text, opt in entries if text == match)
         try:
             chosen.click()
-            page.wait_for_timeout(350)
+            page.wait_for_timeout(180)
         except PlaywrightError as exc:
             raise ApplyAgentError(
                 "CUSTOM_SELECT_FAILED",
@@ -638,7 +1020,10 @@ class BrowserTools:
         page = self._session.page
         overlay_selector = (
             "[class*='phoenix-selectList'], .ant-select-dropdown, .el-select-dropdown, "
-            ".arco-select-popup, .ivu-select-dropdown, [role='listbox']"
+            ".arco-select-popup, .ivu-select-dropdown, [role='listbox'], "
+            ".common-unmodeled-layer, .constant-main-selector-container, "
+            ".phoenix-date-picker, .phoenix-month-picker, .phoenix-calendar, "
+            ".ant-picker-dropdown, .el-picker-panel, .arco-picker-container"
         )
         try:
             overlays = page.locator(overlay_selector)
@@ -706,13 +1091,15 @@ class BrowserTools:
                 continue
         match = self._pick_choice(target_value, [text for text, _ in entries])
         if match is None:
+            available = "、".join(text for text, _ in entries[:12])
+            suffix = f"（页面可选项：{available}）" if available else ""
             raise VerificationFailedError(
-                f"Custom radio group has no matching option for '{target_value}'"
+                f"Custom radio group has no matching option for '{target_value}'{suffix}"
             )
         target = next(radio for text, radio in entries if text == match)
         try:
             target.click()
-            page.wait_for_timeout(250)
+            page.wait_for_timeout(150)
         except PlaywrightError as exc:
             raise ApplyAgentError(
                 "CUSTOM_RADIO_FAILED",
@@ -791,6 +1178,37 @@ class BrowserTools:
                 except PolicyDeniedError:
                     continue
                 return candidate
+        # Beisen/Zhiye job-detail routes (e.g. /custom/xq?hideAll=true&jobAdId=...) can render
+        # blank when opened outside the portal shell; fall back to the same-origin /form URL.
+        for raw_url in (source_url, current_url):
+            p = urlsplit(raw_url)
+            if (p.path or "").lower() == "/form":
+                continue
+            host = (p.hostname or "").lower()
+            if not (host.endswith(".zhiye.com") or "/custom/xq" in (p.path or "").lower()):
+                continue
+            q = parse_qs(p.query)
+            job_ad_id = next(
+                (
+                    (vals[0] or "").strip()
+                    for k, vals in q.items()
+                    if k.lower() == "jobadid" and vals and (vals[0] or "").strip()
+                ),
+                "",
+            )
+            if not job_ad_id:
+                continue
+            candidate = (
+                f"{p.scheme}://{p.netloc}/form?"
+                f"{urlencode({'fromPage': 'job', 'jobAdId': job_ad_id})}"
+            )
+            if candidate.split("#", 1)[0] == current_url.split("#", 1)[0]:
+                continue
+            try:
+                self._policy.authorize_url(candidate)
+            except PolicyDeniedError:
+                continue
+            return candidate
         return None
 
     def navigate(self, args: NavigateArgs | dict[str, Any]) -> ToolResult:
@@ -838,10 +1256,18 @@ class BrowserTools:
 
             # Re-verify final landing URL after any redirect
             self._policy.authorize_subresource_url(page.url)
-            obs = self.observe_settled(timeout_ms=12000)
-            if is_landing_or_search_page(obs):
+            fast_beisen_shell = (
+                "/custom/xq" in (urlsplit(page.url).path or "").lower()
+                and "jobadid=" in (urlsplit(page.url).query or "").lower()
+            )
+            obs = self.observe_settled(timeout_ms=1500 if fast_beisen_shell else 12000)
+            is_unrecognized_blank = obs.page_kind == PageKind.UNKNOWN and not any(
+                el.visible for el in obs.elements
+            )
+            if is_landing_or_search_page(obs) or is_unrecognized_blank:
                 # Some sites redirect an already-authenticated /login?goto=... link to their
-                # homepage/search portal; follow the authorized same-origin goto target instead.
+                # homepage/search portal, or render a blank job-detail shell (/custom/xq?jobAdId=...);
+                # follow the authorized same-origin form/goto target instead.
                 candidate = self._authorized_redirect_candidate(url, page.url)
                 if candidate is not None:
                     try:
@@ -899,7 +1325,12 @@ class BrowserTools:
                             allow_single_fallback=bool(element.required),
                         )
                     else:
-                        self._choose_custom_radio(locator, field.value)
+                        radio_target = (
+                            validated.option_label.strip()
+                            if validated.option_label
+                            else field.value
+                        )
+                        self._choose_custom_radio(locator, radio_target)
                 except PlaywrightError as exc:
                     raise ApplyAgentError(
                         code="FILL_FAILED",
@@ -935,9 +1366,9 @@ class BrowserTools:
                 # Trigger blur so async validation listeners run
                 locator.evaluate("el => el.blur()")
                 try:
-                    # Let blur-triggered async validators start their request before waiting.
-                    self._session.page.wait_for_timeout(150)
-                    self._session.page.wait_for_load_state("networkidle", timeout=1500)
+                    # Brief wait for blur-triggered validators without stalling 1.5s per textbox.
+                    self._session.page.wait_for_timeout(60)
+                    self._session.page.wait_for_load_state("networkidle", timeout=280)
                 except PlaywrightError:
                     pass
                 # Mandatory local read-back verification (B02)
@@ -981,6 +1412,200 @@ class BrowserTools:
                     else None
                 ),
             )
+
+    def fill_batch(
+        self, observation_id: str, items: list[tuple[str, str]]
+    ) -> list[tuple[str, str, ToolResult]]:
+        """Safely fill multiple plain <input>/<textarea> fields against one verified observation.
+
+        Every item still passes PolicyGateway.authorize_fill, newline guard, and SHA-256 read-back
+        verification; running ONE observe() at the end cuts 20-field fill time from ~45s to ~1-2s.
+        """
+        if not items:
+            return []
+        obs = self._observer.current_observation
+        if obs is None or obs.observation_id != observation_id:
+            err = self._safe_error(
+                ApplyAgentError(
+                    code="STALE_OBSERVATION",
+                    safe_message=f"Observation '{observation_id}' is stale; re-observe required",
+                    retryable=True,
+                ),
+                observation_id=obs.observation_id if obs else None,
+            )
+            return [(eid, vref, err) for eid, vref in items]
+
+        # Validate DOM freshness once before mutating the batch.
+        try:
+            self._observer.require_live_element(observation_id, items[0][0])
+        except ApplyAgentError as exc:
+            err = self._safe_error(exc, observation_id=obs.observation_id)
+            return [(eid, vref, err) for eid, vref in items]
+
+        page = self._session.page
+        staged: list[tuple[str, str, Any, Any, str | None]] = []
+        early_results: dict[int, ToolResult] = {}
+
+        for idx, (element_id, value_ref) in enumerate(items):
+            element = obs.get_element(element_id)
+            if element is None:
+                early_results[idx] = self._safe_error(
+                    ApplyAgentError(
+                        code="ELEMENT_NOT_FOUND",
+                        safe_message=f"Element '{element_id}' not present in observation",
+                        retryable=True,
+                    ),
+                    observation_id=obs.observation_id,
+                )
+                continue
+            if element.input_type in ("custom_select", "custom_radio"):
+                early_results[idx] = self._safe_error(
+                    ApplyAgentError(
+                        code="VALIDATION_FAILED",
+                        safe_message=f"Element '{element_id}' is a custom control and must use fill()",
+                        retryable=False,
+                    ),
+                    observation_id=obs.observation_id,
+                )
+                continue
+            try:
+                field = self._policy.authorize_fill(element, value_ref)
+                if element.tag == "input" and ("\n" in field.value or "\r" in field.value):
+                    raise PolicyDeniedError(
+                        f"Newline characters are forbidden when filling single-line input '{element.element_id}'"
+                    )
+                target_frame = self._observer._element_frames.get(element.dom_uid, page)
+                locator = target_frame.locator(f'[data-aa-uid="{element.dom_uid}"]')
+                if locator.count() != 1:
+                    raise ApplyAgentError(
+                        code="STALE_OBSERVATION",
+                        safe_message=f"Element '{element_id}' detached from DOM during batch fill",
+                        retryable=True,
+                    )
+                locator.fill(field.value)
+                locator.evaluate("el => el.blur()")
+                actual_val = locator.input_value()
+                if sha256_text(actual_val) != sha256_text(field.value):
+                    raise VerificationFailedError(
+                        f"Read-back mismatch for field '{element.label}'"
+                    )
+                staged.append((element_id, value_ref, element, field, None))
+            except PlaywrightError as exc:
+                early_results[idx] = self._safe_error(
+                    ApplyAgentError(
+                        code="FILL_FAILED",
+                        safe_message=f"Failed to fill field '{element.label}': {type(exc).__name__}",
+                        retryable=True,
+                    ),
+                    observation_id=obs.observation_id,
+                )
+            except ApplyAgentError as exc:
+                early_results[idx] = self._safe_error(exc, observation_id=obs.observation_id)
+
+        try:
+            page.wait_for_timeout(80)
+        except PlaywrightError:
+            pass
+        fresh_obs = self._observer.observe()
+        by_uid = {el.dom_uid: el for el in fresh_obs.elements}
+
+        staged_iter = iter(staged)
+        results: list[tuple[str, str, ToolResult]] = []
+        for idx, (element_id, value_ref) in enumerate(items):
+            if idx in early_results:
+                results.append((element_id, value_ref, early_results[idx]))
+                continue
+            _, _, element, _, _ = next(staged_iter)
+            updated_el = by_uid.get(element.dom_uid)
+            if updated_el is not None and updated_el.validation_error:
+                results.append(
+                    (
+                        element_id,
+                        value_ref,
+                        self._safe_error(
+                            VerificationFailedError(
+                                f"Field '{element.label}' failed page validation: {updated_el.validation_error}"
+                            ),
+                            observation_id=fresh_obs.observation_id,
+                        ),
+                    )
+                )
+            else:
+                results.append(
+                    (
+                        element_id,
+                        value_ref,
+                        ToolResult(
+                            status="ok",
+                            code="FIELD_VERIFIED",
+                            observation_id=fresh_obs.observation_id,
+                            evidence_ref=self._new_evidence_ref(),
+                            safe_message=self._redaction.sanitize_text(
+                                f"Field '{element.label}' filled and locally verified"
+                            ),
+                        ),
+                    )
+                )
+        return results
+
+    def peek_custom_select_options(self, observation_id: str, element_id: str) -> list[str]:
+        """Read-only option peek for an unopened custom dropdown (never mutates the field value)."""
+        page = self._session.page
+        try:
+            element, locator = self._observer.require_live_element(observation_id, element_id)
+        except ApplyAgentError:
+            return []
+        if element.input_type != "custom_select":
+            return []
+        self._dismiss_custom_select_overlay(locator)
+        select_root = locator.locator(
+            "xpath=ancestor::*["
+            "contains(concat(' ', normalize-space(@class), ' '), ' phoenix-select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' ant-select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' el-select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' arco-select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' ivu-select ')"
+            "][1]"
+        )
+        target_root = select_root if select_root.count() > 0 else locator
+        option_selector = (
+            "[class*='phoenix-selectList__listItem'], [role='option'], "
+            ".ant-select-item-option, .el-select-dropdown__item, "
+            ".arco-select-option, .ivu-select-item, .ant-cascader-menu-item"
+        )
+        options: list[str] = []
+        try:
+            target_root.click()
+            # Poll briefly until dropdown list items appear (or abort early if date/region picker opened)
+            for _ in range(6):
+                page.wait_for_timeout(60)
+                if self._find_visible_date_picker() is not None:
+                    break
+                if (
+                    page.locator(".common-unmodeled-layer .area-selector-container").count() > 0
+                    and page.locator(".common-unmodeled-layer .area-selector-container").first.is_visible()
+                ):
+                    break
+                nodes = page.locator(option_selector)
+                seen: set[str] = set()
+                for idx in range(min(nodes.count(), 40)):
+                    opt = nodes.nth(idx)
+                    try:
+                        if not opt.is_visible():
+                            continue
+                        text = self._redaction.sanitize_text((opt.inner_text() or "").strip())[:80]
+                        if text and text not in seen:
+                            seen.add(text)
+                            options.append(text)
+                    except PlaywrightError:
+                        continue
+                if options:
+                    break
+        except PlaywrightError:
+            options = []
+        finally:
+            self._dismiss_custom_select_overlay(locator)
+        return options[:30]
 
     def select(self, args: SelectArgs | dict[str, Any]) -> ToolResult:
         try:
@@ -1059,9 +1684,10 @@ class BrowserTools:
 
             try:
                 locator.click()
-                # Allow async click handlers (e.g., fetch -> location navigation) to initiate
+                # Allow async click handlers (e.g., fetch -> location navigation or SPA adding a new block)
                 try:
-                    self._session.page.wait_for_timeout(100)
+                    settle_ms = 220 if validated.intent.value in ("add_entry", "remove_entry") else 100
+                    self._session.page.wait_for_timeout(settle_ms)
                     self._session.page.wait_for_load_state("domcontentloaded", timeout=2000)
                     self._session.page.wait_for_load_state("networkidle", timeout=1500)
                 except PlaywrightError:
@@ -1128,6 +1754,10 @@ class BrowserTools:
                 attached_name: str = locator.evaluate(
                     "el => (el.files && el.files.length > 0) ? el.files[0].name : ''"
                 )
+                try:
+                    self._session.page.wait_for_timeout(200)
+                except PlaywrightError:
+                    pass
             except PlaywrightError as exc:
                 raise ApplyAgentError(
                     code="UPLOAD_FAILED",

@@ -327,6 +327,12 @@ def _resume_message_for_state(task: Any, pending: list[str]) -> tuple[str, bool]
 
 def _status_message(task: Any, pending: list[str], steps: list[dict[str, Any]]) -> str:
     lines = [f"当前状态：{_state_label(task.state)}。"]
+    if task.state == TaskState.VERIFYING:
+        lines.append(
+            "说明：之前已点击过一次提交，为防重复投递系统暂停在待核验。"
+            "请在左侧「待我处理」点「打开原岗位网页核对」看官网状态，确认后直接点「我已确认投递成功」或「未投递，直接重新填表」；"
+            "也可以直接在这里回复我「我确认已投递成功」或「确认未投递，帮我重新填表」。"
+        )
     if pending:
         lines.append("待你处理：" + "；".join(pending) + "。")
     if steps:

@@ -7,22 +7,28 @@ from typing import Any
 from backend.app.policy.redaction import RedactionGuard
 from backend.app.tasks.agent_activity import STATE_LABELS_ZH, build_task_activity
 
-CONTEXT_SUMMARY_LIMIT = 10000
-ACTIVITY_LIMIT = 30
+CONTEXT_SUMMARY_LIMIT = 12000
+ACTIVITY_LIMIT = 20
 UNFILLED_PREVIEW_LIMIT = 12
+ACTIVE_REVIEW_STATUSES = ("pending", "approved")
 
 
-def summarize_task_review(store: Any, task_id: str) -> dict[str, Any] | None:
+def summarize_task_review(
+    store: Any, task_id: str, *, active_only: bool = True
+) -> dict[str, Any] | None:
     """Return sanitized review-manifest statistics and field details for a task.
 
-    Shared by the chat context summary and the task chat agent tools so both report the
-    exact same field counts.
+    When ``active_only=True`` (default), stale ``consumed`` / ``invalid`` / ``expired``
+    snapshots from earlier attempts are ignored so the model never confuses historical
+    state with the live open webpage.
     """
     try:
         snapshot = store.get_latest_review(task_id)
     except Exception:
         return None
     if snapshot is None:
+        return None
+    if active_only and str(snapshot.status or "").lower() not in ACTIVE_REVIEW_STATUSES:
         return None
     manifest = snapshot.manifest if isinstance(snapshot.manifest, dict) else {}
     raw_fields = manifest.get("fields") if isinstance(manifest.get("fields"), list) else []
@@ -99,8 +105,9 @@ def build_chat_context_summary(
     task_id: str | None = None,
     site_experience: Any | None = None,
     application_lists: Any | None = None,
+    worker: Any | None = None,
 ) -> str:
-    """Return a concise, sanitized summary of confirmed profile/memories/tasks for chat."""
+    """Return a concise, sanitized summary of live page + confirmed profile/memories/tasks."""
     sections: list[str] = []
 
     if task_id:
@@ -114,16 +121,31 @@ def build_chat_context_summary(
             lines = ["[当前投递任务]"]
             if job is not None:
                 lines.append(f"- 公司 / 岗位: {job.company_name} / {job.title}")
-            lines.append(f"- 任务状态: {STATE_LABELS_ZH.get(task.state.value, task.state.value)}")
+            lines.append(f"- 任务状态: {STATE_LABELS_ZH.get(task.state.value, task.state.value)} ({task.state.value})")
             if task.error_code:
                 lines.append(f"- 最近错误码: {task.error_code}")
+            # Live open webpage is ALWAYS the highest-authority ground truth over stale logs/history.
+            live_blocks = None
+            if worker is not None and callable(getattr(worker, "read_live_blocks_summary", None)):
+                try:
+                    live_blocks = worker.read_live_blocks_summary(task_id, max_chars=2600)
+                except Exception:
+                    live_blocks = None
+            if live_blocks:
+                lines.append("- 浏览器状态: 已打开当前投递网页（下方为实时网页真相，优先于历史聊天与旧记录）")
+                sections.append(
+                    "[当前实时打开的网页（最高真相源，可直接调用 page_* 工具原地修改）]\n"
+                    + live_blocks
+                )
+            else:
+                lines.append("- 浏览器状态: 当前无已打开标签页")
             pending = store.list_human_requests(task_id, status="pending")
             for req in pending[:5]:
                 label = req.field_label or req.field_key
                 question = str((req.question_schema or {}).get("question") or "").strip()
                 suffix = f"（{question}）" if question and question != label else ""
                 lines.append(f"- 待你处理: {label}{suffix}")
-            review = summarize_task_review(store, task_id)
+            review = summarize_task_review(store, task_id, active_only=True)
             if review is not None:
                 lines.extend(_review_context_lines(review))
             if site_experience is not None:
@@ -143,7 +165,7 @@ def build_chat_context_summary(
                 lines.append("- 当前 Agent 最近动作:")
                 for step in activity:
                     lines.append(f"  · {step['text']}")
-            sections.append("\n".join(lines))
+            sections.insert(0, "\n".join(lines))
         except Exception:
             pass
 
@@ -163,6 +185,14 @@ def build_chat_context_summary(
                     f"- {item.get('entity_key')}.{item.get('field_key')}: {item.get('masked_value')}"
                 )
             sections.append("\n".join(lines))
+        from backend.app.agent.form_blocks import format_stage_linked_hints
+
+        stage_hints = format_stage_linked_hints(profile, redaction=redaction)
+        if stage_hints:
+            sections.append(
+                "[教育阶段与成果关联（硕士/本科对应奖项与成果）]\n"
+                + "\n".join(f"- {hint}" for hint in stage_hints)
+            )
     except Exception:
         pass
 
