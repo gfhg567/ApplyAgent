@@ -584,6 +584,7 @@ class AppRuntime:
             continue_fill_page_fn=self.worker.continue_fill_open_page,
             reparse_resume_fn=self.smart_parse_resume_to_profile,
             resolve_verifying_fn=self.resolve_verifying_from_chat,
+            open_career_website_fn=self.open_career_website_from_chat,
             live_page_bridge=live_bridge,
         )
         native_tool_method = getattr(provider, "tool_chat_completion", None)
@@ -1789,6 +1790,100 @@ class AppRuntime:
                 )
             return updated
         raise ApplyAgentError(code="INVALID_INPUT", safe_message=f"Invalid manual_outcome: {outcome}")
+
+    def open_career_website_from_chat(
+        self,
+        *,
+        url: str = "",
+        company_name: str = "",
+        title: str = "",
+        cancel_task_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Open a user-requested company career website directly in the visible browser as a live task."""
+        import uuid
+
+        from backend.app.discovery.career_sites import lookup_company_career_site
+        from backend.app.registry.service import derive_application_key, normalize_apply_url
+
+        raw_url = (url or "").strip()
+        raw_company = (company_name or "").strip()
+        matched_entry = lookup_company_career_site(raw_company) if raw_company else None
+        if not raw_url and matched_entry is not None:
+            raw_url = matched_entry.url
+            if not raw_company:
+                raw_company = matched_entry.company
+        if not raw_url:
+            return {
+                "ok": False,
+                "error": (
+                    f"暂未在内置官方校招目录中找到「{raw_company or '该企业'}」的直达链接；"
+                    "请提供一个 https:// 招聘官网链接，或我也可以按关键词帮你搜一下。"
+                ),
+            }
+        if not raw_url.startswith(("http://", "https://")):
+            raw_url = f"https://{raw_url}"
+
+        origin, normalized_url = normalize_apply_url(
+            raw_url, allow_loopback=self.allow_explicit_loopback
+        )
+        # User explicitly instructed opening this website in chat: authorize origin cleanly.
+        self.enforce_real_site_policy(origin, site_authorized=True)
+
+        resolved_company = raw_company or (matched_entry.company if matched_entry else "") or (
+            urlsplit(normalized_url).hostname or "企业官网"
+        )
+        resolved_title = (title or "").strip()[:180] or f"{resolved_company} 官网投递"
+
+        imp = self.registry.import_job(
+            company_name=resolved_company[:180],
+            title=resolved_title,
+            apply_url=normalized_url,
+            allow_loopback=self.allow_explicit_loopback,
+        )
+        task_id = f"task-{uuid.uuid4().hex[:12]}"
+        url_ref = self.register_task_urls(task_id, imp.job.apply_url)
+        # Append short suffix so opening the same career portal homepage again never collides.
+        app_key = f"{derive_application_key(imp.job.apply_url, imp.job.id)}:{task_id[-6:]}"
+        task = self.store.create_task(
+            task_id=task_id,
+            job_ref=imp.job.id,
+            profile_fixture_ref="live:default",
+            apply_url_ref=url_ref,
+            allowed_origin=origin,
+            form_type="standard",
+            application_key=app_key,
+        )
+
+        cancelled_prev = False
+        if cancel_task_id and cancel_task_id != task.id:
+            try:
+                prev = self.store.get_task(cancel_task_id)
+                if prev.state.value in ("queued", "running", "waiting_human", "paused", "review", "failed"):
+                    self.worker.request_cancel(prev.id, expected_revision=prev.revision)
+                    cancelled_prev = True
+            except Exception:
+                cancelled_prev = False
+
+        started_state = task.state.value
+        try:
+            claimed = self.worker.request_start(task.id, expected_revision=task.revision)
+            started_state = claimed.state.value
+        except ApplyAgentError as exc:
+            if exc.code != "WORKER_UNAVAILABLE":
+                raise
+
+        return {
+            "ok": True,
+            "task_id": task.id,
+            "job_id": imp.job.id,
+            "url": normalized_url,
+            "alt_url": matched_entry.alt_url if matched_entry else "",
+            "company_name": resolved_company,
+            "title": resolved_title,
+            "state": started_state,
+            "cancelled_previous_task": cancelled_prev,
+            "message": f"已在浏览器中为你打开「{resolved_company}」官方招聘网站（{normalized_url}），并新建投递任务 {task.id}。",
+        }
 
     def _restore_task_urls(self) -> None:
         """Re-register approved URL refs for non-terminal tasks after a process restart.

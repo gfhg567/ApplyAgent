@@ -65,6 +65,7 @@ const TOOL_LABELS: Record<string, string> = {
   parse_job_doc_url: '解析岗位文档',
   import_local_jobs_file: '导入岗位表格',
   discover_company_jobs: '检索企业岗位',
+  open_career_website: '打开企业招聘网站',
   create_batch_application_list: '创建投递清单',
 };
 

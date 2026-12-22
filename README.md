@@ -184,7 +184,7 @@ npm --prefix apps\desktop run test:e2e   # 需要可交互 Windows 桌面会话
 
 - 后端全量：**301 passed, 0 failed, 0 skipped**（耗时 419.64s；已修复此前 `eval/suites/sprint03.py` 的 IDEM01/REV01 真实站点白名单夹具问题，独立评测 `eval.run --suite sprint03` **14/14 passed**，零敏感泄漏）。
 - 桌面端：`typecheck`、`vitest`（8 文件 / **60 passed**）、`build`、Electron 全链路 E2E（**退出码 0**，81 个白名单桥方法，5 栏主导航与 `JobSheetImportPage` 验通，待核验只读核验、零敏感/令牌泄漏审计及子进程退出清理全绿）。
-- Windows 打包：`npm --prefix apps/desktop run dist:win` 构建成功，生成 `apps/desktop/release/ApplyAgent-Setup-0.5.0.exe`（约 181.4MB，SHA256 `74D95C04...64E40D`）；`win-unpacked\ApplyAgent.exe` 经 Playwright 启动与冻结后端任务实测通过（5 栏主导航 / 81 项白名单桥 / 冻结后端自动回退系统 `msedge` / 24365 职位详情页与地方平台登录页均准确进入 `waiting_human` 研判提示而不误报完成）。安装包未签名，静默安装回归未在沙箱内执行。
+- Windows 打包：`npm --prefix apps/desktop run dist:win` 构建成功，生成 `apps/desktop/release/ApplyAgent-Setup-0.5.0.exe`（约 181.4MB，SHA256 `CB060806...95EE639`）；`win-unpacked\ApplyAgent.exe` 经 Playwright 启动与冻结后端任务实测通过（5 栏主导航 / 81 项白名单桥 / 冻结后端自动回退系统 `msedge` / 24365 详情页与地方登录页研判防误报 / 聊天助手 `open_career_website` 直开企业招聘官网）。安装包未签名，静默安装回归未在沙箱内执行。
 
 ## 六、关键约束与说明
 

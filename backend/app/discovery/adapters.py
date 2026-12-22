@@ -679,24 +679,55 @@ def _search_feishu_hire(
     seen: set[str] = set()
     total_count = 0
     try:
+        from urllib.parse import unquote
+
         with _new_client(timeout_s, transport, headers) as client:
-            # Bootstrap public session / CSRF token (read-only GET)
-            csrf_token = ""
-            try:
-                boot = client.get(f"{base}/{portal_path}/position")
-                csrf_token = boot.cookies.get("atsx-csrf-token") or client.cookies.get("atsx-csrf-token") or ""
-            except httpx.HTTPError:
-                pass
-            if csrf_token:
-                client.headers["x-csrf-token"] = csrf_token
-            offset = 0
-            for _page in range(_MAX_PAGES):
-                if len(cards) >= limit:
-                    break
-                payload: dict[str, Any] = {
+            path_candidates = [portal_path]
+            for alt_path in ("campus", "index", "school"):
+                if alt_path not in path_candidates:
+                    path_candidates.append(alt_path)
+
+            active_path = portal_path
+            resp: httpx.Response | None = None
+            last_status = 0
+            for cand_path in path_candidates:
+                active_path = cand_path
+                client.headers["Referer"] = f"{base}/{cand_path}/position"
+                client.headers["website-path"] = cand_path
+                # Bootstrap public session / CSRF token (read-only GET + Feishu csrf/token endpoint)
+                csrf_token = ""
+                try:
+                    boot = client.get(f"{base}/{cand_path}/position")
+                    csrf_token = (
+                        boot.cookies.get("atsx-csrf-token")
+                        or client.cookies.get("atsx-csrf-token")
+                        or ""
+                    )
+                except httpx.HTTPError:
+                    pass
+                if not csrf_token:
+                    try:
+                        tok_resp = client.post(f"{base}/api/v1/csrf/token", json={})
+                        csrf_token = (
+                            tok_resp.cookies.get("atsx-csrf-token")
+                            or client.cookies.get("atsx-csrf-token")
+                            or ""
+                        )
+                        if not csrf_token and tok_resp.status_code < 400:
+                            tok_body = tok_resp.json()
+                            if isinstance(tok_body, dict):
+                                tdata = tok_body.get("data")
+                                if isinstance(tdata, dict):
+                                    csrf_token = str(tdata.get("token") or "")
+                    except Exception:
+                        pass
+                if csrf_token:
+                    client.headers["x-csrf-token"] = unquote(csrf_token)
+
+                probe_payload: dict[str, Any] = {
                     "keyword": keyword,
                     "limit": page_size,
-                    "offset": offset,
+                    "offset": 0,
                     "job_category_id_list": [],
                     "tag_id_list": [],
                     "location_code_list": [],
@@ -705,9 +736,40 @@ def _search_feishu_hire(
                     "portal_type": portal_type,
                     "portal_entrance": 1,
                 }
-                resp = client.post(f"{base}/api/v1/search/job/posts", json=payload)
-                if resp.status_code >= 400:
-                    return CollectOutcome("error", f"飞书招聘门户检索失败（HTTP {resp.status_code}）")
+                cand_resp = client.post(f"{base}/api/v1/search/job/posts", json=probe_payload)
+                last_status = cand_resp.status_code
+                if cand_resp.status_code < 400:
+                    resp = cand_resp
+                    break
+                if cand_resp.status_code not in (403, 404, 405):
+                    resp = cand_resp
+                    break
+
+            if resp is None or resp.status_code >= 400:
+                code_num = resp.status_code if resp is not None else last_status
+                return CollectOutcome("error", f"飞书招聘门户检索失败（HTTP {code_num}）")
+
+            portal_path = active_path
+            offset = 0
+            for _page in range(_MAX_PAGES):
+                if len(cards) >= limit:
+                    break
+                if _page > 0:
+                    payload: dict[str, Any] = {
+                        "keyword": keyword,
+                        "limit": page_size,
+                        "offset": offset,
+                        "job_category_id_list": [],
+                        "tag_id_list": [],
+                        "location_code_list": [],
+                        "subject_id_list": [],
+                        "recruitment_id_list": [],
+                        "portal_type": portal_type,
+                        "portal_entrance": 1,
+                    }
+                    resp = client.post(f"{base}/api/v1/search/job/posts", json=payload)
+                    if resp.status_code >= 400:
+                        return CollectOutcome("error", f"飞书招聘门户检索失败（HTTP {resp.status_code}）")
                 try:
                     body = resp.json()
                 except ValueError:
