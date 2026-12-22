@@ -24,10 +24,12 @@ from backend.app.agent.form_blocks import (
 from backend.app.agent.state import AgentState, assert_state_sanitized, initial_agent_state
 from backend.app.browser.page_signals import (
     application_field_elements,
+    detect_regional_portal_hint,
     find_add_entry_control,
     find_all_add_entry_controls,
     find_expand_control,
     is_landing_or_search_page,
+    is_non_form_page,
     is_search_like_element,
 )
 from backend.app.browser.tools import BrowserTools, pick_choice_label
@@ -308,6 +310,7 @@ class HybridLangGraphAgent:
         self._ai_page_plans: dict[tuple[str, str, str], dict[str, dict[str, object]]] = {}
         self._ai_page_queried: set[tuple[str, str, str]] = set()
         self._ai_page_tail_queried: set[tuple[str, str, str]] = set()
+        self._page_analysis_cache: dict[tuple[str, str], dict[str, object]] = {}
         # Runtime-only cache of read-only peeked dropdown options (task_id, dom_uid) -> options
         self._peeked_options: dict[tuple[str, str], list[str]] = {}
         self._peeked_attempted: set[tuple[str, str]] = set()
@@ -437,6 +440,9 @@ class HybridLangGraphAgent:
         self, task_id: str, obs: PageObservation
     ) -> ClickToolCall | None:
         """Click safe expand/add-entry controls when profile has more entries than DOM rows."""
+        # Never blindly click "展开更多" on non-form pages (e.g., job detail pages).
+        if not application_field_elements(obs):
+            return None
         clicked = self._clicked_safe_controls.setdefault(task_id, set())
         expand = find_expand_control(obs)
         if expand is not None and self._safe_control_key(expand) not in clicked:
@@ -1600,6 +1606,153 @@ class HybridLangGraphAgent:
             }
         return {"navigated": True, "next_route": "observe"}
 
+    def _candidate_public_background(self, task_id: str) -> list[str]:
+        """Collect sanitized public-only background facts (school/degree/major/year/city) for eligibility analysis."""
+        public_keys = {
+            "school",
+            "university",
+            "college",
+            "degree",
+            "education",
+            "major",
+            "graduation_year",
+            "grad_year",
+            "graduation_date",
+            "city",
+            "preferred_city",
+            "work_city",
+            "target_city",
+            "current_city",
+        }
+        items: list[str] = []
+        seen: set[str] = set()
+        try:
+            refs = self._build_safe_fact_refs(task_id)
+        except Exception:
+            refs = []
+        for ref in refs:
+            if ref.sensitivity != "public":
+                continue
+            if is_sensitive_field_key(ref.field_key):
+                continue
+            key_low = (ref.field_key or "").lower()
+            if not any(pk in key_low for pk in public_keys):
+                continue
+            val = (ref.masked_preview or "").strip()
+            if not val or val == "[SENSITIVE_MASKED]":
+                continue
+            line = self._redaction.sanitize_text(f"{ref.label or ref.field_key}：{val}")[:100]
+            if line not in seen:
+                seen.add(line)
+                items.append(line)
+        if len(items) < 3:
+            excerpt = self._resume_full_text(max_chars=400).strip()
+            if excerpt:
+                items.append(f"简历摘要：{excerpt[:360]}")
+        return items[:10]
+
+    def _emit_page_analysis_event(
+        self, task_id: str, *, headline: str, summary: str, warn: bool
+    ) -> None:
+        try:
+            self._store.append_event(
+                task_id=task_id,
+                event_type="action.verified",
+                payload={
+                    "operation": "ai_page_analysis",
+                    "action_key": "ai_page_analysis:page",
+                    "headline": self._redaction.sanitize_text(headline)[:60],
+                    "summary": self._redaction.sanitize_text(summary)[:220],
+                    "warn": bool(warn),
+                    "status": "verified",
+                },
+            )
+        except Exception:
+            pass
+
+    def _analyze_page_for_human_handoff(
+        self,
+        task: TaskRecord,
+        obs: PageObservation,
+        *,
+        default_label: str,
+        default_question: str,
+    ) -> tuple[str, str]:
+        """Use LLM (with deterministic regional-portal fallback) to explain non-form/login/mismatch pages."""
+        cache_key = (task.id, obs.page_fingerprint)
+        result = self._page_analysis_cache.get(cache_key)
+        analyzer = (
+            getattr(self._provider, "analyze_page_situation", None)
+            if self._provider is not None
+            else None
+        )
+        if result is None and callable(analyzer):
+            visible_actions = [
+                self._redaction.sanitize_text((el.label or "").strip())[:48]
+                for el in obs.elements
+                if el.visible and el.role in ("button", "link") and (el.label or "").strip()
+            ][:25]
+            visible_fields = [
+                self._redaction.sanitize_text((el.label or el.name_attr or "").strip())[:48]
+                for el in obs.elements
+                if el.visible and el.role not in ("button", "link") and (el.label or el.name_attr)
+            ][:20]
+            try:
+                raw_res = analyzer(
+                    origin=obs.origin,
+                    url_path=obs.url_path,
+                    title=obs.title,
+                    page_kind=obs.page_kind.value,
+                    page_text_excerpt=obs.page_text_excerpt,
+                    visible_actions=visible_actions,
+                    visible_field_labels=visible_fields,
+                    target_job=dict(self._job_context or {}),
+                    candidate_background=self._candidate_public_background(task.id),
+                )
+                if isinstance(raw_res, dict) and raw_res.get("analysis"):
+                    result = raw_res
+                    self._page_analysis_cache[cache_key] = result
+            except Exception:
+                result = None
+
+        if isinstance(result, dict):
+            headline = self._redaction.sanitize_text(str(result.get("headline") or default_label))[:48]
+            analysis = self._redaction.sanitize_text(str(result.get("analysis") or ""))[:360]
+            suggested = self._redaction.sanitize_text(str(result.get("suggested_action") or ""))[:180]
+            mismatch = (not bool(result.get("eligibility_ok", True))) or str(
+                result.get("situation") or ""
+            ) in ("eligibility_mismatch", "wrong_portal", "job_unavailable")
+            prefix = "⚠️ " if mismatch else ""
+            question = f"{prefix}{analysis}"
+            if suggested:
+                question = f"{question}\n建议：{suggested}"
+            self._emit_page_analysis_event(
+                task.id,
+                headline=headline,
+                summary=f"{headline}：{analysis}"[:200],
+                warn=mismatch,
+            )
+            return headline or default_label, question[:500]
+
+        regional_hint = detect_regional_portal_hint(obs)
+        if regional_hint:
+            headline = f"检测到地方/院校限定平台（{regional_hint[:18]}）"
+            question = (
+                f"⚠️ 当前页面似乎属于地方或高校专用就业平台（检测到「{regional_hint}」），"
+                "通常仅限该省/该校学生使用学号登录，且可能不是目标企业的官方直投网申表单。"
+                "如果你不符合该平台身份要求，建议直接取消此任务，改去企业官网/牛客/BOSS投递；"
+                "如果符合条件，请在左侧浏览器完成登录并进入具体表单后点击「我已完成」。"
+            )
+            self._emit_page_analysis_event(
+                task.id,
+                headline=headline,
+                summary=f"{headline}：可能限本省/本校学生登录，请核实是否适用",
+                warn=True,
+            )
+            return headline, question
+
+        return default_label, default_question
+
     def _node_observe(self, state: AgentState) -> dict[str, object]:
         task = self._store.get_task(state["task_id"])
         # Honor cooperative pause/cancel at safe action boundary (07_DB §6)
@@ -1656,15 +1809,26 @@ class HybridLangGraphAgent:
         if is_landing_or_search_page(obs):
             # Never treat a homepage/search portal as an application form: ask the user to open
             # the real job application page in the visible browser and confirm.
+            fallback_label = "打开职位申请表单页面"
+            fallback_question = (
+                "当前页面看起来是网站首页或职位搜索页，不是职位申请表单。"
+                "请在可见浏览器中打开该职位的申请表单页面，然后点击「我已完成」。"
+            )
+            if self._config.real_site_pilot:
+                label, question = self._analyze_page_for_human_handoff(
+                    task,
+                    obs,
+                    default_label=fallback_label,
+                    default_question=fallback_question,
+                )
+            else:
+                label, question = fallback_label, fallback_question
             updates.update(
                 {
                     "pending_request_kind": "unsupported_control",
                     "pending_field_key": "portal_open_form",
-                    "pending_field_label": "打开职位申请表单页面",
-                    "pending_question": (
-                        "当前页面看起来是网站首页或职位搜索页，不是职位申请表单。"
-                        "请在可见浏览器中打开该职位的申请表单页面，然后点击「我已完成」。"
-                    ),
+                    "pending_field_label": label,
+                    "pending_question": question,
                     "pending_suggestion": None,
                     "pending_interaction": "manual",
                     "pending_sms_controls": None,
@@ -1674,6 +1838,15 @@ class HybridLangGraphAgent:
         elif obs.page_kind in (PageKind.LOGIN, PageKind.CAPTCHA):
             req_k = "captcha" if obs.page_kind == PageKind.CAPTCHA else "login"
             interaction, label, question = detect_takeover_interaction(obs, req_k)
+            if req_k == "login" and interaction == "manual" and (
+                self._config.real_site_pilot or detect_regional_portal_hint(obs) is not None
+            ):
+                label, question = self._analyze_page_for_human_handoff(
+                    task,
+                    obs,
+                    default_label=label,
+                    default_question=question,
+                )
             sms_controls: dict[str, object] | None = None
             if interaction == "sms_code":
                 controls = detect_verification_controls(obs)
@@ -1709,6 +1882,37 @@ class HybridLangGraphAgent:
                     else "该站点可能触发验证码或安全校验，需要本人完成"
                 ),
                 {"kind": req_k},
+            )
+        elif (
+            self._config.real_site_pilot
+            and is_non_form_page(obs)
+            and (any(el.visible for el in obs.elements) or bool(obs.page_text_excerpt))
+        ):
+            # Real-site job detail / redirect / regional portal page with ZERO visible form fields:
+            # NEVER mark as "ready_for_review"! Analyze with LLM and ask user how to proceed.
+            default_label = "当前是职位详情/非填表页，请先进入网申表单"
+            default_question = (
+                "当前页面未检测到可填写的简历表单（看起来是职位详情页或平台跳转页），"
+                "助手尚未填写任何内容。请在左侧浏览器核对岗位来源与投递入口，"
+                "如确认要投递请先点进具体申请表单页再点击「我已完成」；如入口不适用建议直接取消任务。"
+            )
+            label, question = self._analyze_page_for_human_handoff(
+                task,
+                obs,
+                default_label=default_label,
+                default_question=default_question,
+            )
+            updates.update(
+                {
+                    "pending_request_kind": "unsupported_control",
+                    "pending_field_key": "portal_open_form",
+                    "pending_field_label": label,
+                    "pending_question": question,
+                    "pending_suggestion": None,
+                    "pending_interaction": "manual",
+                    "pending_sms_controls": None,
+                    "next_route": "human",
+                }
             )
         elif obs.page_kind == PageKind.REVIEW_PAGE:
             updates["next_route"] = "review"

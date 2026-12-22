@@ -71,6 +71,50 @@ def application_field_elements(obs: PageObservation) -> list[ObservedElement]:
     return result
 
 
+def is_non_form_page(obs: PageObservation) -> bool:
+    """True when the page is NOT an active application form (0 visible actionable form fields).
+
+    Covers job description detail pages (`/detail.html`, `/job/...`), regional/campus portals,
+    expired job notices, and redirect screens that must NEVER be marked as 'ready_for_review'.
+    """
+    if obs.page_kind in (
+        PageKind.LOGIN,
+        PageKind.CAPTCHA,
+        PageKind.REVIEW_PAGE,
+        PageKind.RECEIPT_PAGE,
+        PageKind.APPLICATIONS_LIST,
+    ):
+        return False
+    return len(application_field_elements(obs)) == 0
+
+
+_PROVINCIAL_PORTAL_RE = re.compile(
+    r"((?:北京|天津|上海|重庆|河北|山西|辽宁|吉林|黑龙江|江苏|浙江|安徽|福建|江西|山东|河南|湖北|湖南|广东|海南|四川|贵州|云南|陕西|甘肃|青海|内蒙古|广西|西藏|宁夏|新疆)省?市?(?:24365|高校|大学生)?(?:毕业生)?就业(?:服务|信息)?平台"
+    r"|ahbys24365|bysjy\.com\.cn|毕业生登录|学生身份绑定|学号登录)",
+    re.IGNORECASE,
+)
+
+
+def detect_regional_portal_hint(obs: PageObservation) -> str | None:
+    """Detect provincial/university-restricted employment portals from URL, title, and visible text."""
+    blob = " ".join(
+        filter(
+            None,
+            [
+                obs.origin,
+                obs.url_path,
+                obs.title,
+                obs.page_text_excerpt,
+                " ".join((el.label or "") for el in obs.elements if el.visible)[:400],
+            ],
+        )
+    )
+    match = _PROVINCIAL_PORTAL_RE.search(blob)
+    if not match:
+        return None
+    return match.group(0).strip()
+
+
 def is_landing_or_search_page(obs: PageObservation) -> bool:
     """Detect homepage/search/portal pages that must never be treated as application forms."""
     if obs.page_kind in (

@@ -361,13 +361,27 @@ def _search_ncss(
                     if apply_url in seen:
                         continue
                     seen.add(apply_url)
+                    source_name = clean_text(item.get("sourcesName"), 60)
+                    batch_label = ""
+                    if source_name:
+                        is_regional = bool(
+                            re.search(
+                                r"(省|大学|学院|高校|职院|专科|就业网|地方|分站)",
+                                source_name,
+                            )
+                        ) and not source_name.startswith(("国家24365", "教育部"))
+                        batch_label = (
+                            f"来源：{source_name}（可能限本省/本校）"
+                            if is_regional
+                            else f"来源：{source_name}"
+                        )
                     cards.append(
                         RawJobCard(
                             company_name=clean_text(item.get("recName"), 200)
                             or "企业待确认",
                             title=title,
                             location=clean_text(item.get("areaCodeName"), 120),
-                            batch_name="",
+                            batch_name=batch_label,
                             external_id=job_id,
                             apply_url=apply_url,
                         )

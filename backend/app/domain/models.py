@@ -93,6 +93,9 @@ class PageObservation(StrictModel):
     page_fingerprint: str
     elements: list[ObservedElement] = Field(default_factory=list)
     form_errors: list[str] = Field(default_factory=list)
+    # Sanitized visible headings/text excerpt (never raw form values/PII) so the Agent can
+    # understand non-form pages (job descriptions, regional/school portals, login notices).
+    page_text_excerpt: str = ""
     observed_at: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )

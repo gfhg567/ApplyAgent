@@ -148,9 +148,20 @@ def parse_action_plan(raw: object) -> ActionPlan:
 
 def verify_ready_for_review(obs: PageObservation) -> tuple[bool, list[str]]:
     """Independent deterministic gate verifying a model's ready_for_review suggestion (A02)."""
+    from backend.app.browser.page_signals import application_field_elements
+    from backend.app.domain.models import PageKind
+
     reasons: list[str] = []
+    if obs.page_kind in (PageKind.LOGIN, PageKind.CAPTCHA):
+        reasons.append("Page is still a login or verification gate, not a completed form")
     if obs.form_errors:
         reasons.append(f"Unresolved form errors: {obs.form_errors}")
+    if obs.page_kind != PageKind.REVIEW_PAGE:
+        visible_fields = application_field_elements(obs)
+        if not visible_fields:
+            reasons.append(
+                "No visible application form fields found on page (not an application form)"
+            )
     for el in obs.elements:
         if not el.visible or el.disabled or el.is_submit_like:
             continue

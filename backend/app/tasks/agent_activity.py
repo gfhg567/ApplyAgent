@@ -167,6 +167,10 @@ def _describe_action(payload: dict[str, Any]) -> tuple[str, str]:
     if operation == "ai_audit_ok":
         count = _str(payload, "summary") or "整页已填项"
         return f"AI 全页复核通过（{count}）", "ok"
+    if operation == "ai_page_analysis":
+        summary = _str(payload, "summary") or _str(payload, "headline") or "已分析当前页面状态"
+        tone = "warn" if payload.get("warn") else "key"
+        return f"AI 页面分析：{summary}"[:160], tone
     if operation == "ai_memory":
         summary = _str(payload, "summary") or "已记住你的补充经历与偏好"
         return f"已永久记住：{summary}"[:160], "ok"

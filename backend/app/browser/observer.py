@@ -534,9 +534,10 @@ _EXTRACT_JS = r"""
     return rect.width > 0 && rect.height > 0;
   }
 
-  const loginTextRe = /^(登录|登录\s*\/\s*注册|立即登录|登录后报名|登录后申请|请先登录|账号登录|扫码登录)$/;
+  const loginTextRe = /^(登录|登录\s*\/\s*注册|立即登录|登录后报名|登录后申请|请先登录|账号登录|扫码登录|毕业生登录|学生登录|求职者登录|个人登录|账号密码登录|手机验证码登录|一键登录|绑定并登录|绑定账号|sign\s*in|log\s*in)$/i;
   let loginCta = false;
-  for (const el of Array.from(document.querySelectorAll('button, a, [role="button"], div, span'))) {
+  for (const el of Array.from(document.querySelectorAll('button, a, [role="button"], div, span, h1, h2, h3'))) {
+    if (el.closest && el.closest('#apply-agent-panel-root')) continue;
     if (el.children.length > 3) continue;
     const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
     if (!loginTextRe.test(txt)) continue;
@@ -545,14 +546,16 @@ _EXTRACT_JS = r"""
     const tag = el.tagName.toLowerCase();
     const role = (el.getAttribute('role') || '').toLowerCase();
     if (
-      (tag === 'button' || tag === 'a' || role === 'button' || /login|signin|register/i.test(`${cls} ${id}`)) &&
+      (tag === 'button' || tag === 'a' || tag === 'h1' || tag === 'h2' || tag === 'h3' || role === 'button' || /login|signin|register|binduser/i.test(`${cls} ${id}`)) &&
       isVisibleBox(el)
     ) {
       loginCta = true;
       break;
     }
   }
-  const passwordInput = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisibleBox);
+  const passwordInput = Array.from(document.querySelectorAll('input[type="password"]')).some(
+    (el) => !(el.closest && el.closest('#apply-agent-panel-root')) && isVisibleBox(el)
+  );
   const passwordHint = Boolean(passwordInput);
 
   let captchaHint = false;
@@ -592,6 +595,46 @@ _EXTRACT_JS = r"""
   const stepAttr = body ? body.getAttribute('data-step') : null;
   const totalStepsAttr = body ? body.getAttribute('data-total-steps') : null;
 
+  // Collect sanitized visible structural text (headings, notices, job description snippets)
+  // excluding the injected ApplyAgent panel and input values so the LLM can reason about
+  // page purpose, regional/school restrictions, and portal redirects.
+  let pageTextExcerpt = '';
+  try {
+    const snippets = [];
+    const seenSnippets = new Set();
+    const pushText = (raw) => {
+      const cleaned = String(raw || '').replace(/\s+/g, ' ').trim();
+      if (!cleaned || cleaned.length < 2) return;
+      if (seenSnippets.has(cleaned)) return;
+      seenSnippets.add(cleaned);
+      snippets.push(cleaned);
+    };
+    const rootNodes = document.querySelectorAll('h1, h2, h3, h4, [role="alert"], .alert, .notice, .tips, main, article, section, p, li, label, button, a');
+    let totalLen = 0;
+    for (const node of Array.from(rootNodes)) {
+      if (totalLen >= 1400) break;
+      if (node.closest && node.closest('#apply-agent-panel-root, script, style, noscript, svg, nav, footer')) continue;
+      if (!isVisibleBox(node)) continue;
+      if (node.tagName && /^(MAIN|ARTICLE|SECTION)$/i.test(node.tagName) && node.children.length > 6) continue;
+      const txt = (node.innerText || '').replace(/\s+/g, ' ').trim();
+      if (!txt || txt.length > 320) continue;
+      pushText(txt);
+      totalLen += txt.length + 1;
+    }
+    if (snippets.length === 0 && body) {
+      const clone = body.cloneNode(true);
+      if (clone.querySelectorAll) {
+        for (const rm of Array.from(clone.querySelectorAll('#apply-agent-panel-root, script, style, noscript, svg, input, textarea, select'))) {
+          rm.remove();
+        }
+      }
+      pushText((clone.innerText || clone.textContent || '').slice(0, 1200));
+    }
+    pageTextExcerpt = snippets.join(' | ').slice(0, 1400);
+  } catch (e) {
+    pageTextExcerpt = '';
+  }
+
   return {
     url: window.location.href,
     title: document.title || '',
@@ -603,6 +646,7 @@ _EXTRACT_JS = r"""
     login_hint: Boolean(loginCta || passwordInput),
     password_hint: passwordHint,
     captcha_hint: captchaHint,
+    page_text_excerpt: pageTextExcerpt,
   };
 }
 """
@@ -661,7 +705,18 @@ def _infer_page_kind(
     route_text = url_path.lower()
     if any(
         marker in route_text
-        for marker in ("/login", "/signin", "/register", "/passport", "login.html")
+        for marker in (
+            "/login",
+            "/signin",
+            "/register",
+            "/passport",
+            "/binduser",
+            "/sso/",
+            "/oauth",
+            "/cas/login",
+            "/user/login",
+            "login.html",
+        )
     ):
         return PageKind.LOGIN
     # A public header "登录" link on an otherwise visible application form must not be
@@ -957,6 +1012,12 @@ class PageObserver:
         form_errors = [
             self._redaction.sanitize_text(err) for err in raw["form_errors"]
         ]
+        raw_excerpt = str(raw.get("page_text_excerpt") or "").strip()
+        page_text_excerpt = (
+            self._redaction.sanitize_text(scrub_sensitive_resume_text(raw_excerpt))[:1200]
+            if raw_excerpt
+            else ""
+        )
 
         obs = PageObservation(
             observation_id=obs_id,
@@ -969,6 +1030,7 @@ class PageObserver:
             page_fingerprint=fingerprint,
             elements=elements,
             form_errors=form_errors,
+            page_text_excerpt=page_text_excerpt,
         )
 
         self._current_obs = obs

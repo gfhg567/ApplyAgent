@@ -752,10 +752,24 @@ AGENT_PANEL_INIT_SCRIPT = r"""
       banner.className = 'banner';
       banner.textContent = '';
       if (st === 'review') {
-        banner.className = 'banner review';
-        const txt = document.createElement('div');
-        txt.textContent = '表单已自动填写完成！请在左侧页面核对内容无误后，由你本人手动点击页面上的「提交」按钮。';
-        banner.appendChild(txt);
+        const hasVisiblePassword = Array.from(document.querySelectorAll('input[type="password"]')).some((el) => {
+          if (el.closest && el.closest('#apply-agent-panel-root')) return false;
+          const st2 = window.getComputedStyle(el);
+          const rc = el.getBoundingClientRect();
+          return st2 && st2.display !== 'none' && st2.visibility !== 'hidden' && rc.width > 0 && rc.height > 0;
+        });
+        const onLoginRoute = /\/(login|signin|binduser|passport|sso|oauth)/i.test(window.location.href || '');
+        if (hasVisiblePassword || onLoginRoute) {
+          banner.className = 'banner failed';
+          const txt = document.createElement('div');
+          txt.textContent = '⚠️ 当前页面是登录/身份绑定页，表单尚未填写！请先确认该平台是否适用（如非本省/本校平台建议取消）；若需继续，请登录后在下方发消息让 AI 帮你填表。';
+          banner.appendChild(txt);
+        } else {
+          banner.className = 'banner review';
+          const txt = document.createElement('div');
+          txt.textContent = '表单已自动填写完成！请在左侧页面核对内容无误后，由你本人手动点击页面上的「提交」按钮。';
+          banner.appendChild(txt);
+        }
       } else if (st === 'failed') {
         banner.className = 'banner failed';
         const txt = document.createElement('div');
