@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Alert, App, Button, Popconfirm, Result, Skeleton, Tag } from 'antd';
+import { Alert, App, Button, Popconfirm, Result, Skeleton, Space, Tag } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import type { TaskState } from '../../shared/protocol';
 import { PageHeader } from '../components/PageHeader';
 import { StateTag } from '../components/StateTag';
 import { StreamStatusPill } from '../components/StreamStatusPill';
 import { TaskEventTimeline } from '../components/TaskEventTimeline';
-import { ApiClientError, describeApiError } from '../api/bridge';
+import { ApiClientError, describeApiError, getBridge } from '../api/bridge';
 import {
   jobHeadline,
   useControlTaskMutation,
@@ -61,7 +62,7 @@ function actionsForState(state: TaskState, waitingForSlot = false): ActionDescri
     case 'review':
       return [{ action: 'cancel', label: '取消任务', danger: true }];
     case 'verifying':
-      return [{ action: 'verify', label: '重新核验', primary: true }];
+      return [{ action: 'verify', label: '打开网页核验', primary: true }];
     case 'failed':
       return [
         { action: 'retry', label: '重试任务', primary: true },
@@ -91,6 +92,7 @@ function DetailItem({
 
 export function TaskDetailPage({ taskId }: { taskId: string }) {
   const { message } = App.useApp();
+  const qc = useQueryClient();
   const { setFocusTaskId } = useFocusTask();
   const jobsMap = useJobsMap();
   const taskQuery = useTask(taskId);
@@ -98,6 +100,7 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
   const controlMutation = useControlTaskMutation();
   const stream = useTaskStream(taskId);
   const [pendingAction, setPendingAction] = useState<TaskControlAction | null>(null);
+  const [resolvingOutcome, setResolvingOutcome] = useState<'succeeded' | 'failed' | null>(null);
 
   const task = taskQuery.data;
   const reviewQuery = useTaskReview(taskId, Boolean(task?.latest_review_id));
@@ -129,6 +132,45 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
       message.error(describeApiError(exc));
     } finally {
       setPendingAction(null);
+    }
+  };
+
+  const resolveManualVerify = async (outcome: 'succeeded' | 'failed', autoRetry = false) => {
+    if (!task || resolvingOutcome) return;
+    setResolvingOutcome(outcome);
+    try {
+      const result = await getBridge().verifyTask(task.task_id, {
+        expected_revision: task.revision,
+        manual_outcome: outcome,
+      });
+      if (!result.ok) {
+        message.error(describeApiError(new ApiClientError(result.status, result.error)));
+        return;
+      }
+      if (outcome === 'failed' && autoRetry) {
+        const retryRes = await getBridge().retryTask(task.task_id, {
+          expected_revision: result.data.revision,
+        });
+        if (retryRes.ok) {
+          message.success('已解除待核验，正在重新打开网页自动填表');
+        } else {
+          message.info('已转为失败状态，请点击「重试任务」重新投递');
+        }
+      } else {
+        message.success(
+          outcome === 'succeeded'
+            ? '已标记为投递成功并记入投递记录'
+            : '已转为失败状态，现在可以点击「重试任务」重新投递',
+        );
+      }
+      void qc.invalidateQueries({ queryKey: ['task', task.task_id] });
+      void qc.invalidateQueries({ queryKey: ['tasks'] });
+      void qc.invalidateQueries({ queryKey: ['human-inbox'] });
+      void qc.invalidateQueries({ queryKey: ['applications'] });
+    } catch (exc) {
+      message.error(describeApiError(exc));
+    } finally {
+      setResolvingOutcome(null);
     }
   };
 
@@ -236,6 +278,63 @@ export function TaskDetailPage({ taskId }: { taskId: string }) {
           style={{ marginBottom: 14 }}
           message="任务执行遇到问题"
           description="请查看下方执行记录了解具体原因；如果提交结果暂时无法确认，系统不会自动重复提交，请使用只读核验确认结果。"
+        />
+      ) : null}
+
+      {task.state === 'verifying' ? (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 14 }}
+          message="提交请求已发出，正在等待确认结果（为防止重复投递，不会自动重提）"
+          description={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
+              <div>
+                正常情况下提交后会直接变为「已投递」。当网页未跳到标准成功页或网络抖动时，系统会进入待核验。你可以点「打开网页核验」查看招聘网站上的真实投递状态，再确认最终结果：
+              </div>
+              <Space wrap>
+                <Button
+                  type="primary"
+                  size="small"
+                  loading={pendingAction === 'verify'}
+                  onClick={() => void runAction('verify')}
+                >
+                  打开原岗位网页核验
+                </Button>
+                <Popconfirm
+                  title="确认网站上已收到该申请？"
+                  description="确认后将标记为「已投递成功」并写入投递记录。"
+                  okText="确认已投递"
+                  cancelText="取消"
+                  onConfirm={() => void resolveManualVerify('succeeded')}
+                >
+                  <Button
+                    size="small"
+                    loading={resolvingOutcome === 'succeeded'}
+                    disabled={resolvingOutcome !== null && resolvingOutcome !== 'succeeded'}
+                  >
+                    我已确认投递成功
+                  </Button>
+                </Popconfirm>
+                <Popconfirm
+                  title="确认网站上未收到该申请并重新填表？"
+                  description="将解除待核验状态并立即重新开始自动填表。"
+                  okText="立即重新填表"
+                  cancelText="取消"
+                  onConfirm={() => void resolveManualVerify('failed', true)}
+                >
+                  <Button
+                    size="small"
+                    danger
+                    loading={resolvingOutcome === 'failed'}
+                    disabled={resolvingOutcome !== null && resolvingOutcome !== 'failed'}
+                  >
+                    未投递，直接重新填表
+                  </Button>
+                </Popconfirm>
+              </Space>
+            </div>
+          }
         />
       ) : null}
 

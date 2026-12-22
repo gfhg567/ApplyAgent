@@ -16,6 +16,7 @@ const CLICK_INTENT_LABELS: Record<string, string> = {
   prev_step: '上一步',
   open_dropdown: '下拉选项',
   add_entry: '添加经历条目',
+  remove_entry: '删除空白条目',
   expand_section: '展开更多',
   save_draft: '保存草稿',
   navigate_tab: '切换标签',
@@ -55,6 +56,43 @@ function describeAction(payload: Record<string, unknown>): { text: string; tone:
   const denied = status === 'denied';
   const failed = status === 'failed' || status === 'unknown' || denied;
 
+  if (operation === 'ai_option') {
+    const label = str(payload, 'field_label') || fieldLabelFromKey(actionKey) || '字段';
+    const chosen = str(payload, 'chosen');
+    const reason = str(payload, 'reason');
+    let text = chosen ? `AI 分析选项：${label} → ${chosen}` : `AI 分析字段：${label}`;
+    if (reason) text = `${text}（${reason}）`;
+    return { text: text.slice(0, 160), tone: 'key' };
+  }
+  if (operation === 'ai_fill') {
+    const label = str(payload, 'field_label') || fieldLabelFromKey(actionKey) || '字段';
+    const reason = str(payload, 'reason');
+    let text = `AI 智能填写：${label}`;
+    if (reason) text = `${text}（${reason}）`;
+    return { text: text.slice(0, 160), tone: 'key' };
+  }
+  if (operation === 'ai_question') {
+    const label = str(payload, 'field_label') || fieldLabelFromKey(actionKey) || '字段';
+    return { text: `AI 正在组织追问：${label}`, tone: 'key' };
+  }
+  if (operation === 'ai_audit_fix') {
+    const label = str(payload, 'field_label') || fieldLabelFromKey(actionKey) || '字段';
+    const reason = str(payload, 'reason');
+    const text = `AI 复核修正：${label}${reason ? `（${reason}）` : ''}`;
+    return { text: text.slice(0, 160), tone: 'warn' };
+  }
+  if (operation === 'ai_audit_ok') {
+    const summary = str(payload, 'summary') || '整页已填项';
+    return { text: `AI 全页复核通过（${summary}）`, tone: 'ok' };
+  }
+  if (operation === 'ai_memory') {
+    const summary = str(payload, 'summary') || '已记住你的补充经历与偏好';
+    return { text: `已永久记住：${summary}`.slice(0, 160), tone: 'ok' };
+  }
+  if (operation === 'verify') {
+    const summary = str(payload, 'summary') || '已打开原岗位页面供你核对投递状态';
+    return { text: summary.slice(0, 160), tone: failed ? 'err' : 'ok' };
+  }
   if (operation === 'navigate') {
     if (intent) return { text: '正在打开招聘页面', tone: '' };
     if (verified) return { text: '已打开招聘页面', tone: 'ok' };
@@ -79,6 +117,10 @@ function describeAction(payload: Record<string, unknown>): { text: string; tone:
     if (denied) return { text: `${verb} ${label} 被安全策略拦截`, tone: 'err' };
     if (failed) return { text: `${verb} ${label} 未成功`, tone: 'err' };
     return { text: `${verb} ${label}`, tone: '' };
+  }
+  const summary = str(payload, 'summary');
+  if (summary) {
+    return { text: summary.slice(0, 160), tone: failed ? 'err' : 'ok' };
   }
   const verb = OP_LABELS[operation] ?? (operation || '执行操作');
   return intent ? { text: `正在${verb}`, tone: '' } : { text: `已${verb}`, tone: 'ok' };

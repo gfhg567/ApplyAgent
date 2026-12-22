@@ -14,8 +14,9 @@ import {
 } from 'electron';
 import { appendFile, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import type { AppEnvironment } from '../shared/protocol';
+import { IPC, type AppEnvironment } from '../shared/protocol';
 import { BackendClient } from './backendClient';
+import { TaskAttentionNotifier } from './taskNotifier';
 import {
   LocalRuntimeManager,
   resolveBackendExecutable,
@@ -117,6 +118,8 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   let runtimeManager: LocalRuntimeManager | null = null;
   let ipcRegistration: IpcRegistration | null = null;
+  let taskNotifier: TaskAttentionNotifier | null = null;
+  const activeNotifications = new Set<Notification>();
   let mainWindow: BrowserWindow | null = null;
   let runtimeInfo: BackendRuntimeInfo | null = null;
   let quitting = false;
@@ -243,6 +246,50 @@ if (!app.requestSingleInstanceLock()) {
 
       const client = new BackendClient(runtimeInfo.baseUrl, runtimeInfo.token);
       const openExternalLog = process.env.APPLYAGENT_OPEN_EXTERNAL_LOG;
+
+      const focusTaskWindow = (taskId: string): void => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+          mainWindow.webContents.send(IPC.notificationSelectTask, { taskId });
+        }
+      };
+
+      taskNotifier = new TaskAttentionNotifier({
+        client,
+        pollIntervalMs: 2500,
+        showNotification: ({ taskId, title, body }) => {
+          try {
+            if (Notification.isSupported()) {
+              const notif = new Notification({
+                title,
+                body,
+                silent: false,
+              });
+              activeNotifications.add(notif);
+              notif.on('click', () => {
+                focusTaskWindow(taskId);
+              });
+              notif.on('close', () => {
+                activeNotifications.delete(notif);
+              });
+              notif.show();
+            }
+          } catch {
+            // notification is best-effort
+          }
+          try {
+            shell.beep();
+          } catch {
+            // prompt tone is best-effort
+          }
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.flashFrame(true);
+          }
+        },
+      });
+      taskNotifier.start();
       ipcRegistration = registerIpcHandlers({
         ipcMain,
         client,
@@ -281,6 +328,8 @@ if (!app.requestSingleInstanceLock()) {
         },
         relaunch: async () => {
           try {
+            taskNotifier?.stop();
+            taskNotifier = null;
             ipcRegistration?.dispose();
             ipcRegistration = null;
           } catch {
@@ -294,27 +343,12 @@ if (!app.requestSingleInstanceLock()) {
           app.relaunch();
           app.exit(0);
         },
-        onTakeoverRequired: (_taskId, kind) => {
-          // Main-process desktop reminder for human login/captcha takeover (S05-02).
-          try {
-            if (Notification.isSupported()) {
-              new Notification({
-                title: kind === 'captcha' ? '需要你完成安全验证' : '需要你完成登录',
-                body: '请在弹出的浏览器窗口中由你本人完成操作，然后回到 ApplyAgent 点击「我已完成，请继续」。',
-                silent: true,
-              }).show();
-            }
-          } catch {
-            // notification is best-effort
-          }
-          try {
-            shell.beep();
-          } catch {
-            // prompt tone is best-effort
-          }
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.flashFrame(true);
-          }
+        onTakeoverRequired: () => {
+          // Handled with full company/job context & deduplication by TaskAttentionNotifier.
+          taskNotifier?.triggerImmediateCheck();
+        },
+        onTaskAttention: () => {
+          taskNotifier?.triggerImmediateCheck();
         },
       });
 
@@ -335,6 +369,8 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return;
     event.preventDefault();
     quitting = true;
+    taskNotifier?.stop();
+    taskNotifier = null;
     ipcRegistration?.dispose();
     ipcRegistration = null;
     const cleanup = runtimeManager ? runtimeManager.stop() : Promise.resolve();

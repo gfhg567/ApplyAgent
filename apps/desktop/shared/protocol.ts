@@ -374,6 +374,14 @@ export interface ResumeDetail {
   pending_fields: PendingProfileField[];
 }
 
+export interface ResumeAiReparseResult {
+  ok: boolean;
+  updated_count: number;
+  sections?: Record<string, number>;
+  message?: string;
+  error?: string;
+}
+
 export interface ConfirmRevisionResult {
   revision_id: string;
   field_id: string;
@@ -545,6 +553,10 @@ export interface TaskListParams {
 
 export interface ExpectedRevisionInput {
   expected_revision: number;
+}
+
+export interface VerifyTaskInput extends ExpectedRevisionInput {
+  manual_outcome?: 'succeeded' | 'failed';
 }
 
 export interface HumanRequest {
@@ -993,6 +1005,43 @@ export interface DiscoveredJobList {
   items: DiscoveryJobCard[];
 }
 
+export interface DiscoveryImportDocInput {
+  url: string;
+  keyword?: string;
+  city?: string;
+  limit?: number;
+}
+
+export interface DiscoveryImportFileInput {
+  keyword?: string;
+  city?: string;
+  limit?: number;
+}
+
+export interface ImportedDocJobItem {
+  job_id: string;
+  company_name: string;
+  title: string;
+  location: string;
+  batch_name: string;
+  apply_url: string;
+  referral_code: string;
+  is_new: boolean;
+}
+
+export interface DiscoveryImportResult {
+  status: string;
+  message: string;
+  source?: string;
+  cancelled?: boolean;
+  total_found: number;
+  matched_count: number;
+  newly_imported: number;
+  skipped_existing: number;
+  referral_codes_saved: number;
+  items: ImportedDocJobItem[];
+}
+
 export interface OpenExternalResult {
   url: string;
   opened: boolean;
@@ -1033,6 +1082,8 @@ export interface ApplyAgentBridge {
   listDiscoverySources(): Promise<ApiResult<DiscoverySourceList>>;
   searchDiscoveryJobs(input: DiscoverySearchInput): Promise<ApiResult<DiscoverySearchResult>>;
   listDiscoveredJobs(params?: { limit?: number }): Promise<ApiResult<DiscoveredJobList>>;
+  importDiscoveryDoc(input: DiscoveryImportDocInput): Promise<ApiResult<DiscoveryImportResult>>;
+  importDiscoveryFile(input?: DiscoveryImportFileInput): Promise<ApiResult<DiscoveryImportResult>>;
   openExternalLink(url: string): Promise<ApiResult<OpenExternalResult>>;
 
   listCompanies(params?: CompanyListParams): Promise<ApiResult<Paginated<Company>>>;
@@ -1043,6 +1094,7 @@ export interface ApplyAgentBridge {
   listResumes(limit?: number): Promise<ApiResult<{ items: ResumeVersionSummary[] }>>;
   uploadResume(input: UploadResumeInput): Promise<ApiResult<UploadResumeResult>>;
   getResume(resumeId: string): Promise<ApiResult<ResumeDetail>>;
+  aiReparseResume(): Promise<ApiResult<ResumeAiReparseResult>>;
   confirmProfileRevision(revisionId: string): Promise<ApiResult<ConfirmRevisionResult>>;
   listProfileFields(scope?: string): Promise<ApiResult<{ items: ProfileField[] }>>;
   patchProfileField(fieldId: string, input: PatchFieldInput): Promise<ApiResult<PatchFieldResult>>;
@@ -1073,7 +1125,7 @@ export interface ApplyAgentBridge {
   resumeTask(taskId: string, input: ExpectedRevisionInput): Promise<ApiResult<TaskSummary>>;
   cancelTask(taskId: string, input: ExpectedRevisionInput): Promise<ApiResult<TaskSummary>>;
   retryTask(taskId: string, input: ExpectedRevisionInput): Promise<ApiResult<TaskSummary>>;
-  verifyTask(taskId: string, input: ExpectedRevisionInput): Promise<ApiResult<VerifyResult>>;
+  verifyTask(taskId: string, input: VerifyTaskInput): Promise<ApiResult<VerifyResult>>;
   listTaskRequests(
     taskId: string,
     status?: 'pending' | 'resolved' | 'all',
@@ -1150,6 +1202,7 @@ export interface ApplyAgentBridge {
     onStatus: (status: StreamStatusEvent) => void,
   ): Promise<ApiResult<{ subscriptionId: string }>>;
   stopTaskEvents(subscriptionId: string): void;
+  onNotificationSelectTask?: (cb: (taskId: string) => void) => () => void;
 }
 
 /** IPC channel names shared by main and preload (preload inlines them due to sandbox). */
@@ -1177,6 +1230,8 @@ export const IPC = {
   discoveryListSources: 'ag:discovery.listSources',
   discoverySearch: 'ag:discovery.search',
   discoveryListJobs: 'ag:discovery.listJobs',
+  discoveryImportDoc: 'ag:discovery.importDoc',
+  discoveryImportFile: 'ag:discovery.importFile',
   shellOpenExternal: 'ag:shell.openExternal',
   companiesList: 'ag:companies.list',
   companiesCreate: 'ag:companies.create',
@@ -1185,6 +1240,7 @@ export const IPC = {
   resumesList: 'ag:resumes.list',
   resumesUpload: 'ag:resumes.upload',
   resumesGet: 'ag:resumes.get',
+  resumesAiReparse: 'ag:resumes.aiReparse',
   profileConfirmRevision: 'ag:profile.confirmRevision',
   profileListFields: 'ag:profile.listFields',
   profilePatchField: 'ag:profile.patchField',
@@ -1233,4 +1289,5 @@ export const IPC = {
   eventsUnsubscribe: 'ag:events.unsubscribe',
   eventsFrame: 'ag:events.frame',
   eventsStatus: 'ag:events.status',
+  notificationSelectTask: 'ag:notification.selectTask',
 } as const;

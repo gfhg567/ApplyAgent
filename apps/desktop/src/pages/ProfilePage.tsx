@@ -11,7 +11,7 @@ import {
   Space,
   Tag,
 } from 'antd';
-import { PlusOutlined, ReloadOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons';
+import { PlusOutlined, ReloadOutlined, RobotOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
   ProfileAttachment,
@@ -126,6 +126,8 @@ const PROFILE_CATALOG: CatalogDef[] = [
   { key: 'native_place', group: GROUP_BASIC, placeholder: '例如 广东汕头' },
   { key: 'birth_place', group: GROUP_BASIC, placeholder: '例如 广东广州' },
   { key: 'nationality', group: GROUP_BASIC, placeholder: '例如 中国' },
+  { key: 'height', group: GROUP_BASIC, placeholder: '纯数字，例如 178' },
+  { key: 'weight', group: GROUP_BASIC, placeholder: '纯数字，例如 68' },
   { key: 'photo', group: GROUP_BASIC, sensitivity: 'secret', photo: true },
   { key: 'phone', group: GROUP_CONTACT, sensitivity: 'private' },
   { key: 'email', group: GROUP_CONTACT },
@@ -138,9 +140,18 @@ const PROFILE_CATALOG: CatalogDef[] = [
   { key: 'expected_salary', group: GROUP_PREFERENCE, placeholder: '例如 15-20' },
   { key: 'track', group: GROUP_PREFERENCE },
   { key: 'subtrack', group: GROUP_PREFERENCE },
+  { key: 'skills', group: GROUP_PREFERENCE, multiline: true, placeholder: '例如 Python / PyTorch / LLM / Docker' },
   { key: 'summary', group: GROUP_PREFERENCE, multiline: true },
   { key: 'hobbies', group: GROUP_PREFERENCE, multiline: true },
   { key: 'offer_status', group: GROUP_PREFERENCE, placeholder: '例如 暂无 / 已有 1 个 offer' },
+  { key: 'accept_role_adjust', group: GROUP_PREFERENCE, options: ['是', '否'] },
+  { key: 'accept_city_adjust', group: GROUP_PREFERENCE, options: ['是', '否'] },
+  { key: 'referral_code', group: GROUP_PREFERENCE, placeholder: '如有内推码可填写' },
+  { key: 'has_internship', group: GROUP_PREFERENCE, options: ['是', '否'] },
+  { key: 'has_campus_experience', group: GROUP_PREFERENCE, options: ['是', '否'] },
+  { key: 'has_project_experience', group: GROUP_PREFERENCE, options: ['是', '否'] },
+  { key: 'has_publications', group: GROUP_PREFERENCE, options: ['是', '否'] },
+  { key: 'has_awards', group: GROUP_PREFERENCE, options: ['是', '否'] },
 ];
 
 type EntryFieldDef = {
@@ -186,6 +197,7 @@ const ENTRY_SECTIONS: EntrySectionDef[] = [
     fields: [
       { key: 'university', label: '学校', placeholder: '例如 星海理工大学', sensitivity: 'public' },
       { key: 'major', label: '专业', placeholder: '例如 计算机科学与技术', sensitivity: 'public' },
+      { key: 'second_major', label: '第二专业', placeholder: '选填', sensitivity: 'public' },
       {
         key: 'degree',
         label: '学历',
@@ -207,26 +219,34 @@ const ENTRY_SECTIONS: EntrySectionDef[] = [
         sensitivity: 'public',
         options: ['全日制', '非全日制', '自考', '成人教育', '网络教育', '其他'],
       },
+      { key: 'start_date', label: '开始时间', placeholder: '例如 2025-09', sensitivity: 'public' },
       { key: 'graduation_date', label: '毕业时间', placeholder: '例如 2028-06', sensitivity: 'public' },
+      { key: 'gpa', label: '成绩 / GPA', placeholder: '例如 3.8/4.0 或 88/100', sensitivity: 'public' },
+      { key: 'rank', label: '成绩排名', placeholder: '例如 前10%', sensitivity: 'public' },
+      { key: 'research_direction', label: '研究方向', placeholder: '例如 大模型 / 多模态', sensitivity: 'public' },
     ],
   },
   {
     id: 'work',
     title: '实习/工作经历',
-    description: '可添加多段经历；上传简历后会自动解析到这里。',
+    description: '可添加多段经历；上传简历或点击「AI 解析简历整理档案」会自动拆分为结构化字段。',
     addLabel: '添加实习/工作经历',
     itemLabel: '实习/工作经历',
     entityPattern: /^work_[0-9]{1,3}$/,
     newEntityPrefix: 'work',
-    requireKeys: ['work_experience'],
-    requireMessage: '请填写「{label}」的经历内容',
+    requireKeys: ['company'],
+    requireMessage: '请填写「{label}」的公司/单位名称',
     emptyText: '暂无实习/工作经历，可上传简历自动解析，或点击右上角「添加实习/工作经历」。',
     testId: 'profile-work-section',
     fields: [
+      { key: 'company', label: '公司/单位名称', placeholder: '例如 某科技公司', sensitivity: 'public' },
+      { key: 'role', label: '职位/角色', placeholder: '例如 算法实习生', sensitivity: 'public' },
+      { key: 'start_date', label: '开始时间', placeholder: '例如 2024-06', sensitivity: 'public' },
+      { key: 'end_date', label: '结束时间', placeholder: '例如 2024-09 或 至今', sensitivity: 'public' },
       {
         key: 'work_experience',
-        label: '经历内容',
-        placeholder: '例如：2024.06-2024.09 某公司 后端开发实习生\n负责接口开发与测试自动化。',
+        label: '工作内容与成果',
+        placeholder: '简述核心职责、技术方案与量化成果',
         sensitivity: 'public',
         multiline: true,
         maxLength: 4000,
@@ -236,20 +256,24 @@ const ENTRY_SECTIONS: EntrySectionDef[] = [
   {
     id: 'project',
     title: '项目/科研经历',
-    description: '可添加多段项目经历；上传简历后会自动解析到这里。',
+    description: '可添加多段项目经历；AI 深度解析会自动拆分项目名称、角色、时间与职责成果。',
     addLabel: '添加项目经历',
     itemLabel: '项目经历',
     entityPattern: /^proj_[0-9]{1,3}$/,
     newEntityPrefix: 'proj',
-    requireKeys: ['project_experience'],
-    requireMessage: '请填写「{label}」的项目内容',
+    requireKeys: ['project_name'],
+    requireMessage: '请填写「{label}」的项目名称',
     emptyText: '暂无项目经历，可上传简历自动解析，或点击右上角「添加项目经历」。',
     testId: 'profile-project-section',
     fields: [
+      { key: 'project_name', label: '项目名称', placeholder: '例如 智能问答系统', sensitivity: 'public' },
+      { key: 'role', label: '担任角色', placeholder: '例如 核心开发者', sensitivity: 'public' },
+      { key: 'start_date', label: '开始时间', placeholder: '例如 2024-03', sensitivity: 'public' },
+      { key: 'end_date', label: '结束时间', placeholder: '例如 2025-01', sensitivity: 'public' },
       {
         key: 'project_experience',
-        label: '项目内容',
-        placeholder: '例如：2023.03-2024.05 智能问答系统 核心开发者\n负责检索与编排模块。',
+        label: '项目职责与成果',
+        placeholder: '例如：负责检索与编排模块，将回答准确率提升 18%。',
         sensitivity: 'public',
         multiline: true,
         maxLength: 4000,
@@ -257,25 +281,136 @@ const ENTRY_SECTIONS: EntrySectionDef[] = [
     ],
   },
   {
+    id: 'campus',
+    title: '校园经历',
+    description: '学生会、社团、班委或志愿活动经历；也可直接和右侧 AI 聊一段话自动记住并润色。',
+    addLabel: '添加校园经历',
+    itemLabel: '校园经历',
+    entityPattern: /^campus_[0-9]{1,3}$/,
+    newEntityPrefix: 'campus',
+    requireKeys: ['organization'],
+    requireMessage: '请填写「{label}」的组织/社团名称',
+    emptyText: '暂无校园经历，可直接告诉右侧 AI 或点击右上角「添加校园经历」。',
+    testId: 'profile-campus-section',
+    fields: [
+      { key: 'organization', label: '组织/社团名称', placeholder: '例如 校学生会 / 学院团委', sensitivity: 'public' },
+      {
+        key: 'org_level',
+        label: '组织层级',
+        placeholder: '例如 校级 / 院级 / 班级',
+        sensitivity: 'public',
+        options: ['校级', '院级', '班级', '社团', '其他'],
+      },
+      { key: 'role', label: '担任职务', placeholder: '例如 部长 / 负责人', sensitivity: 'public' },
+      { key: 'start_date', label: '开始时间', placeholder: '例如 2022-09', sensitivity: 'public' },
+      { key: 'end_date', label: '结束时间', placeholder: '例如 2023-06', sensitivity: 'public' },
+      {
+        key: 'duty',
+        label: '职责与主要成果',
+        placeholder: '简述组织策划的活动、规模及量化成果',
+        sensitivity: 'public',
+        multiline: true,
+        maxLength: 2000,
+      },
+    ],
+  },
+  {
+    id: 'paper',
+    title: '论文/科研成果',
+    description: '发表的学术论文、专利或软著；投递技术/研发岗时会自动匹配填入。',
+    addLabel: '添加论文/成果',
+    itemLabel: '论文/成果',
+    entityPattern: /^paper_[0-9]{1,3}$/,
+    newEntityPrefix: 'paper',
+    requireKeys: ['title'],
+    requireMessage: '请填写「{label}」的论文/专利名称',
+    emptyText: '暂无论文/科研成果，可点击「AI 解析简历整理档案」自动提取。',
+    testId: 'profile-paper-section',
+    fields: [
+      {
+        key: 'pub_type',
+        label: '成果类型',
+        placeholder: '例如 论文 / 发明专利 / 软件著作权',
+        sensitivity: 'public',
+        options: ['论文', '发明专利', '实用新型专利', '软件著作权', '其他'],
+      },
+      { key: 'title', label: '论文/专利名称', placeholder: '完整题目', sensitivity: 'public' },
+      { key: 'author_order', label: '作者排序', placeholder: '例如 第一作者 / 共同一作', sensitivity: 'public' },
+      { key: 'venue_type', label: '期刊/会议级别', placeholder: '例如 SCI / EI / CCF-A / 核心期刊', sensitivity: 'public' },
+      { key: 'pub_date', label: '发表/授权时间', placeholder: '例如 2025-05', sensitivity: 'public' },
+      {
+        key: 'summary',
+        label: '成果简述',
+        placeholder: '简述创新点与核心工作',
+        sensitivity: 'public',
+        multiline: true,
+        maxLength: 2000,
+      },
+    ],
+  },
+  {
     id: 'award',
     title: '获奖情况',
-    description: '可添加多条获奖记录；上传简历后会自动解析到这里。',
+    description: '可添加多条获奖记录；AI 深度解析会自动拆分赛事、奖项、级别与获奖时间。',
     addLabel: '添加获奖记录',
     itemLabel: '获奖记录',
     entityPattern: /^award_[0-9]{1,3}$/,
     newEntityPrefix: 'award',
-    requireKeys: ['award'],
-    requireMessage: '请填写「{label}」的获奖内容',
+    requireKeys: ['award_name'],
+    requireMessage: '请填写「{label}」的奖项名称',
     emptyText: '暂无获奖记录，可上传简历自动解析，或点击右上角「添加获奖记录」。',
     testId: 'profile-award-section',
     fields: [
+      { key: 'competition', label: '赛事/评选名称', placeholder: '例如 全国大学生数学建模竞赛', sensitivity: 'public' },
+      { key: 'award_name', label: '奖项名称', placeholder: '例如 国家一等奖 / 国家奖学金', sensitivity: 'public' },
+      {
+        key: 'award_type',
+        label: '获奖类型',
+        placeholder: '例如 竞赛获奖 / 奖学金 / 荣誉称号',
+        sensitivity: 'public',
+        options: ['竞赛获奖', '奖学金', '荣誉称号', '其他'],
+      },
+      {
+        key: 'award_level',
+        label: '获奖级别',
+        placeholder: '例如 国家级 / 省级 / 校级',
+        sensitivity: 'public',
+        options: ['国际级', '国家级', '省部级', '市级', '校级', '院级'],
+      },
+      { key: 'award_rank', label: '奖项等级', placeholder: '例如 一等奖 / 金奖', sensitivity: 'public' },
+      { key: 'award_date', label: '获奖时间', placeholder: '例如 2024-10', sensitivity: 'public' },
       {
         key: 'award',
-        label: '获奖内容',
-        placeholder: '例如：2023.10 国家奖学金',
+        label: '获奖详情补充',
+        placeholder: '可选，兼容单行获奖描述',
         sensitivity: 'public',
         multiline: true,
         maxLength: 2000,
+      },
+    ],
+  },
+  {
+    id: 'language',
+    title: '语言能力',
+    description: '英语四六级、雅思、托福、日语等证书与分数。',
+    addLabel: '添加语言能力',
+    itemLabel: '语言能力',
+    entityPattern: /^lang_[0-9]{1,3}$/,
+    newEntityPrefix: 'lang',
+    requireKeys: ['language'],
+    requireMessage: '请填写「{label}」的语种',
+    emptyText: '暂无语言能力记录，可点击「AI 解析简历整理档案」自动提取。',
+    testId: 'profile-language-section',
+    fields: [
+      { key: 'language', label: '语种', placeholder: '例如 英语', sensitivity: 'public', options: ['英语', '日语', '韩语', '德语', '法语', '其他'] },
+      { key: 'certificate', label: '证书类型', placeholder: '例如 CET-6 / IELTS / TOEFL', sensitivity: 'public' },
+      { key: 'score', label: '分数/等级', placeholder: '例如 580 / 7.0', sensitivity: 'public' },
+      {
+        key: 'proficiency',
+        label: '熟练程度',
+        placeholder: '例如 熟练 / 精通 / 良好',
+        sensitivity: 'public',
+        options: ['精通', '熟练', '良好', '一般'],
       },
     ],
   },
@@ -440,6 +575,9 @@ function buildEntryRows(section: EntrySectionDef, fields: ProfileField[]): Entry
       map.set(field.entity_key, row);
     }
     row.fields[field.field_key] = field;
+  }
+  if (section.includeSelf && map.has('self') && map.size > 1 && !map.get('self')!.fields.university) {
+    map.delete('self');
   }
   const rows = [...map.values()];
   rows.sort((a, b) => {
@@ -649,6 +787,7 @@ export function ProfilePage() {
   const [baseline, setBaseline] = useState<Record<string, string>>({});
   const [entryStates, setEntryStates] = useState<Record<string, EntrySectionState>>({});
   const [saving, setSaving] = useState(false);
+  const [reparsing, setReparsing] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
@@ -983,13 +1122,44 @@ export function ProfilePage() {
     }
   };
 
+  const handleAiReparse = async () => {
+    if (reparsing) return;
+    setReparsing(true);
+    setErrorText(null);
+    try {
+      const res = await getBridge().aiReparseResume();
+      if (!res.ok) {
+        setErrorText(describeApiError(new ApiClientError(res.status, res.error)));
+        return;
+      }
+      if (!res.data.ok) {
+        message.warning(res.data.error || '未能从已上传的 PDF 简历中提取出结构化内容');
+        return;
+      }
+      invalidateResumeQueries(qc);
+      await fieldsQuery.refetch();
+      message.success(res.data.message || `AI 已整理写入 ${res.data.updated_count} 项结构化档案字段`);
+    } catch (exc) {
+      setErrorText(describeApiError(exc));
+    } finally {
+      setReparsing(false);
+    }
+  };
+
   return (
     <>
       <PageHeader
         title="个人档案"
-        subtitle="个人资料中心：上传简历后会自动识别并填入教育、项目、实习等经历与其他信息，也可以直接补充；填完点一次「保存全部修改」。私密资料会加密保存，不会显示明文。"
+        subtitle="个人资料中心：上传简历或点击「AI 解析简历整理档案」会自动拆分为结构化的教育、项目、论文、获奖与语言能力，也可直接补充后点「保存全部修改」。私密资料全程加密保存。"
         actions={
           <Space>
+            <Button
+              icon={<RobotOutlined />}
+              loading={reparsing}
+              onClick={() => void handleAiReparse()}
+            >
+              AI 解析简历整理档案
+            </Button>
             <Button
               icon={<ReloadOutlined />}
               onClick={() => void fieldsQuery.refetch()}

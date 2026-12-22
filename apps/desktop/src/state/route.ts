@@ -3,8 +3,8 @@ import { useMemo, useSyncExternalStore } from 'react';
 export type PageKey =
   | 'workbench'
   | 'chat'
-  | 'career'
   | 'discovery'
+  | 'import-jobs'
   | 'tasks'
   | 'lists'
   | 'human'
@@ -23,8 +23,8 @@ export interface AppRoute {
 const PAGE_KEYS: PageKey[] = [
   'workbench',
   'chat',
-  'career',
   'discovery',
+  'import-jobs',
   'tasks',
   'lists',
   'human',
@@ -40,6 +40,7 @@ export function parseHash(hash: string): AppRoute {
   const clean = hash.replace(/^#\/?/, '');
   const segments = clean.split('/').filter(Boolean);
   if (segments.length === 0) return { page: 'workbench', taskId: null };
+  if (segments[0] === 'career') return { page: 'workbench', taskId: null };
   if (segments[0] === 'tasks') {
     return { page: 'tasks', taskId: segments[1] ?? null };
   }

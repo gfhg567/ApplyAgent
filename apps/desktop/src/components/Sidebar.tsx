@@ -1,15 +1,7 @@
 import {
   AppstoreOutlined,
-  AuditOutlined,
-  BankOutlined,
-  BulbOutlined,
-  CompassOutlined,
-  FileTextOutlined,
-  IdcardOutlined,
-  MessageOutlined,
-  OrderedListOutlined,
-  ProjectOutlined,
-  RobotOutlined,
+  FolderOpenOutlined,
+  RocketOutlined,
   SearchOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
@@ -18,44 +10,39 @@ import type { PageKey } from '../state/route';
 import { useAppRoute, navigate } from '../state/route';
 import { useEnvironment, useHealth, useTasksOverview } from '../api/hooks';
 
-interface NavItem {
+interface NavHubItem {
   key: PageKey;
   label: string;
   icon: ReactNode;
+  matchPages: PageKey[];
   badge?: 'attention';
 }
 
-const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
+const PRIMARY_NAV: NavHubItem[] = [
   {
-    label: '总览',
-    items: [
-      { key: 'workbench', label: '求职工作台', icon: <AppstoreOutlined /> },
-      { key: 'chat', label: 'AI 助手', icon: <RobotOutlined /> },
-      { key: 'career', label: '求职规划', icon: <CompassOutlined /> },
-    ],
+    key: 'workbench',
+    label: '工作台',
+    icon: <AppstoreOutlined />,
+    matchPages: ['workbench', 'chat'],
   },
   {
-    label: '求职执行',
-    items: [
-      { key: 'tasks', label: '投递任务中心', icon: <ProjectOutlined /> },
-      { key: 'lists', label: '投递清单', icon: <OrderedListOutlined /> },
-      { key: 'human', label: '人工介入与审核', icon: <MessageOutlined />, badge: 'attention' },
-      { key: 'resumes', label: '我的简历', icon: <FileTextOutlined /> },
-      { key: 'profile', label: '个人档案', icon: <IdcardOutlined /> },
-      { key: 'memories', label: 'AI 记忆', icon: <BulbOutlined /> },
-    ],
+    key: 'discovery',
+    label: '找工作',
+    icon: <SearchOutlined />,
+    matchPages: ['discovery', 'import-jobs', 'companies'],
   },
   {
-    label: '发现与记录',
-    items: [
-      { key: 'discovery', label: '找工作', icon: <SearchOutlined /> },
-      { key: 'companies', label: '企业岗位', icon: <BankOutlined /> },
-      { key: 'applications', label: '投递记录', icon: <AuditOutlined /> },
-    ],
+    key: 'tasks',
+    label: '投递中心',
+    icon: <RocketOutlined />,
+    matchPages: ['tasks', 'lists', 'human', 'applications'],
+    badge: 'attention',
   },
   {
-    label: '设置',
-    items: [{ key: 'settings', label: '模型设置', icon: <SettingOutlined /> }],
+    key: 'resumes',
+    label: '我的资料',
+    icon: <FolderOpenOutlined />,
+    matchPages: ['resumes', 'profile', 'memories'],
   },
 ];
 
@@ -85,35 +72,42 @@ export function Sidebar() {
         <span className="ag-brand-name">ApplyAgent</span>
       </div>
 
-      <nav className="ag-nav" aria-label="主导航">
-        {NAV_GROUPS.map((group) => (
-          <div className="ag-nav-group" key={group.label}>
-            <div className="ag-nav-label">{group.label}</div>
-            {group.items.map((item) => {
-              const active = route.page === item.key;
-              const badge =
-                item.badge === 'attention' && pendingCount > 0 ? pendingCount : null;
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  className={`ag-nav-item${active ? ' active' : ''}`}
-                  onClick={() => navigate(item.key)}
-                  data-nav={item.key}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                  {badge !== null ? (
-                    <span className="ag-nav-badge alert" title="待人工 / 待审核 / 待核验任务">
-                      {badge}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-        ))}
+      <nav className="ag-nav ag-nav-compact" aria-label="主导航">
+        {PRIMARY_NAV.map((item) => {
+          const active = item.matchPages.includes(route.page);
+          const badge =
+            item.badge === 'attention' && pendingCount > 0 ? pendingCount : null;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className={`ag-nav-item ag-nav-item-primary${active ? ' active' : ''}`}
+              onClick={() => navigate(item.key)}
+              data-nav={item.key}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+              {badge !== null ? (
+                <span className="ag-nav-badge alert" title="待人工 / 待审核 / 待核验任务">
+                  {badge}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
       </nav>
+
+      <div className="ag-sidebar-settings-wrap">
+        <button
+          type="button"
+          className={`ag-nav-item ag-nav-item-primary${route.page === 'settings' ? ' active' : ''}`}
+          onClick={() => navigate('settings')}
+          data-nav="settings"
+        >
+          <SettingOutlined />
+          <span>设置</span>
+        </button>
+      </div>
 
       <div className="ag-sidebar-footer">
         <div className="ag-runtime-line" data-testid="runtime-status">

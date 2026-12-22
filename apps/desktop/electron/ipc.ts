@@ -36,6 +36,8 @@ export interface IpcDeps {
   getWindow: () => BrowserWindow | null;
   /** Main-process notification hook when a task waits for human login/captcha takeover. */
   onTakeoverRequired?: (taskId: string, kind: 'login' | 'captcha') => void;
+  /** Main-process notification hook for any task attention event (missing info / review / failure). */
+  onTaskAttention?: (taskId: string) => void;
   /** Main-process shell opener for validated external job links (injected for tests). */
   openExternal?: (url: string) => Promise<void> | void;
   /** Local app-data directory used by backup export/restore helpers. */
@@ -461,7 +463,7 @@ function parseProfilePatch(raw: unknown): Record<string, unknown> {
 
 const PROFILE_KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const PROFILE_ENTITY_RE = /^[a-z][a-z0-9_]{0,31}$/;
-const DELETABLE_ENTITY_RE = /^(?:family|edu|work|proj|award)_[0-9]{1,3}$/;
+const DELETABLE_ENTITY_RE = /^(?:family|edu|work|proj|award|campus|paper|lang)_[0-9]{1,3}$/;
 
 function parseDeletableEntityKey(raw: unknown): string {
   const value = V.assertString(raw, 'entityKey', { min: 1, max: 32 });
@@ -619,6 +621,12 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
         if (kind === 'login' || kind === 'captcha') {
           deps.onTakeoverRequired?.(frame.data.task_id, kind);
         }
+        deps.onTaskAttention?.(frame.data.task_id);
+      } else if (
+        frame.event === 'review.ready' ||
+        (frame.event === 'task.state_changed' && frame.data.payload.to_state === 'failed')
+      ) {
+        deps.onTaskAttention?.(frame.data.task_id);
       }
     },
     onStatus: (status) => send(IPC.eventsStatus, status),
@@ -912,6 +920,74 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
     }),
   );
 
+  handle(IPC.discoveryImportDoc, (_e, rawInput) =>
+    wrap(() => {
+      const r = V.assertRecord(rawInput, 'discovery import doc');
+      const url = V.assertString(r.url, 'url', { min: 8, max: 2048 }).trim();
+      if (!/^https?:\/\//i.test(url)) {
+        throw new V.BridgeValidationError('url must start with http:// or https://');
+      }
+      const keyword =
+        r.keyword === undefined || r.keyword === null
+          ? ''
+          : V.assertString(r.keyword, 'keyword', { min: 0, max: 60 }).trim();
+      const city =
+        r.city === undefined || r.city === null
+          ? ''
+          : V.assertString(r.city, 'city', { min: 0, max: 40 }).trim();
+      const limit = V.optionalInt(r.limit, 'limit', { min: 1, max: 300 }) ?? 100;
+      return client.request('POST', '/api/v1/discovery/import-doc', {
+        body: { url, keyword, city, limit },
+        timeoutMs: 120000,
+      });
+    }),
+  );
+
+  handle(IPC.discoveryImportFile, (_e, rawInput) =>
+    wrap(async () => {
+      if (!deps.dialog) {
+        throw new Error('file dialog bridge unavailable');
+      }
+      let keyword = '';
+      let city = '';
+      let limit = 100;
+      if (rawInput !== undefined && rawInput !== null) {
+        const r = V.assertRecord(rawInput, 'discovery import file');
+        if (r.keyword !== undefined && r.keyword !== null) {
+          keyword = V.assertString(r.keyword, 'keyword', { min: 0, max: 60 }).trim();
+        }
+        if (r.city !== undefined && r.city !== null) {
+          city = V.assertString(r.city, 'city', { min: 0, max: 40 }).trim();
+        }
+        limit = V.optionalInt(r.limit, 'limit', { min: 1, max: 300 }) ?? 100;
+      }
+      const selected = await deps.dialog.openFile([
+        { name: '岗位汇总文件 (Excel/CSV/Markdown)', extensions: ['xlsx', 'csv', 'tsv', 'md', 'txt', 'html', 'htm'] },
+      ]);
+      if (!selected) {
+        return {
+          ok: true as const,
+          status: 200,
+          data: {
+            status: 'cancelled',
+            message: '已取消选择文件',
+            cancelled: true,
+            total_found: 0,
+            matched_count: 0,
+            newly_imported: 0,
+            skipped_existing: 0,
+            referral_codes_saved: 0,
+            items: [],
+          },
+        };
+      }
+      return client.request('POST', '/api/v1/discovery/import-file', {
+        body: { file_path: selected, keyword, city, limit },
+        timeoutMs: 120000,
+      });
+    }),
+  );
+
   handle(IPC.shellOpenExternal, (_e, rawUrl) =>
     wrap(async () => {
       const url = parseExternalUrl(rawUrl, deps.env.mode === 'local-mock');
@@ -1025,6 +1101,15 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
       const id = V.assertId(rawId, 'resumeId');
       return client.request('GET', `/api/v1/resumes/${pathId(id)}`);
     }),
+  );
+
+  handle(IPC.resumesAiReparse, () =>
+    wrap(() =>
+      client.request('POST', '/api/v1/resumes/ai-reparse', {
+        body: {},
+        timeoutMs: 120000,
+      }),
+    ),
   );
 
   handle(IPC.profileConfirmRevision, (_e, rawId) =>
@@ -1196,7 +1281,6 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
     [IPC.tasksResume, 'resume'],
     [IPC.tasksCancel, 'cancel'],
     [IPC.tasksRetry, 'retry'],
-    [IPC.tasksVerify, 'verify'],
   ] as const) {
     handle(channel, (_e, rawId, rawInput) =>
       wrap(() => {
@@ -1208,6 +1292,23 @@ export function registerIpcHandlers(deps: IpcDeps): IpcRegistration {
       }),
     );
   }
+
+  handle(IPC.tasksVerify, (_e, rawId, rawInput) =>
+    wrap(() => {
+      const id = V.assertId(rawId, 'taskId');
+      const r = V.assertRecord(rawInput, 'verify input');
+      const expected = parseExpectedRevision(r);
+      const body: Record<string, unknown> = { expected_revision: expected };
+      const outcome = V.optionalEnum(r.manual_outcome, 'manual_outcome', [
+        'succeeded',
+        'failed',
+      ] as const);
+      if (outcome !== undefined) {
+        body.manual_outcome = outcome;
+      }
+      return client.request('POST', `/api/v1/tasks/${pathId(id)}/verify`, { body });
+    }),
+  );
 
   handle(IPC.tasksListRequests, (_e, rawId, rawStatus) =>
     wrap(() => {

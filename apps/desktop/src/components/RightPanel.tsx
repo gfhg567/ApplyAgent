@@ -42,6 +42,11 @@ const TOOL_LABELS: Record<string, string> = {
   list_review_fields: '审核清单',
   get_task_activity: '最近动作',
   get_current_page: '当前网页',
+  page_observe: '实时观察网页',
+  page_peek_options: '查看下拉选项',
+  page_fill_field: '原地精准修改',
+  page_upload_attachment: '原地上传附件',
+  page_click_safe: '原地安全点击',
   get_page_screenshot: '页面截图',
   scroll_page: '滚动网页',
   list_tasks: '投递任务',
@@ -52,6 +57,15 @@ const TOOL_LABELS: Record<string, string> = {
   optimize_resume: '简历优化',
   recommend_jobs: '岗位推荐',
   control_task: '任务控制',
+  save_user_facts: '记住经历偏好',
+  update_live_form_field: '原地修改网页',
+  continue_fill_current_page: '原地继续补填',
+  reparse_resume_with_ai: 'AI重析简历',
+  resolve_verifying_task: '处理核验结果',
+  parse_job_doc_url: '解析岗位文档',
+  import_local_jobs_file: '导入岗位表格',
+  discover_company_jobs: '检索企业岗位',
+  create_batch_application_list: '创建投递清单',
 };
 
 interface FeedItem {
@@ -291,8 +305,20 @@ export function RightPanel({
           `已查询：${usedTools.map((name) => TOOL_LABELS[name] ?? name).join(' · ')}`,
         );
       }
-      if (data.command_result) {
+      if (
+        data.command_result ||
+        usedTools.includes('update_live_form_field') ||
+        usedTools.includes('continue_fill_current_page') ||
+        usedTools.includes('resolve_verifying_task')
+      ) {
         refreshTaskQueries();
+      }
+      if (
+        usedTools.includes('save_user_facts') ||
+        usedTools.includes('reparse_resume_with_ai')
+      ) {
+        void queryClient.invalidateQueries({ queryKey: ['profile-fields'] });
+        void queryClient.invalidateQueries({ queryKey: ['resumes'] });
       }
     } catch (exc) {
       setInput(content);

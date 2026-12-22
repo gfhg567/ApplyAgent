@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, Skeleton, Table, Tag } from 'antd';
 import type { TableProps } from 'antd';
-import { CheckOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
+import { CheckOutlined, ReloadOutlined, RobotOutlined, UploadOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ResumeVersionSummary, UploadResumeResult } from '../../shared/protocol';
 import { PageHeader } from '../components/PageHeader';
@@ -45,6 +45,7 @@ export function ResumesPage() {
   const [lastUploadResult, setLastUploadResult] = useState<UploadResumeResult | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [confirmingAll, setConfirmingAll] = useState(false);
+  const [reparsing, setReparsing] = useState(false);
 
   const resumes = resumesQuery.data?.items ?? [];
   const detailQuery = useResumeDetail(selectedResumeId);
@@ -61,6 +62,30 @@ export function ResumesPage() {
   const refreshAll = () => {
     void resumesQuery.refetch();
     if (selectedResumeId) void detailQuery.refetch();
+  };
+
+  const handleAiReparse = async () => {
+    if (reparsing) return;
+    setReparsing(true);
+    setUploadError(null);
+    try {
+      const res = await getBridge().aiReparseResume();
+      if (!res.ok) {
+        message.error(describeApiError(new ApiClientError(res.status, res.error)));
+        return;
+      }
+      if (!res.data.ok) {
+        message.warning(res.data.error || 'AI 深度解析未提取到结构化内容');
+        return;
+      }
+      invalidateResumeQueries(qc);
+      void qc.invalidateQueries({ queryKey: ['profile-fields'] });
+      message.success(res.data.message || `AI 已整理写入 ${res.data.updated_count} 项档案字段`);
+    } catch (exc) {
+      message.error(describeApiError(exc));
+    } finally {
+      setReparsing(false);
+    }
   };
 
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -241,6 +266,14 @@ export function ResumesPage() {
           <>
             <Button icon={<ReloadOutlined />} onClick={refreshAll} loading={resumesQuery.isFetching}>
               刷新
+            </Button>
+            <Button
+              icon={<RobotOutlined />}
+              loading={reparsing}
+              disabled={resumes.length === 0}
+              onClick={() => void handleAiReparse()}
+            >
+              AI 深度解析并整理档案
             </Button>
             <Button
               type="primary"

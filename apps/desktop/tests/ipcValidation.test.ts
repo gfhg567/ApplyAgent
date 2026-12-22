@@ -109,10 +109,10 @@ describe('IPC handler whitelist', () => {
     const harness = createHarness();
     const channels = [...harness.handlers.keys()].sort();
     const expected = Object.values(IPC)
-      .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus)
+      .filter((channel) => channel !== IPC.eventsFrame && channel !== IPC.eventsStatus && channel !== IPC.notificationSelectTask)
       .sort();
     expect(channels).toEqual(expected);
-    expect(channels).toHaveLength(77);
+    expect(channels).toHaveLength(80);
     for (const forbidden of ['ag:request', 'ag:fetch', 'ag:ipc', 'ag:invoke', 'ag:http']) {
       expect(channels).not.toContain(forbidden);
     }

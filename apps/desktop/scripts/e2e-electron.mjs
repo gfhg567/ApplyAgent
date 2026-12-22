@@ -206,8 +206,30 @@ async function waitHeading(window, name, timeout = 15000) {
   await window.getByRole('heading', { name, level: 1 }).waitFor({ timeout });
 }
 
+const HUB_FOR_PAGE = {
+  workbench: 'workbench',
+  chat: 'workbench',
+  discovery: 'discovery',
+  'import-jobs': 'discovery',
+  companies: 'discovery',
+  tasks: 'tasks',
+  lists: 'tasks',
+  human: 'tasks',
+  applications: 'tasks',
+  resumes: 'resumes',
+  profile: 'resumes',
+  memories: 'resumes',
+  settings: 'settings',
+};
+
 async function navTo(window, key, heading) {
-  await window.locator(`[data-nav="${key}"]`).click();
+  const hub = HUB_FOR_PAGE[key] || key;
+  await window.locator(`[data-nav="${hub}"]`).click();
+  if (key !== hub) {
+    const tab = window.locator(`[data-hub-tab="${key}"]`);
+    await tab.waitFor({ timeout: 10000 });
+    await tab.click();
+  }
   await waitHeading(window, heading);
 }
 
@@ -394,7 +416,11 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 77 &&
+    security.bridgeKeys.length === 81 &&
+      security.bridgeKeys.includes('importDiscoveryDoc') &&
+      security.bridgeKeys.includes('importDiscoveryFile') &&
+      security.bridgeKeys.includes('aiReparseResume') &&
+      security.bridgeKeys.includes('onNotificationSelectTask') &&
       security.bridgeKeys.includes('listBackups') &&
       security.bridgeKeys.includes('createBackup') &&
       security.bridgeKeys.includes('exportBackup') &&
@@ -1420,10 +1446,7 @@ try {
   await window.getByText('AI 未启用').first().waitFor({ timeout: 10000 });
   logStep('ai assistant page', 'chat page loads, chat history IPC works, model guidance shown');
 
-  // --- 10d) Career planning page (match / resume optimization / recommendations) ---
-  await navTo(window, 'career', '求职规划');
-  await window.getByText('简历/JD 匹配', { exact: false }).first().waitFor({ timeout: 10000 });
-  await window.locator('.ag-career-reco-card').first().waitFor({ timeout: 15000 });
+  // --- 10d) Career bridge calls + new Job Sheet Import page (飛书 / 本地表格导入) ---
   const careerBridge = await window.evaluate(async () => {
     const match = await window.applyAgent.matchCareerJob({
       jd_text: '负责后端开发，要求本科及以上学历，熟悉 Python、SQL，工作地点深圳。',
@@ -1444,7 +1467,14 @@ try {
       careerBridge.recCount >= 1,
     `career planning bridge failed: ${JSON.stringify(careerBridge)}`,
   );
-  logStep('career planning page', 'recommendations load and match/optimize bridge calls work');
+  await navTo(window, 'import-jobs', '飞书文档 / 本地表格导入');
+  await window
+    .getByRole('button', { name: '解析在线岗位文档' })
+    .waitFor({ timeout: 10000 });
+  logStep(
+    'career bridge & job sheet import page',
+    'career bridge works and JobSheetImportPage renders via discovery hub tab',
+  );
 
   // --- 10e) Job discovery (找工作) page: multi-source search + 查看 opens official link ---
   await navTo(window, 'discovery', '找工作');
@@ -1539,7 +1569,10 @@ try {
     `expected verifying state, got ${JSON.stringify(verifyingState)}`,
   );
   const humanTextWhileVerifying = await window.locator('.ag-center-scroll').innerText();
-  assert(humanTextWhileVerifying.includes('不会自动重提'), 'verifying panel must explain no auto resubmit');
+  assert(
+    humanTextWhileVerifying.includes('防止重复投递') || humanTextWhileVerifying.includes('不会自动重提'),
+    'verifying panel must explain no auto resubmit',
+  );
   const approveButtonsWhileVerifying = await window.getByRole('button', { name: '确认授权提交' }).count();
   assert(approveButtonsWhileVerifying === 0, 'approve/resubmit button must not exist in verifying state');
   await assertNoCanary(window, 'verifying page');
@@ -1567,7 +1600,7 @@ try {
     'state=verifying, approve button hidden, no auto resubmit, mock ATS persisted submission count=1',
   );
 
-  await window.getByRole('button', { name: '只读核验（不会重复提交）' }).click();
+  await window.getByRole('button', { name: '打开原岗位网页核对' }).click();
   await window.getByText('提交结果已核验成功', { exact: true }).waitFor({ timeout: 60000 });
   const finalVerify = await window.evaluate(async (id) => {
     const task = await window.applyAgent.getTask(id);

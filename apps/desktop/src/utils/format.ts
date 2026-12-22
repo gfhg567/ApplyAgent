@@ -207,6 +207,8 @@ export function describeEvent(frame: TaskEventFrame): string {
     return receipt ? `提交回执 ${receipt}` : '已确认提交结果';
   }
   if (event.startsWith('action.')) {
+    const summary = readStr(p, 'summary');
+    if (summary) return summary;
     const key = readStr(p, 'field_key');
     const op = readStr(p, 'operation') ?? readStr(p, 'action_type') ?? readStr(p, 'tool');
     const action = op ? OPERATION_LABELS[op] ?? '执行操作' : key ? displayFieldLabel(key) : null;

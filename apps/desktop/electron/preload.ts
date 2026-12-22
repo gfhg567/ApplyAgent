@@ -39,6 +39,8 @@ const CH = {
   discoveryListSources: 'ag:discovery.listSources',
   discoverySearch: 'ag:discovery.search',
   discoveryListJobs: 'ag:discovery.listJobs',
+  discoveryImportDoc: 'ag:discovery.importDoc',
+  discoveryImportFile: 'ag:discovery.importFile',
   shellOpenExternal: 'ag:shell.openExternal',
   companiesList: 'ag:companies.list',
   companiesCreate: 'ag:companies.create',
@@ -47,6 +49,7 @@ const CH = {
   resumesList: 'ag:resumes.list',
   resumesUpload: 'ag:resumes.upload',
   resumesGet: 'ag:resumes.get',
+  resumesAiReparse: 'ag:resumes.aiReparse',
   profileConfirmRevision: 'ag:profile.confirmRevision',
   profileListFields: 'ag:profile.listFields',
   profilePatchField: 'ag:profile.patchField',
@@ -95,6 +98,7 @@ const CH = {
   eventsUnsubscribe: 'ag:events.unsubscribe',
   eventsFrame: 'ag:events.frame',
   eventsStatus: 'ag:events.status',
+  notificationSelectTask: 'ag:notification.selectTask',
 } as const;
 
 type FrameCallback = (frame: TaskEventFrame) => void;
@@ -152,6 +156,8 @@ const api: ApplyAgentBridge = {
   listDiscoverySources: () => invoke(CH.discoveryListSources),
   searchDiscoveryJobs: (input) => invoke(CH.discoverySearch, input),
   listDiscoveredJobs: (params) => invoke(CH.discoveryListJobs, params ?? {}),
+  importDiscoveryDoc: (input) => invoke(CH.discoveryImportDoc, input),
+  importDiscoveryFile: (input) => invoke(CH.discoveryImportFile, input ?? {}),
   openExternalLink: (url) => invoke(CH.shellOpenExternal, url),
 
   listCompanies: (params) => invoke(CH.companiesList, params ?? {}),
@@ -162,6 +168,7 @@ const api: ApplyAgentBridge = {
   listResumes: (limit) => invoke(CH.resumesList, limit),
   uploadResume: (input) => invoke(CH.resumesUpload, input),
   getResume: (resumeId) => invoke(CH.resumesGet, resumeId),
+  aiReparseResume: () => invoke(CH.resumesAiReparse),
   confirmProfileRevision: (revisionId) => invoke(CH.profileConfirmRevision, revisionId),
   listProfileFields: (scope) => invoke(CH.profileListFields, scope),
   patchProfileField: (fieldId, input) => invoke(CH.profilePatchField, fieldId, input),
@@ -231,6 +238,18 @@ const api: ApplyAgentBridge = {
   stopTaskEvents: (subscriptionId) => {
     subscriptions.delete(subscriptionId);
     void invoke(CH.eventsUnsubscribe, { subscriptionId });
+  },
+  onNotificationSelectTask: (cb) => {
+    const listener = (_event: unknown, payload: unknown) => {
+      if (typeof payload === 'object' && payload !== null) {
+        const taskId = (payload as { taskId?: unknown }).taskId;
+        if (typeof taskId === 'string' && taskId) cb(taskId);
+      }
+    };
+    ipcRenderer.on(CH.notificationSelectTask, listener);
+    return () => {
+      ipcRenderer.removeListener(CH.notificationSelectTask, listener);
+    };
   },
 };
 

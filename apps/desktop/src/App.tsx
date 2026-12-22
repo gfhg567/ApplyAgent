@@ -1,7 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
+import {
+  AppstoreOutlined,
+  AuditOutlined,
+  BankOutlined,
+  BulbOutlined,
+  FileExcelOutlined,
+  FileTextOutlined,
+  IdcardOutlined,
+  MessageOutlined,
+  OrderedListOutlined,
+  ProjectOutlined,
+  RobotOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
 import { Sidebar } from './components/Sidebar';
 import { RightPanel } from './components/RightPanel';
 import { TaskTabsBar } from './components/TaskTabsBar';
+import { HubTabsBar, type HubTabItem } from './components/HubTabsBar';
 import { WorkbenchPage } from './pages/WorkbenchPage';
 import { TasksPage } from './pages/TasksPage';
 import { TaskDetailPage } from './pages/TaskDetailPage';
@@ -14,11 +29,12 @@ import { ApplicationsPage } from './pages/ApplicationsPage';
 import { ApplicationListsPage } from './pages/ApplicationListsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ChatPage } from './pages/ChatPage';
-import { CareerPage } from './pages/CareerPage';
 import { JobDiscoveryPage } from './pages/JobDiscoveryPage';
-import { isBridgeAvailable } from './api/bridge';
+import { JobSheetImportPage } from './pages/JobSheetImportPage';
+import { getBridge, isBridgeAvailable } from './api/bridge';
+import { useTasksOverview } from './api/hooks';
 import { FocusTaskContext } from './state/focusTask';
-import { useAppRoute, type AppRoute } from './state/route';
+import { navigate, useAppRoute, type AppRoute } from './state/route';
 
 const STORAGE_FOCUS = 'applyagent.focusTaskId';
 const STORAGE_RIGHT_COLLAPSED = 'applyagent.rightCollapsed';
@@ -60,16 +76,54 @@ function BridgeUnavailable() {
   );
 }
 
+function hubTabsFor(route: AppRoute, pendingCount: number): HubTabItem[] | null {
+  if (route.page === 'tasks' && route.taskId) return null;
+  if (route.page === 'workbench' || route.page === 'chat') {
+    return [
+      { key: 'workbench', label: '总览', icon: <AppstoreOutlined /> },
+      { key: 'chat', label: 'AI 助手', icon: <RobotOutlined /> },
+    ];
+  }
+  if (route.page === 'discovery' || route.page === 'import-jobs' || route.page === 'companies') {
+    return [
+      { key: 'discovery', label: '全网搜岗', icon: <SearchOutlined /> },
+      { key: 'import-jobs', label: '飞书 / 表格导入', icon: <FileExcelOutlined /> },
+      { key: 'companies', label: '企业与岗位库', icon: <BankOutlined /> },
+    ];
+  }
+  if (
+    route.page === 'tasks' ||
+    route.page === 'lists' ||
+    route.page === 'human' ||
+    route.page === 'applications'
+  ) {
+    return [
+      { key: 'tasks', label: '投递任务', icon: <ProjectOutlined /> },
+      { key: 'lists', label: '批量清单', icon: <OrderedListOutlined /> },
+      { key: 'human', label: '待我处理', icon: <MessageOutlined />, badge: pendingCount },
+      { key: 'applications', label: '已投递记录', icon: <AuditOutlined /> },
+    ];
+  }
+  if (route.page === 'resumes' || route.page === 'profile' || route.page === 'memories') {
+    return [
+      { key: 'resumes', label: '我的简历', icon: <FileTextOutlined /> },
+      { key: 'profile', label: '个人档案', icon: <IdcardOutlined /> },
+      { key: 'memories', label: 'AI 记忆', icon: <BulbOutlined /> },
+    ];
+  }
+  return null;
+}
+
 function renderPage(route: AppRoute) {
   switch (route.page) {
     case 'workbench':
       return <WorkbenchPage />;
     case 'chat':
       return <ChatPage />;
-    case 'career':
-      return <CareerPage />;
     case 'discovery':
       return <JobDiscoveryPage />;
+    case 'import-jobs':
+      return <JobSheetImportPage />;
     case 'tasks':
       return route.taskId ? <TaskDetailPage taskId={route.taskId} /> : <TasksPage />;
     case 'lists':
@@ -95,6 +149,12 @@ function renderPage(route: AppRoute) {
 
 function DesktopApp() {
   const route = useAppRoute();
+  const tasks = useTasksOverview();
+  const pendingCount = (tasks.data?.items ?? []).filter((t) =>
+    ['waiting_human', 'review', 'verifying'].includes(t.state),
+  ).length;
+  const hubTabs = hubTabsFor(route, pendingCount);
+
   const [collapsed, setCollapsed] = useState(() => readStorage(STORAGE_RIGHT_COLLAPSED) === '1');
   const [focusTaskId, setFocusTaskIdState] = useState<string | null>(() =>
     readStorage(STORAGE_FOCUS),
@@ -113,12 +173,23 @@ function DesktopApp() {
     writeStorage(STORAGE_RIGHT_COLLAPSED, collapsed ? '1' : '0');
   }, [collapsed]);
 
+  useEffect(() => {
+    const sub = getBridge().onNotificationSelectTask;
+    if (typeof sub !== 'function') return undefined;
+    return sub((taskId) => {
+      setFocusTaskId(taskId);
+      setCollapsed(false);
+      navigate(`tasks/${taskId}`);
+    });
+  }, [setFocusTaskId]);
+
   return (
     <FocusTaskContext.Provider value={{ focusTaskId, setFocusTaskId }}>
       <div className={`ag-shell${collapsed ? ' right-collapsed' : ''}`}>
         <Sidebar />
         <main className="ag-center">
           <TaskTabsBar />
+          {hubTabs ? <HubTabsBar activeKey={route.page} items={hubTabs} /> : null}
           <div className="ag-center-scroll" key={`${route.page}:${route.taskId ?? ''}`}>
             {renderPage(route)}
           </div>

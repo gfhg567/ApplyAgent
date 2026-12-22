@@ -6,8 +6,10 @@ import {
   Checkbox,
   Empty,
   Input,
+  Popconfirm,
   Select,
   Skeleton,
+  Space,
   Table,
   Tag,
 } from 'antd';
@@ -519,6 +521,15 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
           我已核对以上申请信息，确认授权提交当前版本（提交后不可撤回）
         </Checkbox>
         <Button
+          onClick={async () => {
+            const res = await getBridge().openTakeoverWindow(task.task_id);
+            if (res.ok) message.info('已将填写好的招聘网页提到前台，你可以直接查看或微调');
+            else message.error(describeApiError(new ApiClientError(res.status, res.error)));
+          }}
+        >
+          查看浏览器中的表单
+        </Button>
+        <Button
           type="primary"
           onClick={() => void approve()}
           loading={submitting}
@@ -753,14 +764,14 @@ function ReviewPanel({
 function VerifyOnlyCard({ task }: { task: TaskDetail }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
-  const [submitting, setSubmitting] = useState(false);
+  const [busy, setBusy] = useState<'verify' | 'succeeded' | 'retry' | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const inFlightRef = useRef(false);
 
   const verify = async () => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
-    setSubmitting(true);
+    setBusy('verify');
     setErrorText(null);
     try {
       const res = await getBridge().verifyTask(task.task_id, {
@@ -776,14 +787,52 @@ function VerifyOnlyCard({ task }: { task: TaskDetail }) {
         }
         return;
       }
-      message.success('已触发只读核验（不会重复提交）');
+      message.success('正在浏览器中打开原岗位网页供你核对（不会重复提交）');
       invalidateTaskQueries(qc, task.task_id);
       restartTaskStream(task.task_id);
     } catch (exc) {
       setErrorText(describeApiError(exc));
     } finally {
       inFlightRef.current = false;
-      setSubmitting(false);
+      setBusy(null);
+    }
+  };
+
+  const resolveManually = async (outcome: 'succeeded' | 'failed', autoRetry = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    setBusy(outcome === 'succeeded' ? 'succeeded' : 'retry');
+    setErrorText(null);
+    try {
+      const res = await getBridge().verifyTask(task.task_id, {
+        expected_revision: task.revision,
+        manual_outcome: outcome,
+      });
+      if (!res.ok) {
+        setErrorText(describeApiError(new ApiClientError(res.status, res.error)));
+        invalidateTaskQueries(qc, task.task_id);
+        return;
+      }
+      if (outcome === 'failed' && autoRetry) {
+        const retryRes = await getBridge().retryTask(task.task_id, {
+          expected_revision: res.data.revision,
+        });
+        if (retryRes.ok) {
+          message.success('已解除待核验，正在重新打开网页自动填表');
+        } else {
+          message.info('已解除待核验并转为失败状态，请点击「重试任务」重新投递');
+        }
+      } else {
+        message.success('已确认投递成功并写入投递记录');
+      }
+      invalidateTaskQueries(qc, task.task_id);
+      void qc.invalidateQueries({ queryKey: ['applications'] });
+      restartTaskStream(task.task_id);
+    } catch (exc) {
+      setErrorText(describeApiError(exc));
+    } finally {
+      inFlightRef.current = false;
+      setBusy(null);
     }
   };
 
@@ -791,22 +840,58 @@ function VerifyOnlyCard({ task }: { task: TaskDetail }) {
     <div className="ag-panel">
       <div className="ag-panel-head">
         <h2 className="ag-panel-title">提交结果待核验</h2>
-        <span className="ag-panel-meta">不会自动重提</span>
+        <span className="ag-panel-meta">防止重复投递</span>
       </div>
       <div className="ag-panel-body">
         <Alert
           type="warning"
           showIcon
-          message="提交结果未知，系统已进入待核验状态"
-          description="提交过程中连接中断或响应丢失时，不能假设提交失败，也禁止自动再次提交。请先通过只读核验检查回执页或申请记录；核验只会读取页面状态，不会触发新的提交。"
+          message="之前已点击过提交，请核对官网状态后一键结束或重投"
+          description="为防止同一岗位被重复提交，系统在未识别到明确成功页时会停在这里。点「打开原岗位网页核对」看一眼官网状态，然后直接点下面任一按钮即可解除等待（也可以直接在右侧聊天告诉 AI「确认已投递」或「没投上，帮我重投」）。"
           style={{ marginBottom: 12 }}
         />
         {errorText ? (
           <Alert type="error" showIcon message={errorText} style={{ marginBottom: 12 }} />
         ) : null}
-        <Button type="primary" loading={submitting} disabled={submitting} onClick={() => void verify()}>
-          只读核验（不会重复提交）
-        </Button>
+        <Space wrap>
+          <Button
+            type="primary"
+            loading={busy === 'verify'}
+            disabled={busy !== null && busy !== 'verify'}
+            onClick={() => void verify()}
+          >
+            打开原岗位网页核对
+          </Button>
+          <Popconfirm
+            title="确认招聘网站上已收到这份申请？"
+            description="确认后将直接标记为「投递成功」并记入已投递记录。"
+            okText="确认已投递"
+            cancelText="取消"
+            onConfirm={() => void resolveManually('succeeded')}
+          >
+            <Button
+              loading={busy === 'succeeded'}
+              disabled={busy !== null && busy !== 'succeeded'}
+            >
+              我已确认投递成功
+            </Button>
+          </Popconfirm>
+          <Popconfirm
+            title="确认网站上未收到该申请并重新填表？"
+            description="将立即解除待核验锁定，并重新开始自动填表。"
+            okText="立即重新填表"
+            cancelText="取消"
+            onConfirm={() => void resolveManually('failed', true)}
+          >
+            <Button
+              danger
+              loading={busy === 'retry'}
+              disabled={busy !== null && busy !== 'retry'}
+            >
+              未投递，直接重新填表
+            </Button>
+          </Popconfirm>
+        </Space>
       </div>
     </div>
   );

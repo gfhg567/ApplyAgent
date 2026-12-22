@@ -134,7 +134,7 @@ export function useTaskReview(taskId: string | null, enabled: boolean) {
   });
 }
 
-export function useJobs() {
+function useJobs() {
   return useQuery({
     queryKey: queryKeys.jobs,
     queryFn: () => call((b) => b.listJobs({ limit: 100 })),
