@@ -20,7 +20,7 @@ from urllib.parse import quote_plus
 import httpx
 
 from backend.app.config import AppConfig
-from backend.app.discovery.adapters import run_source_adapter
+from backend.app.discovery.adapters import probe_company_career_url, run_source_adapter
 from backend.app.discovery.browser_rules import get_browser_rule
 from backend.app.discovery.catalog import (
     DiscoverySource,
@@ -268,6 +268,65 @@ class DiscoveryService:
                 "saved_count": saved_new,
                 "generated_at": _iso_now(),
             }
+
+    def probe_company_career_url(
+        self,
+        *,
+        url: str,
+        keyword: str = "",
+        city: str = "",
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """Auto-detect ATS type (Beisen/Feishu Hire/Moka/generic) for any company career URL and import jobs."""
+        kw = self._clean_query(keyword, 60)
+        ct = self._clean_query(city, 40)
+        lim = max(1, min(100, int(limit)))
+        ats_kind, outcome = probe_company_career_url(
+            url,
+            keyword=kw,
+            city=ct,
+            limit=lim,
+            timeout_s=self._config.discovery_http_timeout_seconds,
+            transport=self._adapter_transport,
+        )
+        synthetic_source = DiscoverySource(
+            id=f"probe-{ats_kind}",
+            name=f"官网直连（{ats_kind}）",
+            group="ats",
+            access_mode="http",
+            login_requirement="none",
+            homepage=url,
+        )
+        if outcome.status != "ok" and ats_kind == "generic":
+            outcome = self._http.collect(synthetic_source, url, limit=lim)
+        cards: list[dict[str, Any]] = []
+        seen_urls: set[str] = set()
+        saved_new = 0
+        if outcome.status == "ok":
+            for raw_card in outcome.cards:
+                card = self._normalize_card(synthetic_source, raw_card, seen_urls)
+                if card is None:
+                    continue
+                seen_urls.add(card["_url_key"])
+                imported = self._import_card(synthetic_source, card)
+                if imported is not None:
+                    job_id, observed_at, is_existing = imported
+                    if not is_existing:
+                        saved_new += 1
+                    card["job_id"] = job_id
+                    card["observed_at"] = observed_at
+                card.pop("_url_key", None)
+                cards.append(card)
+                if len(cards) >= lim:
+                    break
+        return {
+            "ats_type": ats_kind,
+            "status": outcome.status,
+            "message": self._redaction.sanitize_text(outcome.message)[:300],
+            "items": cards,
+            "total": len(cards),
+            "saved_count": saved_new,
+        }
 
     def list_saved_jobs(self, *, limit: int = 50) -> list[dict[str, Any]]:
         lim = max(1, min(200, int(limit)))

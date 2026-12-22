@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Callable
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -626,12 +626,374 @@ def _search_beisen_zhiye(
     return CollectOutcome("empty", f"没有找到匹配的岗位{city_note}")
 
 
+_MOKA_ORG_SITE_PATH_RE = re.compile(
+    r"/(campus-recruitment|social-recruitment|apply|recruitment)/([A-Za-z0-9_-]+)/([0-9]{2,12})",
+    re.IGNORECASE,
+)
+_MOKA_HTML_ORG_RE = re.compile(r'"orgId"\s*:\s*"([A-Za-z0-9_-]{2,64})"')
+_MOKA_HTML_SITE_RE = re.compile(r'"siteId"\s*:\s*"?([0-9]{2,12})"?')
+
+
+def _search_feishu_hire(
+    source: DiscoverySource,
+    *,
+    keyword: str,
+    city: str,
+    limit: int,
+    timeout_s: float,
+    transport: httpx.BaseTransport | None,
+) -> CollectOutcome:
+    """Read-only adapter for Feishu Hire public career portals (*.jobs.feishu.cn / jobs.bytedance.com)."""
+    base = str(source.option("tenant_base_url") or source.homepage or "").strip().rstrip("/")
+    tenant_name = str(source.option("tenant_name") or "").strip()
+    portal_path = str(source.option("portal_path") or "campus").strip("/")
+    portal_type = int(source.option("portal_type", 2) or 2)
+    if not base.startswith("https://"):
+        return CollectOutcome("error", "该飞书招聘门户配置无效")
+
+    normalized_city = _norm_city_label(city) if city else ""
+    headers = {
+        **_BASE_HEADERS,
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "Origin": base,
+        "Referer": f"{base}/{portal_path}/position",
+        "website-path": portal_path,
+    }
+    page_size = min(20, max(1, limit))
+    cards: list[RawJobCard] = []
+    seen: set[str] = set()
+    total_count = 0
+    try:
+        with _new_client(timeout_s, transport, headers) as client:
+            # Bootstrap public session / CSRF token (read-only GET)
+            csrf_token = ""
+            try:
+                boot = client.get(f"{base}/{portal_path}/position")
+                csrf_token = boot.cookies.get("atsx-csrf-token") or client.cookies.get("atsx-csrf-token") or ""
+            except httpx.HTTPError:
+                pass
+            if csrf_token:
+                client.headers["x-csrf-token"] = csrf_token
+            offset = 0
+            for _page in range(_MAX_PAGES):
+                if len(cards) >= limit:
+                    break
+                payload: dict[str, Any] = {
+                    "keyword": keyword,
+                    "limit": page_size,
+                    "offset": offset,
+                    "job_category_id_list": [],
+                    "tag_id_list": [],
+                    "location_code_list": [],
+                    "subject_id_list": [],
+                    "recruitment_id_list": [],
+                    "portal_type": portal_type,
+                    "portal_entrance": 1,
+                }
+                resp = client.post(f"{base}/api/v1/search/job/posts", json=payload)
+                if resp.status_code >= 400:
+                    return CollectOutcome("error", f"飞书招聘门户检索失败（HTTP {resp.status_code}）")
+                try:
+                    body = resp.json()
+                except ValueError:
+                    return CollectOutcome("error", "飞书招聘门户返回异常（可能触发校验或接口已变更）")
+                if not isinstance(body, dict) or body.get("code") not in (0, 200, None):
+                    msg = clean_text(body.get("message") or body.get("msg") or "", 80)
+                    return CollectOutcome("error", f"飞书招聘门户检索失败{f'（{msg}）' if msg else ''}")
+                data = body.get("data")
+                if not isinstance(data, dict):
+                    break
+                if isinstance(data.get("count"), int):
+                    total_count = int(data["count"])
+                items = data.get("job_post_list")
+                if not isinstance(items, list) or not items:
+                    break
+                for item in items:
+                    if len(cards) >= limit:
+                        break
+                    if not isinstance(item, dict):
+                        continue
+                    post_id = clean_text(str(item.get("id") or ""), 80)
+                    if not re.fullmatch(r"[A-Za-z0-9_-]{4,80}", post_id):
+                        continue
+                    title = clean_text(item.get("title"), 200)
+                    if not title:
+                        continue
+                    city_info = item.get("city_info")
+                    city_list = item.get("city_list")
+                    loc_parts: list[str] = []
+                    if isinstance(city_info, dict) and city_info.get("name"):
+                        loc_parts.append(str(city_info["name"]))
+                    if isinstance(city_list, list):
+                        for c_item in city_list:
+                            if isinstance(c_item, dict) and c_item.get("name"):
+                                nm = str(c_item["name"])
+                                if nm not in loc_parts:
+                                    loc_parts.append(nm)
+                    location = clean_text(" / ".join(loc_parts), 120)
+                    if normalized_city and location and normalized_city not in _norm_city_label(location) and normalized_city not in location:
+                        continue
+                    rec_type = item.get("recruit_type")
+                    batch = ""
+                    if isinstance(rec_type, dict):
+                        batch = clean_text(rec_type.get("name"), 80)
+                    company = (
+                        tenant_name
+                        or clean_text((item.get("job_subject") or {}).get("name") if isinstance(item.get("job_subject"), dict) else "", 120)
+                        or "企业待确认"
+                    )
+                    apply_url = f"{base}/{portal_path}/position/{post_id}/detail"
+                    if apply_url in seen:
+                        continue
+                    seen.add(apply_url)
+                    cards.append(
+                        RawJobCard(
+                            company_name=company,
+                            title=title,
+                            location=location,
+                            batch_name=batch,
+                            external_id=post_id,
+                            apply_url=apply_url,
+                        )
+                    )
+                if len(items) < page_size:
+                    break
+                offset += len(items)
+    except httpx.TimeoutException:
+        return CollectOutcome("error", "飞书招聘门户检索超时")
+    except httpx.HTTPError:
+        return CollectOutcome("error", "飞书招聘门户网络请求失败")
+    except Exception:
+        return CollectOutcome("error", "飞书招聘门户检索失败（响应解析异常）")
+    if cards:
+        msg = f"找到 {len(cards)} 条岗位"
+        if total_count > len(cards):
+            msg += f"（共 {total_count} 条，展示前 {len(cards)} 条）"
+        return CollectOutcome("ok", msg, tuple(cards))
+    return CollectOutcome("empty", "没有找到匹配的岗位")
+
+
+def _search_moka(
+    source: DiscoverySource,
+    *,
+    keyword: str,
+    city: str,
+    limit: int,
+    timeout_s: float,
+    transport: httpx.BaseTransport | None,
+) -> CollectOutcome:
+    """Read-only adapter for Moka public career portals (*.mokahr.com / app.mokahr.com)."""
+    base = str(source.option("tenant_base_url") or "https://app.mokahr.com").strip().rstrip("/")
+    org_id = str(source.option("org_id") or "").strip()
+    site_id = str(source.option("site_id") or "").strip()
+    mode = str(source.option("mode") or "campus").strip()
+    tenant_name = str(source.option("tenant_name") or "").strip()
+    if not base.startswith("https://"):
+        return CollectOutcome("error", "该 Moka 招聘门户配置无效")
+
+    normalized_city = _norm_city_label(city) if city else ""
+    headers = {
+        **_BASE_HEADERS,
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "Origin": base,
+        "Referer": source.homepage or f"{base}/",
+    }
+    page_size = min(20, max(1, limit))
+    cards: list[RawJobCard] = []
+    seen: set[str] = set()
+    total_count = 0
+    try:
+        with _new_client(timeout_s, transport, headers) as client:
+            if (not org_id or not site_id) and source.homepage:
+                m = _MOKA_ORG_SITE_PATH_RE.search(source.homepage)
+                if m:
+                    org_id = org_id or m.group(2)
+                    site_id = site_id or m.group(3)
+                else:
+                    try:
+                        hp = client.get(source.homepage)
+                        if hp.status_code < 400:
+                            m_o = _MOKA_HTML_ORG_RE.search(hp.text[:400_000])
+                            m_s = _MOKA_HTML_SITE_RE.search(hp.text[:400_000])
+                            if m_o:
+                                org_id = org_id or m_o.group(1)
+                            if m_s:
+                                site_id = site_id or m_s.group(1)
+                    except httpx.HTTPError:
+                        pass
+            if not org_id or not site_id:
+                return CollectOutcome("error", "无法识别 Moka 门户 orgId/siteId 配置")
+            mode_path = "campus-recruitment" if mode == "campus" else "social-recruitment"
+            offset = 0
+            for _page in range(_MAX_PAGES):
+                if len(cards) >= limit:
+                    break
+                payload: dict[str, Any] = {
+                    "orgId": org_id,
+                    "siteId": int(site_id) if site_id.isdigit() else site_id,
+                    "mode": mode,
+                    "keyword": keyword,
+                    "limit": page_size,
+                    "offset": offset,
+                    "needStat": False,
+                }
+                resp = client.post(f"{base}/api/outer/ats-jc-apply/website/jobs", json=payload)
+                if resp.status_code >= 400:
+                    return CollectOutcome("error", f"Moka 招聘门户检索失败（HTTP {resp.status_code}）")
+                try:
+                    body = resp.json()
+                except ValueError:
+                    return CollectOutcome("error", "Moka 招聘门户返回异常（接口可能已变更）")
+                data = body.get("data") if isinstance(body, dict) else None
+                if not isinstance(data, dict):
+                    break
+                if isinstance(data.get("total"), int):
+                    total_count = int(data["total"])
+                jobs = data.get("jobs")
+                if not isinstance(jobs, list) or not jobs:
+                    break
+                for item in jobs:
+                    if len(cards) >= limit:
+                        break
+                    if not isinstance(item, dict):
+                        continue
+                    job_id = clean_text(str(item.get("id") or ""), 80)
+                    if not re.fullmatch(r"[A-Za-z0-9_-]{4,80}", job_id):
+                        continue
+                    title = clean_text(item.get("title"), 200)
+                    if not title:
+                        continue
+                    locs = item.get("locations")
+                    loc_parts: list[str] = []
+                    if isinstance(locs, list):
+                        for l_item in locs:
+                            if isinstance(l_item, dict):
+                                nm = clean_text(l_item.get("city") or l_item.get("address") or l_item.get("name"), 40)
+                                if nm and nm not in loc_parts:
+                                    loc_parts.append(nm)
+                            elif isinstance(l_item, str) and l_item.strip():
+                                loc_parts.append(clean_text(l_item, 40))
+                    location = clean_text(" / ".join(loc_parts), 120)
+                    if normalized_city and location and normalized_city not in _norm_city_label(location) and normalized_city not in location:
+                        continue
+                    company = (
+                        tenant_name
+                        or clean_text(item.get("departmentName") or item.get("orgName"), 120)
+                        or org_id
+                    )
+                    apply_url = f"{base}/{mode_path}/{org_id}/{site_id}#/job/{job_id}"
+                    if apply_url in seen:
+                        continue
+                    seen.add(apply_url)
+                    cards.append(
+                        RawJobCard(
+                            company_name=company,
+                            title=title,
+                            location=location,
+                            batch_name=clean_text(item.get("commitment") or ("校招" if mode == "campus" else "社招"), 60),
+                            external_id=job_id,
+                            apply_url=apply_url,
+                        )
+                    )
+                if len(jobs) < page_size:
+                    break
+                offset += len(jobs)
+    except httpx.TimeoutException:
+        return CollectOutcome("error", "Moka 招聘门户检索超时")
+    except httpx.HTTPError:
+        return CollectOutcome("error", "Moka 招聘门户网络请求失败")
+    except Exception:
+        return CollectOutcome("error", "Moka 招聘门户检索失败（响应解析异常）")
+    if cards:
+        msg = f"找到 {len(cards)} 条岗位"
+        if total_count > len(cards):
+            msg += f"（共 {total_count} 条，展示前 {len(cards)} 条）"
+        return CollectOutcome("ok", msg, tuple(cards))
+    return CollectOutcome("empty", "没有找到匹配的岗位")
+
+
+def probe_company_career_url(
+    url: str,
+    *,
+    keyword: str = "",
+    city: str = "",
+    limit: int = 20,
+    timeout_s: float = 10.0,
+    transport: httpx.BaseTransport | None = None,
+) -> tuple[str, CollectOutcome]:
+    """Auto-detect ATS type from ANY company career URL (Beisen / Feishu Hire / Moka) and query it."""
+    parsed = urlsplit((url or "").strip())
+    host = (parsed.hostname or "").lower()
+    scheme = (parsed.scheme or "https").lower()
+    if scheme != "https" or not host:
+        return "unknown", CollectOutcome("error", "请提供以 https:// 开头的企业官网招聘链接")
+    origin = f"{scheme}://{parsed.netloc}"
+
+    if host.endswith(".zhiye.com"):
+        src = DiscoverySource(
+            id=f"probe-beisen-{host.split('.')[0]}",
+            name=f"{host}（北森）",
+            group="ats",
+            access_mode="http",
+            login_requirement="none",
+            homepage=url,
+            adapter="beisen_zhiye",
+            adapter_config=(("tenant_base_url", origin), ("category_ids", (2, 3, 1))),
+        )
+        return "beisen_zhiye", _search_beisen_zhiye(
+            src, keyword=keyword, city=city, limit=limit, timeout_s=timeout_s, transport=transport
+        )
+
+    if host.endswith(".jobs.feishu.cn") or host in ("jobs.bytedance.com", "jobs.mihoyo.com"):
+        path_parts = [p for p in parsed.path.split("/") if p]
+        portal_path = path_parts[0] if path_parts and path_parts[0] in ("campus", "school", "index", "experienced") else "campus"
+        src = DiscoverySource(
+            id=f"probe-feishu-{host.split('.')[0]}",
+            name=f"{host}（飞书招聘）",
+            group="ats",
+            access_mode="http",
+            login_requirement="none",
+            homepage=url,
+            adapter="feishu_hire",
+            adapter_config=(("tenant_base_url", origin), ("portal_path", portal_path)),
+        )
+        return "feishu_hire", _search_feishu_hire(
+            src, keyword=keyword, city=city, limit=limit, timeout_s=timeout_s, transport=transport
+        )
+
+    if host.endswith(".mokahr.com") or host == "app.mokahr.com":
+        m = _MOKA_ORG_SITE_PATH_RE.search(url)
+        cfg: list[tuple[str, Any]] = [("tenant_base_url", origin)]
+        if m:
+            mode = "campus" if "campus" in m.group(1).lower() else "social"
+            cfg.extend([("org_id", m.group(2)), ("site_id", m.group(3)), ("mode", mode)])
+        src = DiscoverySource(
+            id=f"probe-moka-{host.split('.')[0]}",
+            name=f"{host}（Moka）",
+            group="ats",
+            access_mode="http",
+            login_requirement="none",
+            homepage=url,
+            adapter="moka",
+            adapter_config=tuple(cfg),
+        )
+        return "moka", _search_moka(
+            src, keyword=keyword, city=city, limit=limit, timeout_s=timeout_s, transport=transport
+        )
+
+    return "generic", CollectOutcome("empty", "该链接不属于内置直连 ATS（北森/飞书/Moka），将尝试通用解析")
+
+
 AdapterFn = Callable[..., CollectOutcome]
 
 _ADAPTERS: dict[str, AdapterFn] = {
     "nowcoder": _search_nowcoder,
     "ncss": _search_ncss,
     "beisen_zhiye": _search_beisen_zhiye,
+    "feishu_hire": _search_feishu_hire,
+    "moka": _search_moka,
 }
 
 
