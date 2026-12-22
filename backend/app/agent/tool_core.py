@@ -15,6 +15,7 @@ from backend.app.agent.form_blocks import (
     group_observation_blocks,
     resolve_target_element,
 )
+from backend.app.browser.agent_panel import send_verification_code_in_page
 from backend.app.browser.tools import pick_choice_label
 from backend.app.domain.models import (
     ClickArgs,
@@ -675,6 +676,20 @@ class LivePageToolBridge:
                     ),
                     "message": f"已点击「{chosen.label}」（{safe_intent.value}）并重新观察页面",
                 }
+            finally:
+                self._restore_human_mode(ctx, task)
+
+        return self._worker.run_with_live_session(task_id, _op)
+
+    def page_send_verification_code(self, task_id: str) -> dict[str, Any]:
+        """Click the page's visible 'send/get verification code' control when explicitly requested."""
+        task, denied = self._check_mutation_allowed(task_id)
+        if denied or task is None:
+            return {"ok": False, "error": denied or "当前任务状态不允许点击发送验证码"}
+
+        def _op(ctx: Any) -> dict[str, Any]:
+            try:
+                return send_verification_code_in_page(ctx.session)
             finally:
                 self._restore_human_mode(ctx, task)
 

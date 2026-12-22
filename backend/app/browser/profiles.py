@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from pathlib import Path
@@ -34,6 +35,24 @@ def ensure_profile_dir(config: AppConfig, name: str) -> Path:
     target = profile_dir_for(config, name)
     target.mkdir(parents=True, exist_ok=True)
     return target
+
+
+def clear_profile_crash_flag(profile_dir: Path) -> None:
+    """Mark Chromium/Edge Preferences as cleanly exited so the 'Restore pages' bubble never covers the UI."""
+    prefs_path = profile_dir / "Default" / "Preferences"
+    if not prefs_path.is_file():
+        return
+    try:
+        data = json.loads(prefs_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+        profile = data.get("profile")
+        if isinstance(profile, dict) and profile.get("exit_type") != "Normal":
+            profile["exit_type"] = "Normal"
+            profile["exited_cleanly"] = True
+            prefs_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
 
 
 def clear_browser_profile(config: AppConfig, name: str) -> bool:

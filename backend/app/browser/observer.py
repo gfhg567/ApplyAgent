@@ -424,7 +424,7 @@ _EXTRACT_JS = r"""
   // Universal discovery of non-native clickable controls (spans, divs, href-less anchors) used by
   // modern React/Vue ATS frameworks (Beisen Phoenix, Moka, Feishu, AntD, Element UI) for
   // "+ 添加", "添加教育经历", "展开更多", "下一步", and "获取验证码".
-  const SEND_CODE_TEXT_RE = /^(获取验证码|发送验证码|重新发送|重新获取|获取短信验证码|发送短信|发送动态码|获取动态码|获取邮箱验证码|发送邮箱验证码|获取语音验证码)(\s*[（(]?\s*\d+\s*[sS秒]?\s*[)）]?)?$/;
+  const SEND_CODE_TEXT_RE = /^(获取验证码|发送验证码|重新发送|重新获取|获取短信验证码|发送短信验证码|获取手机验证码|发送手机验证码|免费获取验证码|发送短信|发送动态码|获取动态码|获取校验码|发送校验码|获取邮箱验证码|发送邮箱验证码|获取语音验证码)(\s*[（(]?\s*\d+\s*[sS秒]?\s*[)）]?)?$/;
   const ADD_OR_AUX_TEXT_RE = /^[+＋•·\s]*(添加|新增|继续添加|增加|再加一条|展开|展开更多|展开全部|查看更多|显示更多|add(\s+(another|entry|education|experience|item|more))?|show\s*more)[\u4e00-\u9fffa-zA-Z0-9\s/（）()]{0,14}$/i;
   const REMOVE_ENTRY_TEXT_RE = /^(删除|移除|删除该条|删除本条|删除此项|删除此段|remove|delete)$/i;
   const AUX_EXCLUDE_RE = /(取消|提交|保存|清空|附件|上传|简历|下载|登录|注册|搜索|submit|save|cancel|upload|resume|download|login|search)/i;
@@ -451,6 +451,7 @@ _EXTRACT_JS = r"""
     const roleAttr = (el.getAttribute('role') || '').toLowerCase();
     const cls = typeof el.className === 'string' ? el.className : '';
     const clickable = (
+      isSendCode ||
       style.cursor === 'pointer' ||
       roleAttr === 'button' ||
       el.hasAttribute('onclick') ||

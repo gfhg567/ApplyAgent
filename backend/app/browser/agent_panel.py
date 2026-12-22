@@ -22,11 +22,11 @@ _CODE_INPUT_RE = re.compile(
     re.IGNORECASE,
 )
 _CONFIRM_BTN_RE = re.compile(
-    r"^(登录|登录/注册|验证|验证码登录|确定|确认|继续|下一步|sign\s*in|verify|confirm|continue|next)$",
+    r"^(登录|登录\s*/\s*注册|验证|验证码登录|确定|确认|继续|下一步|sign\s*in|verify|confirm|continue|next)$",
     re.IGNORECASE,
 )
 _SEND_CODE_BTN_RE = re.compile(
-    r"(发送验证码|获取验证码|重新发送|重新获取|获取短信验证码|发送短信|发送动态码|获取动态码)",
+    r"(发送验证码|获取验证码|重新发送|重新获取|获取短信验证码|发送短信验证码|获取手机验证码|发送手机验证码|免费获取验证码|发送短信|发送动态码|获取动态码|获取校验码|发送校验码|获取邮箱验证码|发送邮箱验证码)",
     re.IGNORECASE,
 )
 _SEND_CODE_EXCLUDE_RE = re.compile(
@@ -91,7 +91,7 @@ _FIND_CODE_INPUT_JS = (
 _FIND_CONFIRM_BTN_JS = (
     r"""
 () => {
-  const CONFIRM_RE = /^(登录|登录\/注册|验证|验证码登录|确定|确认|继续|下一步|sign\s*in|verify|confirm|continue|next)$/i;
+  const CONFIRM_RE = /^(登录|登录\s*\/\s*注册|验证|验证码登录|确定|确认|继续|下一步|sign\s*in|verify|confirm|continue|next)$/i;
   const BAD_RE = /(发送|获取|重新|send|resend)/i;
 """
     + _PANEL_JS_HELPERS
@@ -104,29 +104,35 @@ _FIND_CONFIRM_BTN_JS = (
     if (!inMainDocument(el)) continue;
     const tag = el.tagName.toLowerCase();
     const roleAttr = (el.getAttribute('role') || '').toLowerCase();
-    const primary = (tag === 'button' || tag === 'input' || roleAttr === 'button')
+    let primary = (tag === 'button' || tag === 'input' || roleAttr === 'button')
       ? 0
       : (tag === 'a' ? 1 : 2);
     if (tag !== 'input') {
       const quickRaw = el.textContent || '';
       if (!quickRaw || quickRaw.length > 40) continue;
       const quick = quickRaw.replace(/\s+/g, ' ').trim();
-      if (!quick || quick.length > 12) continue;
+      if (!quick || quick.length > 14) continue;
       if (BAD_RE.test(quick)) continue;
       if (!CONFIRM_RE.test(quick) && !(quick.length <= 8 && /(登录|验证|确定|确认)/.test(quick))) continue;
     }
     if (!isVisible(el)) continue;
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+    const style = window.getComputedStyle(el);
+    if (style && style.pointerEvents === 'none') continue;
     const raw = tag === 'input'
       ? (el.value || el.getAttribute('value') || '')
       : (el.innerText || el.textContent || '');
     const text = normText(raw);
-    if (!text || text.length > 12) continue;
+    if (!text || text.length > 14) continue;
     if (BAD_RE.test(text)) continue;
     if (!CONFIRM_RE.test(text) && !(text.length <= 8 && /(登录|验证|确定|确认)/.test(text))) continue;
     if (primary === 2) {
-      const style = window.getComputedStyle(el);
-      if (!(style && style.cursor === 'pointer') && !el.hasAttribute('onclick')) continue;
+      const hasPointer = Boolean(style && style.cursor === 'pointer') || el.hasAttribute('onclick');
+      if (!hasPointer) {
+        // Mobile H5 login buttons (e.g. CMB / Vant) are styled <div>/<span> without cursor:pointer.
+        if (!CONFIRM_RE.test(text)) continue;
+        primary = 3;
+      }
     }
     if (primary > 0) {
       const childSame = Array.from(el.children || []).some(
@@ -179,15 +185,18 @@ _FIND_SEND_BTN_JS = (
     const text = normText(raw);
     if (!text || text.length > 40) continue;
     if (!RE.test(text) || EX.test(text)) continue;
+    let score = (tag === 'button' || tag === 'input' || roleAttr === 'button') ? 0 : (tag === 'a' ? 1 : 2);
     if (!nativeClickable) {
       const childSame = Array.from(el.children || []).some(
         child => normText(child.innerText || child.textContent || '') === text
       );
       if (childSame) continue;
-      const clickable = (style && style.cursor === 'pointer') || el.hasAttribute('onclick');
-      if (!clickable) continue;
+      const hasPointer = Boolean(style && style.cursor === 'pointer') || el.hasAttribute('onclick');
+      if (!hasPointer) {
+        // Mobile H5 login pages (e.g. Vant/Vue) omit cursor:pointer on touch send-code spans/divs.
+        score = 3;
+      }
     }
-    const score = (tag === 'button' || tag === 'input' || roleAttr === 'button') ? 0 : (tag === 'a' ? 1 : 2);
     scored.push({ el, score, len: text.length });
   }
   scored.sort((a, b) => a.score - b.score || a.len - b.len);
@@ -504,6 +513,9 @@ AGENT_PANEL_INIT_SCRIPT = r"""
       height: 100%; display: flex; flex-direction: column; background: #ffffff;
       border-left: 1px solid #e4e4e7; box-shadow: -6px 0 22px rgba(0,0,0,0.08);
     }
+    .wrap.dock-left {
+      border-left: none; border-right: 1px solid #e4e4e7; box-shadow: 6px 0 22px rgba(0,0,0,0.08);
+    }
     .head { padding: 10px 12px 8px; border-bottom: 1px solid #e4e4e7; display: flex; flex-direction: column; gap: 4px; background: #fafafa; }
     .head-row { display: flex; align-items: center; gap: 8px; }
     .brand { width: 20px; height: 20px; border-radius: 6px; background: #18181b; color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 11px; flex: none; }
@@ -543,6 +555,7 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     .send:disabled { background: #bfdbfe; cursor: default; }
     .err { color: #b91c1c; font-size: 11px; }
     .toggle { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; gap: 4px; cursor: pointer; background: #18181b; color: #fff; border: none; font: inherit; font-size: 11.5px; font-weight: 600; writing-mode: vertical-rl; letter-spacing: 2px; border-radius: 10px 0 0 10px; box-shadow: -3px 2px 12px rgba(0,0,0,0.18); }
+    .wrap.dock-left .toggle { border-radius: 0 10px 10px 0; box-shadow: 3px 2px 12px rgba(0,0,0,0.18); }
     .toggle.alert { background: #d97706; }
     .toggle.ok { background: #15803d; }
     .toggle.err { background: #dc2626; }
@@ -569,9 +582,19 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     .req-hint { font-size: 10.5px; color: #a1a1aa; line-height: 1.4; }
     .req-err { color: #b91c1c; font-size: 11px; line-height: 1.4; }
     .req-err:empty { display: none; }
-    .wrap.collapsed .head, .wrap.collapsed .feed, .wrap.collapsed .composer, .wrap.collapsed .pending, .wrap.collapsed .reqs { display: none; }
+    .wrap.collapsed .head, .wrap.collapsed .banner, .wrap.collapsed .feed, .wrap.collapsed .composer, .wrap.collapsed .pending, .wrap.collapsed .reqs { display: none; }
     .wrap.collapsed .toggle { display: flex; }
   `;
+
+  function ensureLayoutStyle() {
+    let el = document.getElementById('apply-agent-page-layout-style');
+    if (!el) {
+      el = document.createElement('style');
+      el.id = 'apply-agent-page-layout-style';
+      (document.head || document.documentElement).appendChild(el);
+    }
+    return el;
+  }
 
   function mount() {
     if (!bridge()) return;
@@ -580,9 +603,6 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     const host = document.createElement('div');
     host.id = 'apply-agent-panel-root';
     host.setAttribute('data-apply-agent-panel', '1');
-    const expandedStyle = 'all: initial; position: fixed; top: 0; right: 0; width: 360px; height: 100vh; z-index: 2147483647; display: block;';
-    const collapsedStyle = 'all: initial; position: fixed; top: 140px; right: 0; width: 36px; height: 112px; z-index: 2147483647; display: block;';
-    host.style.cssText = expandedStyle;
     const shadow = host.attachShadow({ mode: 'open' });
     try {
       const sheet = new CSSStyleSheet();
@@ -615,11 +635,16 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     const status = document.createElement('span');
     status.className = 'status';
     status.textContent = '连接中';
+    const dockBtn = document.createElement('button');
+    dockBtn.className = 'collapse-btn dock-btn';
+    dockBtn.type = 'button';
+    dockBtn.title = '切换侧边栏到左侧或右侧，避免遮挡页面按钮';
+    dockBtn.textContent = '←靠左';
     const collapseBtn = document.createElement('button');
     collapseBtn.className = 'collapse-btn';
     collapseBtn.type = 'button';
     collapseBtn.textContent = '收起';
-    headRow.append(brand, title, status, collapseBtn);
+    headRow.append(brand, title, status, dockBtn, collapseBtn);
     const sub = document.createElement('div');
     sub.className = 'sub';
     sub.textContent = '正在读取任务状态…';
@@ -661,11 +686,16 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     const hint = document.createElement('span');
     hint.className = 'hint';
     hint.textContent = '登录/验证码/提交需你本人确认';
+    const collapseBtnBottom = document.createElement('button');
+    collapseBtnBottom.className = 'collapse-btn';
+    collapseBtnBottom.type = 'button';
+    collapseBtnBottom.title = '收起侧边栏以完整查看网页';
+    collapseBtnBottom.textContent = '收起';
     const sendBtn = document.createElement('button');
     sendBtn.className = 'send';
     sendBtn.type = 'button';
     sendBtn.textContent = '发送';
-    row.append(hint, sendBtn);
+    row.append(hint, collapseBtnBottom, sendBtn);
     const errLine = document.createElement('div');
     errLine.className = 'err';
     composer.append(textarea, row, errLine);
@@ -675,15 +705,49 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     document.documentElement.appendChild(host);
 
     let collapsed = false;
-    try { collapsed = window.sessionStorage.getItem('applyAgentPanelCollapsed') === '1'; } catch (e) {}
+    let side = 'right';
+    try {
+      collapsed = window.sessionStorage.getItem('applyAgentPanelCollapsed') === '1';
+      if (window.sessionStorage.getItem('applyAgentPanelSide') === 'left') side = 'left';
+    } catch (e) {}
+
+    const computePanelWidth = () => {
+      const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+      return Math.min(340, Math.max(280, Math.floor(vw * 0.34)));
+    };
+
     const applyCollapsed = () => {
+      const w = computePanelWidth();
+      const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
       wrap.classList.toggle('collapsed', collapsed);
-      host.style.cssText = collapsed ? collapsedStyle : expandedStyle;
+      wrap.classList.toggle('dock-left', side === 'left');
+      dockBtn.textContent = side === 'left' ? '靠右→' : '←靠左';
+      const edgeCss = side === 'left' ? 'left: 0; right: auto;' : 'right: 0; left: auto;';
+      host.style.cssText = collapsed
+        ? ('all: initial; position: fixed; top: 42%; ' + edgeCss + ' width: 34px; height: 104px; z-index: 2147483647; display: block;')
+        : ('all: initial; position: fixed; top: 0; ' + edgeCss + ' width: ' + w + 'px; height: 100vh; z-index: 2147483647; display: block;');
+      const layoutStyle = ensureLayoutStyle();
+      if (!collapsed && vw >= 720) {
+        const padProp = side === 'left' ? 'padding-left' : 'padding-right';
+        layoutStyle.textContent =
+          'html { box-sizing: border-box !important; ' + padProp + ': ' + w + 'px !important; }\n' +
+          'body { max-width: 100% !important; box-sizing: border-box !important; }';
+      } else {
+        layoutStyle.textContent = '';
+      }
     };
     applyCollapsed();
-    collapseBtn.addEventListener('click', () => {
+    window.addEventListener('resize', applyCollapsed);
+    const collapseNow = () => {
       collapsed = true;
       try { window.sessionStorage.setItem('applyAgentPanelCollapsed', '1'); } catch (e) {}
+      applyCollapsed();
+    };
+    collapseBtn.addEventListener('click', collapseNow);
+    collapseBtnBottom.addEventListener('click', collapseNow);
+    dockBtn.addEventListener('click', () => {
+      side = side === 'left' ? 'right' : 'left';
+      try { window.sessionStorage.setItem('applyAgentPanelSide', side); } catch (e) {}
       applyCollapsed();
     });
     toggle.addEventListener('click', () => {

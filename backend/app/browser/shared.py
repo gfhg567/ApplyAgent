@@ -33,7 +33,7 @@ from backend.app.browser.channel import (
     system_browser_channel,
 )
 from backend.app.browser.guards import SUBMIT_GUARD_INIT_SCRIPT, strip_url_query
-from backend.app.browser.profiles import ensure_profile_dir
+from backend.app.browser.profiles import clear_profile_crash_flag, ensure_profile_dir
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import BrowserSessionError, PolicyDeniedError
 from backend.app.policy.gateway import PolicyGateway
@@ -203,6 +203,16 @@ class SharedBrowserHost:
 
     def _launch_args(self) -> list[str]:
         args: list[str] = list(BROWSER_STEALTH_ARGS)
+        if not self._config.headless:
+            args.extend(
+                [
+                    "--window-size=1440,920",
+                    "--hide-crash-restore-bubble",
+                    "--disable-session-crashed-bubble",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                ]
+            )
         if self._config.bypass_proxy_for_loopback:
             if self._config.real_site_pilot:
                 # Keep loopback direct while preserving system proxy/network for real sites & captchas.
@@ -219,8 +229,10 @@ class SharedBrowserHost:
     async def _launch_context_async(self, channel_kwargs: dict[str, str]) -> None:
         assert self._pw is not None
         profile_name = self._config.persistent_browser_profile
+        viewport_kwargs: dict[str, Any] = {"no_viewport": True} if not self._config.headless else {}
         if profile_name is not None:
             profile_dir = ensure_profile_dir(self._config, profile_name)
+            clear_profile_crash_flag(profile_dir)
             self._context = await self._pw.chromium.launch_persistent_context(
                 user_data_dir=str(profile_dir),
                 headless=self._config.headless,
@@ -228,6 +240,7 @@ class SharedBrowserHost:
                 args=self._launch_args(),
                 accept_downloads=False,
                 ignore_https_errors=False,
+                **viewport_kwargs,
                 **channel_kwargs,
             )
             self._browser = None
@@ -244,6 +257,7 @@ class SharedBrowserHost:
             self._context = await self._browser.new_context(
                 accept_downloads=False,
                 ignore_https_errors=False,
+                **viewport_kwargs,
             )
             self._initial_pages = []
         self._context.on("close", self._on_context_closed)
