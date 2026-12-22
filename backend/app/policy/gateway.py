@@ -121,6 +121,10 @@ class PolicyGateway:
     def allowed_origins(self) -> frozenset[str]:
         return frozenset(self._allowed_origins)
 
+    @property
+    def allow_public_network(self) -> bool:
+        return self._allow_public_network
+
     def authorize_url(self, url: str) -> str:
         """Verify URL scheme, host safety, and exact origin allowlist membership."""
         origin = canonical_origin(url)

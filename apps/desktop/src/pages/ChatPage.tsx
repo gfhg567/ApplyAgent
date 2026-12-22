@@ -13,6 +13,7 @@ import type {
   LLMSettings,
 } from '../../shared/protocol';
 import { PageHeader } from '../components/PageHeader';
+import { MarkdownText } from '../components/MarkdownText';
 import { ApiClientError, describeApiError, getBridge } from '../api/bridge';
 import { navigate } from '../state/route';
 import { formatRelative } from '../utils/format';
@@ -361,7 +362,13 @@ export function ChatPage() {
                     <div className="ag-chat-avatar">
                       {item.role === 'assistant' ? <RobotOutlined /> : '我'}
                     </div>
-                    <div className="ag-chat-bubble">{item.content}</div>
+                    <div className="ag-chat-bubble">
+                      {item.role === 'assistant' ? (
+                        <MarkdownText text={item.content} />
+                      ) : (
+                        item.content
+                      )}
+                    </div>
                   </div>
                 ))}
                 {sending ? (

@@ -204,7 +204,11 @@ class SharedBrowserHost:
     def _launch_args(self) -> list[str]:
         args: list[str] = list(BROWSER_STEALTH_ARGS)
         if self._config.bypass_proxy_for_loopback:
-            args.extend(["--no-proxy-server", "--proxy-bypass-list=<-loopback>"])
+            if self._config.real_site_pilot:
+                # Keep loopback direct while preserving system proxy/network for real sites & captchas.
+                args.append("--proxy-bypass-list=<-loopback>")
+            else:
+                args.extend(["--no-proxy-server", "--proxy-bypass-list=<-loopback>"])
         return args
 
     def _on_context_closed(self, *_args: Any) -> None:
@@ -449,6 +453,7 @@ class SharedBrowserSession:
         self._page_proxy: PlaywrightSyncProxy | None = None
         self._blocked_urls: list[str] = []
         self._last_document_status: int | None = None
+        self._human_input_armed: bool = False
 
     @property
     def is_open(self) -> bool:
@@ -497,6 +502,7 @@ class SharedBrowserSession:
             self._host.close()
 
     def set_human_input_armed(self, armed: bool) -> None:
+        self._human_input_armed = bool(armed)
         page = self._page_proxy
         if page is None or not self.is_open:
             return
@@ -548,6 +554,9 @@ class SharedBrowserSession:
             await page.add_init_script(AGENT_PANEL_INIT_SCRIPT)
 
     async def _on_popup_async(self, popup: AsyncPage) -> None:
+        if self._human_input_armed:
+            # Allow user-triggered OAuth/third-party login popups while parked in human takeover.
+            return
         try:
             await popup.close()
         except PlaywrightError:
@@ -582,6 +591,14 @@ class SharedBrowserSession:
         except PolicyDeniedError:
             self._blocked_urls.append(strip_url_query(url))
             await route.abort("blockedbyclient")
+            return
+
+        # In user-authorized real-site mode, public HTTPS origins are already permitted (only
+        # private/loopback hosts are blocked above). Let Chromium's native network stack handle
+        # public document/iframe/fetch/xhr traffic directly so cross-origin captcha SDKs
+        # (ByteDance/Feishu/GeeTest/Tencent), CORS preflights, and SameSite cookies never stall.
+        if self._policy.allow_public_network:
+            await route.continue_()
             return
 
         request = route.request

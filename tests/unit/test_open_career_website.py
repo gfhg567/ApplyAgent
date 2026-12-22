@@ -116,6 +116,21 @@ def test_chat_open_career_website_guard_and_runtime_creation(tmp_path: Path) -> 
         assert kit.command_result["action"] == "open_website"
         assert kit.command_result["task_id"] == res["task_id"]
 
+        # Natural apply wording ("投递这个..." / "确认投递这个") MUST also be accepted.
+        kit_apply = ChatToolKit(
+            store=runtime.store,
+            registry=runtime.registry,
+            profile=runtime.profile,
+            memory=runtime.memory,
+            redaction=runtime.redaction,
+            worker=runtime.worker,
+            user_content="确认投递这个",
+            open_career_website_fn=runtime.open_career_website_from_chat,
+        )
+        res_apply = kit_apply.run("open_career_website", {"job_id": res["job_id"]})
+        assert res_apply["ok"] is True
+        assert res_apply["url"] == "https://nio.jobs.feishu.cn:443/campus"
+
         # Negation MUST be blocked.
         kit_neg = ChatToolKit(
             store=runtime.store,

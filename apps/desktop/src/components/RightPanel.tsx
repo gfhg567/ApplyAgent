@@ -24,6 +24,7 @@ import {
   useTasksOverview,
 } from '../api/hooks';
 import { StateTag } from './StateTag';
+import { MarkdownText } from './MarkdownText';
 import { describeAgentStep } from '../utils/agentSteps';
 import { formatClock, taskAttentionReason } from '../utils/format';
 import { PendingRequestCard } from './PendingRequestCard';
@@ -504,7 +505,13 @@ export function RightPanel({
                 <div className="ag-chat-avatar">
                   {item.kind === 'assistant' ? <RobotOutlined /> : '我'}
                 </div>
-                <div className="ag-chat-bubble">{item.text}</div>
+                <div className="ag-chat-bubble">
+                  {item.kind === 'assistant' ? (
+                    <MarkdownText text={item.text} />
+                  ) : (
+                    item.text
+                  )}
+                </div>
               </div>
             ),
           )

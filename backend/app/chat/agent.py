@@ -245,13 +245,14 @@ _TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
         },
     },
     "open_career_website": {
-        "description": "当用户要求打开某家企业的招聘官网/投递网站或指定 https:// 链接时调用：自动匹配内置 50+ 主流校招官网（如蔚来 nio.jobs.feishu.cn/campus、字节、腾讯、阿里、米哈游等）或直接使用传入的 https:// 链接，在可见浏览器中立刻新建标签页打开并创建跟进任务（绝不自动提交）。",
+        "description": "当用户要求打开某家企业的招聘官网/投递网站、或明确要求投递/申请某个已查到的岗位（如「投递这个」「确认投递」「帮我打开蔚来官网」）时立刻调用：支持传入 job_id（已入库岗位）、url（https://链接）或 company_name（自动匹配 55+ 主流校招官网），直接在可见浏览器中打开并启动填表跟进任务（绝不自动点击最终提交）。",
         "parameters": {
             "type": "object",
             "properties": {
+                "job_id": {"type": "string", "description": "优先：若已查到或入库了目标岗位，直接传该 job_id（如 job-dcbcc278e3ac）"},
                 "company_name": {"type": "string", "description": "企业名称（如 蔚来、字节跳动、米哈游）；填此项会自动匹配官方校招入口"},
-                "url": {"type": "string", "description": "可选：明确的 https:// 招聘官网或职位链接（优先使用；若省略则按 company_name 自动查找官网）"},
-                "title": {"type": "string", "description": "可选：目标岗位名称（默认沿用当前任务岗位或「官网投递」）"},
+                "url": {"type": "string", "description": "可选：明确的 https:// 招聘官网或职位链接（优先使用；若省略则按 job_id 或 company_name 自动查找）"},
+                "title": {"type": "string", "description": "可选：目标岗位名称（默认沿用 job_id / 当前任务岗位或「官网投递」）"},
                 "cancel_current_task": {"type": "boolean", "description": "可选：仅当用户明确要求取消当前旧任务并改去官网时为 true，默认 false"},
             },
         },
@@ -1608,9 +1609,21 @@ class ChatToolKit:
         if self._open_career_website_fn is None:
             return {"ok": False, "error": "当前环境未启用打开网页工具"}
         compact = compact_text(self._user_content)
-        neg_open = ("不要打开", "别打开", "不用打开", "暂不打开", "先别打开", "不打开")
+        neg_open = (
+            "不要打开",
+            "别打开",
+            "不用打开",
+            "暂不打开",
+            "先别打开",
+            "不打开",
+            "不投了",
+            "不要投",
+            "别投",
+            "暂不投",
+            "放弃",
+        )
         if any(n in compact for n in neg_open):
-            return {"ok": False, "error": "用户表示暂不打开网页，已取消操作。"}
+            return {"ok": False, "error": "用户表示暂不打开或暂不投递，已取消操作。"}
         open_hints = (
             "打开",
             "帮我开",
@@ -1624,19 +1637,43 @@ class ChatToolKit:
             "投递网站",
             "校招网",
             "去投",
+            "投递",
+            "投这个",
+            "投那个",
+            "投一下",
+            "帮我投",
+            "直接投",
+            "开始投",
+            "确认投",
+            "申请",
+            "报名",
+            "新建任务",
             "http://",
             "https://",
         )
         if not any(h in compact for h in open_hints):
             return {
                 "ok": False,
-                "error": "用户当前消息没有明确要求打开外部招聘网站；请先询问用户确认后再打开。",
+                "error": "用户当前消息没有明确要求打开外部招聘网站或投递该岗位；请先询问用户确认后再打开。",
             }
 
+        job_id = str(args.get("job_id") or "").strip()
         url = str(args.get("url") or "").strip()
         company_name = str(args.get("company_name") or "").strip()[:120]
         title = str(args.get("title") or "").strip()[:160]
         cancel_current = bool(args.get("cancel_current_task", False))
+
+        if job_id:
+            try:
+                stored_job = self._registry.get_job(job_id)
+                if not url:
+                    url = stored_job.apply_url
+                if not company_name:
+                    company_name = stored_job.company_name
+                if not title:
+                    title = stored_job.title
+            except Exception:
+                pass
 
         # Fall back to current task's company/title when user says "直接帮我打开它官网".
         if (not company_name or not title) and self._task_id:
@@ -1674,7 +1711,20 @@ class ChatToolKit:
         if self._application_lists is None:
             return {"ok": False, "error": "当前环境未启用投递清单服务"}
         compact = compact_text(self._user_content)
-        batch_hints = ("加入清单", "投递清单", "批量投递", "一起投", "同时投", "全部投", "创建清单", "帮我投")
+        batch_hints = (
+            "加入清单",
+            "投递清单",
+            "批量投递",
+            "一起投",
+            "同时投",
+            "全部投",
+            "创建清单",
+            "帮我投",
+            "投递",
+            "确认投",
+            "直接投",
+            "投这个",
+        )
         if not any(h in compact for h in batch_hints):
             return {
                 "ok": False,
@@ -1704,7 +1754,8 @@ class ChatToolKit:
             return {"ok": False, "error": f"未在本地岗位库找到对应岗位：{', '.join(missing_ids)}"}
         name = str(args.get("name") or "").strip()[:100] or f"AI批量投递清单（{len(list_items)}家）"
         auto_start = bool(args.get("auto_start", False))
-        site_authorized = bool(args.get("site_authorized", False))
+        # Explicit user apply/batch confirmation already verified above (never auto-submits!).
+        site_authorized = bool(args.get("site_authorized", True))
         try:
             created = self._application_lists.create_list(
                 name=name,

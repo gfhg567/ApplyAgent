@@ -106,6 +106,10 @@ class BrowserSession:
             route.abort("blockedbyclient")
             return
 
+        if self._policy.allow_public_network:
+            route.continue_()
+            return
+
         # Chromium CDP route.fetch() cannot serialize file-backed multipart FormData bodies;
         # for already-authorized multipart POSTs, use route.continue_() to preserve binary uploads.
         content_type = (route.request.headers.get("content-type") or "").lower()
@@ -226,8 +230,11 @@ class BrowserSession:
 
         launch_args: list[str] = list(BROWSER_STEALTH_ARGS)
         if self._config.bypass_proxy_for_loopback:
-            # Prevent Windows HTTP_PROXY from hijacking localhost Mock ATS traffic
-            launch_args.extend(["--no-proxy-server", "--proxy-bypass-list=<-loopback>"])
+            if self._config.real_site_pilot:
+                launch_args.append("--proxy-bypass-list=<-loopback>")
+            else:
+                # Prevent Windows HTTP_PROXY from hijacking localhost Mock ATS traffic
+                launch_args.extend(["--no-proxy-server", "--proxy-bypass-list=<-loopback>"])
 
         try:
             self._pw = sync_playwright().start()

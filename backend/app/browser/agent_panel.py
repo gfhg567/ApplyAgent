@@ -529,6 +529,11 @@ AGENT_PANEL_INIT_SCRIPT = r"""
     .bubble { max-width: 88%; padding: 7px 10px; border-radius: 10px; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
     .msg.assistant .bubble { background: #f4f4f5; color: #18181b; }
     .msg.user .bubble { background: #2563eb; color: #fff; }
+    .md-code { font-family: ui-monospace, Consolas, monospace; font-size: 11px; background: rgba(24,24,27,0.08); padding: 0 4px; border-radius: 4px; word-break: break-all; }
+    .md-quote { margin: 3px 0; padding: 3px 7px; border-left: 2.5px solid #2563eb; background: rgba(37,99,235,0.06); border-radius: 0 5px 5px 0; color: #3f3f46; }
+    .md-h { font-weight: 650; margin: 2px 0; }
+    .md-li { padding-left: 10px; position: relative; }
+    .md-li::before { content: '•'; position: absolute; left: 1px; color: #71717a; }
     .composer { border-top: 1px solid #e4e4e7; padding: 8px 10px 9px; background: #fafafa; display: flex; flex-direction: column; gap: 6px; }
     .composer textarea { width: 100%; box-sizing: border-box; resize: none; border: 1px solid #d4d4d8; border-radius: 8px; padding: 7px 8px; font: inherit; font-size: 12px; outline: none; min-height: 42px; max-height: 92px; background: #fff; color: #18181b; }
     .composer textarea:focus { border-color: #2563eb; }
@@ -960,7 +965,7 @@ AGENT_PANEL_INIT_SCRIPT = r"""
             row.append(btnCode, btnDone);
             const hint = document.createElement('div');
             hint.className = 'req-hint';
-            hint.textContent = '验证码仅用于本次页面填写，不会保存到记忆或日志；若点击发送后页面弹出图形/滑块验证，请先在网页中由本人完成验证，再点一次「发送验证码」';
+            hint.textContent = '验证码仅用于本次页面填写，不会保存到记忆或日志；若点击后弹出图形/滑块验证，可点右上角「收起」暂时收起面板以完整操作，完成后再输入短信验证码';
             card.append(input, row, hint);
             if (req.sms_controls && req.sms_controls.can_send) {
               const sendRow = document.createElement('div');
@@ -1057,6 +1062,58 @@ AGENT_PANEL_INIT_SCRIPT = r"""
       });
     }
 
+    function appendInlineMd(parent, str) {
+      const re = /(\*\*[^*\n]+?\*\*|`[^`\n]+?`)/g;
+      let last = 0;
+      let m;
+      while ((m = re.exec(str)) !== null) {
+        if (m.index > last) parent.appendChild(document.createTextNode(str.slice(last, m.index)));
+        const tok = m[0];
+        if (tok.startsWith('**')) {
+          const b = document.createElement('strong');
+          b.textContent = tok.slice(2, -2);
+          parent.appendChild(b);
+        } else {
+          const c = document.createElement('code');
+          c.className = 'md-code';
+          c.textContent = tok.slice(1, -1);
+          parent.appendChild(c);
+        }
+        last = m.index + tok.length;
+      }
+      if (last < str.length) parent.appendChild(document.createTextNode(str.slice(last)));
+    }
+
+    function renderAssistantMd(bubble, text) {
+      bubble.style.whiteSpace = 'normal';
+      const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+      lines.forEach((rawLine, idx) => {
+        const t = rawLine.trim();
+        if (!t) {
+          if (idx > 0 && idx < lines.length - 1) {
+            const sp = document.createElement('div');
+            sp.style.height = '4px';
+            bubble.appendChild(sp);
+          }
+          return;
+        }
+        const row = document.createElement('div');
+        if (/^#{1,4}\s+/.test(t)) {
+          row.className = 'md-h';
+          appendInlineMd(row, t.replace(/^#{1,4}\s+/, ''));
+        } else if (t.startsWith('>')) {
+          row.className = 'md-quote';
+          appendInlineMd(row, t.replace(/^>\s?/, ''));
+        } else if (/^[-*•]\s+/.test(t)) {
+          row.className = 'md-li';
+          appendInlineMd(row, t.replace(/^[-*•]\s+/, ''));
+        } else {
+          appendInlineMd(row, t);
+        }
+        bubble.appendChild(row);
+      });
+    }
+
     function renderFeed(forceScroll) {
       const items = [];
       (state.steps || []).forEach((s) => items.push({ key: 's:' + s.id, at: s.at || '', kind: 'step', tone: s.tone || '', text: s.text || '' }));
@@ -1091,7 +1148,11 @@ AGENT_PANEL_INIT_SCRIPT = r"""
           msg.className = 'msg ' + (item.kind === 'user' ? 'user' : 'assistant');
           const bubble = document.createElement('div');
           bubble.className = 'bubble';
-          bubble.textContent = item.text;
+          if (item.kind === 'user') {
+            bubble.textContent = item.text;
+          } else {
+            renderAssistantMd(bubble, item.text);
+          }
           msg.appendChild(bubble);
           feed.appendChild(msg);
         }
