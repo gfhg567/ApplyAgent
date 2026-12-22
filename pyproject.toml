@@ -4,8 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "applyagent"
-version = "0.1.0"
-description = "ApplyAgent — Local-first browser automation foundation (Sprint 01)"
+version = "0.5.0"
+description = "ApplyAgent — Local-first AI job application desktop assistant"
+readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0,<1.0.0",

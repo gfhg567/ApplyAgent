@@ -1144,8 +1144,8 @@ def test_missing_field_uses_model_followup_question_and_grounded_suggestion(
         base_url="https://example.com", files_dir=tmp_path / "files"
     )
     resolver.resume_context_facts = lambda limit=12: [  # type: ignore[attr-defined]
-        "教育经历1：中山大学｜信息与通信工程｜硕士｜开始时间 2025-09，结束时间未写明（简历标注至今/在读）",
-        "教育经历2：东北大学｜通信工程｜本科｜起止时间 2021-09 至 2025-06",
+        "教育经历1：星海大学｜计算机科学与技术｜硕士｜开始时间 2025-09，结束时间未写明（简历标注至今/在读）",
+        "教育经历2：明德大学｜软件工程｜本科｜起止时间 2021-09 至 2025-06",
     ]
     store = TaskStore(db, redaction=redaction)
     seen: list[dict[str, object]] = []
@@ -1165,9 +1165,9 @@ def test_missing_field_uses_model_followup_question_and_grounded_suggestion(
                     "reason": "资料中没有身高",
                 }
             return {
-                "question": "请确认你的户口所在地（省/市，例如 福建省/漳州市）",
-                "suggested_answer": "福建省/漳州市",
-                "reason": "资料籍贯为福建省漳州市",
+                "question": "请确认你的户口所在地（省/市，例如 浙江省/杭州市）",
+                "suggested_answer": "浙江省/杭州市",
+                "reason": "资料籍贯为浙江省杭州市",
             }
 
     class _StubTools:
@@ -1230,7 +1230,7 @@ def test_missing_field_uses_model_followup_question_and_grounded_suggestion(
         assert req.question_schema.get("question") == "请填写你的身高（厘米，例如 175）"
         assert not req.question_schema.get("suggested_answer")
         assert seen and "姓名" in " ".join(seen[0].get("known_facts", []))
-        assert "中山大学" in " ".join(seen[0].get("known_facts", []))
+        assert "星海大学" in " ".join(seen[0].get("known_facts", []))
         assert "2025-09" in " ".join(seen[0].get("known_facts", []))
         events = [e for e in store.list_events(task.id) if e.payload.get("operation") == "ai_question"]
         assert events and events[-1].payload.get("field_label") == "身高"
@@ -1243,8 +1243,8 @@ def test_missing_field_uses_model_followup_question_and_grounded_suggestion(
             ("household_registration", "户口所在地"),
         )
         assert applied is not None
-        assert applied["pending_question"] == "请确认你的户口所在地（省/市，例如 福建省/漳州市）"
-        assert applied["pending_suggestion"] == "福建省/漳州市"
+        assert applied["pending_question"] == "请确认你的户口所在地（省/市，例如 浙江省/杭州市）"
+        assert applied["pending_suggestion"] == "浙江省/杭州市"
 
 
 def test_model_ask_about_filled_field_is_redirected_to_actual_missing_field(

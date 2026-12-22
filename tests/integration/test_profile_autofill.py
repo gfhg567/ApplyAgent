@@ -97,14 +97,14 @@ def test_binding_aliases_and_attachment_categories() -> None:
     assert pick_choice_label("深圳，广州", ["北京", "深圳", "广州"]) == "深圳"
     assert pick_choice_label("广东省 深圳市", ["北京", "广东省-深圳市"]) == "广东省-深圳市"
     assert pick_choice_label("硕士", ["本科", "硕士研究生"]) == "硕士研究生"
-    assert pick_choice_label("福建漳州", ["福建省", "福建省漳州市"]) == "福建省漳州市"
-    assert pick_choice_label("福建漳州", ["北京市", "福建省"]) == "福建省"
+    assert pick_choice_label("浙江杭州", ["浙江省", "浙江省杭州市"]) == "浙江省杭州市"
+    assert pick_choice_label("浙江杭州", ["北京市", "浙江省"]) == "浙江省"
     assert pick_choice_label("未知值", ["本科", "硕士研究生"]) is None
-    assert values_compatible("福建漳州", "福建省/漳州市/平和县")
+    assert values_compatible("浙江杭州", "浙江省/杭州市/西湖区")
     assert values_compatible("深圳，广州", "深圳")
     assert values_compatible("广东省 深圳市", "广东省/深圳市")
     assert not values_compatible("男", "女")
-    assert not values_compatible("福建漳州", "广东汕头")
+    assert not values_compatible("浙江杭州", "广东汕头")
 
 
 def test_profile_entries_and_attachments_bind_to_form_elements(tmp_path: Path) -> None:
@@ -312,9 +312,9 @@ REGION_FORM_HTML = """<!doctype html><html><head><title>地区选择</title></he
 </form>
 <script>
   const provinces = [
-    { label: '福建省', children: [
-      { label: '福州市' },
-      { label: '漳州市', children: [{ label: '芗城区' }, { label: '平和县' }] },
+    { label: '浙江省', children: [
+      { label: '宁波市' },
+      { label: '杭州市', children: [{ label: '滨江区' }, { label: '西湖区' }] },
     ] },
     { label: '广东省', children: [{ label: '深圳市' }] },
   ];
@@ -363,14 +363,14 @@ REGION_FORM_HTML = """<!doctype html><html><head><title>地区选择</title></he
 
 
 def test_region_cascader_selects_province_and_city(tmp_path: Path) -> None:
-    """Empty region cascader fills province/city from a compact profile value like '福建漳州'."""
+    """Empty region cascader fills province/city from a compact profile value like '浙江杭州'."""
     runtime = AppRuntime(
         config=AppConfig(app_data_dir=tmp_path / "app-data"),
         keyring_store=InMemoryKeyringStore(),
         allow_explicit_loopback=False,
     )
     runtime.profile.upsert_confirmed_field(
-        field_key="native_place", value="福建漳州", entity_key="self"
+        field_key="native_place", value="浙江杭州", entity_key="self"
     )
 
     class _RegionHandler(BaseHTTPRequestHandler):
@@ -423,7 +423,7 @@ def test_region_cascader_selects_province_and_city(tmp_path: Path) -> None:
             )
         )
         assert result.status == "ok", result.safe_message
-        assert session.page.locator('input[name="native_place"]').input_value() == "福建省/漳州市"
+        assert session.page.locator('input[name="native_place"]').input_value() == "浙江省/杭州市"
     finally:
         session.close()
         server.shutdown()
@@ -461,12 +461,12 @@ def test_education_start_end_times_come_from_lazy_resume_parse_for_repeated_labe
         [
             "姓名: 林知夏",
             "教育背景",
-            "中山大学（985/211）　| 　信息与通信工程·硕士（推免）",
+            "星海大学（985/211）　| 　计算机科学与技术·硕士（推免）",
             "2025.09 —至今",
-            "东北大学（985/211）　| 　通信工程·本科（经济学双学位）",
+            "明德大学（985/211）　| 　软件工程·本科（经济学双学位）",
             "2021.09 —2025.06",
             "项目经历",
-            "ShieldDesk 多Agent 客服系统",
+            "DemoFlow 多Agent 客服系统",
             "2026.07 —2026.10",
             "基于 Python 与 FastAPI 构建。",
         ]
@@ -477,7 +477,7 @@ def test_education_start_end_times_come_from_lazy_resume_parse_for_repeated_labe
     runtime.profile.upsert_confirmed_field(
         field_key="university",
         entity_key="edu_1",
-        value="中山大学",
+        value="星海大学",
         sensitivity=SensitivityLevel.PUBLIC,
     )
     runtime.memory.write_memory(
@@ -515,9 +515,9 @@ def test_education_start_end_times_come_from_lazy_resume_parse_for_repeated_labe
     # The polluted meta answer "简历上有，你自己看" must never be treated as a fact value.
     assert runtime.resolver.has_field("live:开始时间#e25") is False
     facts = runtime.resolver.resume_context_facts()
-    assert any("中山大学" in line and "2025-09" in line for line in facts)
+    assert any("星海大学" in line and "2025-09" in line for line in facts)
     assert any(
-        "东北大学" in line and "2021-09" in line and "2025-06" in line for line in facts
+        "明德大学" in line and "2021-09" in line and "2025-06" in line for line in facts
     )
 
     agent = HybridLangGraphAgent(

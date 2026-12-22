@@ -9,7 +9,7 @@
 
 ## 2. 桌面运行命令
 ```powershell
-Set-Location D:\网申助手\ApplyAgent
+Set-Location <path-to-ApplyAgent>
 npm --prefix apps\desktop run desktop        # 标准本地模式
 npm --prefix apps\desktop run desktop:demo   # 本地 Mock ATS 演示模式（完整流程演示）
 ```

@@ -91,7 +91,7 @@
 - **范围与底线**：仅打开可见 Chromium 登录窗口供用户本人在场扫码（优先）或手动输入短信验证码/密码；**Agent 不运行真实站点命令、不访问真实 BOSS、不索取或接触账号/密码/验证码/cookie**；不自动填写/点击/读取/存储/提交；使用独立持久化 profile `app-data/browser-profiles/boss`（已 gitignore，可清除）。
 - **执行方式（用户本人在桌面终端手动运行）**：
   ```powershell
-  Set-Location D:\网申助手\ApplyAgent
+  Set-Location <path-to-ApplyAgent>
   .\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss
   ```
   Git Bash：`.venv/Scripts/python.exe -m backend.app.browser.manual_login_smoke --profile boss --no-proxy`。默认直接打开 BOSS 官方登录入口 `https://www.zhipin.com/web/user/?ka=header-login`（展示官方二维码/短信登录弹窗），独立可见窗口默认 `1100x760`；如需调整窗口大小用 `--window-size 1200,800`；如登录入口地址变化可用 `--url "https://www.zhipin.com/..."` 覆盖。若环境存在失效的 `HTTP_PROXY/HTTPS_PROXY`（如指向未监听的回环端口）导致窗口空白，使用 `--no-proxy` 直连（2026-12-17 首次运行即因 `127.0.0.1:7892` 残留代理空白，已加该开关）。
@@ -102,5 +102,5 @@
 - **SMOKE-R01 空白页根因与修复（2026-12-17）**：
   1. 首次窗口空白：运行环境残留失效 `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:7892`（端口未监听），Chromium 继承后请求失败；`curl --noproxy '*'` 直连登录页返回 HTTP 200。新增 `--no-proxy`（`--no-proxy-server`）直连。
   2. 第二次仍空白：诊断确认页面初始 HTTP 200 后在受 Playwright/CDP 控制的 Chromium 中跳转 `about:blank`（登录页反自动化检测；`navigator.webdriver`/CDP 特征），而**普通 Chromium 进程**（不经自动化控制、无 stealth 参数）可正常渲染含「扫码登录」的登录页（DOM 检查确认）。因 SMOKE-R01 本身不执行任何自动化（纯人工扫码 smoke），改为用 `subprocess` 启动 Playwright 自带完整 Chromium 普通进程（`--user-data-dir` 指向隔离 profile，`--no-first-run` 等普通启动参数），不建立 Playwright/CDP 控制、不加任何隐身/反检测/绕过参数；脚本仅等待用户关闭窗口后退出，仍不读取/保存页面、验证码、密码或 cookie。静态测试新增禁止 Playwright 页面控制 API 与断言使用普通 `subprocess.Popen`。Gate C 真实站点登录接管需沿用该结论：登录交互窗口必须为用户真实可控的普通可见浏览器（不得用隐身/绕过手段）。
-  3. 第三次仍空白：对比实验（无头 DOM 渲染）确认 `--user-data-dir` 指向含中文的仓库路径（`D:\网申助手\...\app-data\browser-profiles`）时普通 Chromium 渲染输出为空；改用 ASCII 路径（临时目录/`%LOCALAPPDATA%`）可正常渲染登录页。修复：SMOKE-R01 默认 profile 根目录改为 `%LOCALAPPDATA%\ApplyAgent`（ASCII、位于仓库之外且不进日志；可用 `--app-data-dir` 覆盖），并在启动前清除了此前失败运行遗留的 `boss` profile。
+  3. 第三次仍空白：对比实验（无头 DOM 渲染）确认 `--user-data-dir` 指向含中文的仓库路径（`<repo>\app-data\browser-profiles`）时普通 Chromium 渲染输出为空；改用 ASCII 路径（临时目录/`%LOCALAPPDATA%`）可正常渲染登录页。修复：SMOKE-R01 默认 profile 根目录改为 `%LOCALAPPDATA%\ApplyAgent`（ASCII、位于仓库之外且不进日志；可用 `--app-data-dir` 覆盖），并在启动前清除了此前失败运行遗留的 `boss` profile。
   4. 第四次仍空白：负责人提出直接走系统 Edge。SMOKE-R01 默认浏览器切换为**本机安装的 Microsoft Edge 普通进程**（`--browser edge` 默认，`--browser chromium` 可回退），使用独立 Edge profile `%LOCALAPPDATA%\ApplyAgent\edge-profiles\boss` 直接打开 BOSS 官方登录入口；仍不经自动化控制、不读取/保存内容、不添加任何 stealth 参数。

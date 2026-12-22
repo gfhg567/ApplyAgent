@@ -270,7 +270,7 @@ def test_phoenix_month_picker_and_overlay_cleanup_end_to_end(tmp_path: Path) -> 
         allow_explicit_loopback=False,
     )
     runtime.profile.upsert_confirmed_field(field_key="start_date", value="2025-09", entity_key="edu_1")
-    runtime.profile.upsert_confirmed_field(field_key="native_place", value="福建漳州", entity_key="self")
+    runtime.profile.upsert_confirmed_field(field_key="native_place", value="青海西宁", entity_key="self")
     runtime.profile.upsert_confirmed_field(field_key="political_status", value="共青团员", entity_key="self")
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
@@ -449,11 +449,11 @@ def test_holistic_ai_form_mapper_fills_from_resume_and_profile_without_asking_us
             "林知夏",
             "手机号: 13911112222  邮箱: lin@example.invalid",
             "教育背景",
-            "中山大学 | 信息与通信工程 · 硕士  2025.09 —至今",
+            "星海大学 | 计算机科学与技术 · 硕士  2025.09 —至今",
             "专业技能",
             "Python / FastAPI / 英语六级 (CET-6 580分)",
             "项目经历",
-            "ShieldDesk 多Agent 客服系统",
+            "DemoFlow 多Agent 客服系统",
             "2026.07 —2026.10",
             "负责多Agent任务编排。",
         ]
@@ -486,7 +486,7 @@ def test_holistic_ai_form_mapper_fills_from_resume_and_profile_without_asking_us
             # Zero phone canary leakage in fact_refs or resume_text!
             serialized = json.dumps(kwargs, ensure_ascii=False)
             assert "13911112222" not in serialized
-            assert "ShieldDesk" in str(kwargs.get("resume_text") or "")
+            assert "DemoFlow" in str(kwargs.get("resume_text") or "")
             assert "CET-6" in str(kwargs.get("resume_text") or "")
 
             decisions = []
@@ -519,8 +519,8 @@ def test_holistic_ai_form_mapper_fills_from_resume_and_profile_without_asking_us
                         {
                             "element_id": eid,
                             "action": "fill_value",
-                            "value": "ShieldDesk 多Agent 客服系统",
-                            "evidence": "简历项目经历：ShieldDesk 多Agent 客服系统",
+                            "value": "DemoFlow 多Agent 客服系统",
+                            "evidence": "简历项目经历：DemoFlow 多Agent 客服系统",
                             "reason": "从简历提取项目名称",
                         }
                     )
@@ -605,7 +605,7 @@ def test_holistic_ai_form_mapper_fills_from_resume_and_profile_without_asking_us
         assert session.page.locator('input[name="contact_mobile"]').input_value() == "13911112222"
         assert session.page.locator('input[name="relative_name"]').input_value() == ""
         assert session.page.locator('#eng-select .phoenix-select__input').input_value() == "六级"
-        assert session.page.locator('input[name="proj_title"]').input_value() == "ShieldDesk 多Agent 客服系统"
+        assert session.page.locator('input[name="proj_title"]').input_value() == "DemoFlow 多Agent 客服系统"
         assert session.page.locator('input[name="proj_start"]').input_value() == "2026-07"
         # Verify ai_fill activity events were emitted
         events = runtime.store.list_events(task.id)

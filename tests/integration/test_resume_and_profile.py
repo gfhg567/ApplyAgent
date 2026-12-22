@@ -276,15 +276,15 @@ def test_resume_parser_extracts_education_periods_open_ended_and_groups_projects
         [
             "姓名: 林知夏",
             "教育背景",
-            "中山大学（985/211）　| 　信息与通信工程·硕士（推免）",
+            "星海大学（985/211）　| 　计算机科学与技术·硕士（推免）",
             "2025.09 —至今",
-            "东北大学（985/211）　| 　通信工程·本科（经济学双学位）",
+            "明德大学（985/211）　| 　软件工程·本科（经济学双学位）",
             "2021.09 —2025.06",
             "项目经历",
-            "ShieldDesk 多Agent 客服系统",
+            "DemoFlow 多Agent 客服系统",
             "2026.07 —2026.10",
             "基于 Python 与 FastAPI 构建。",
-            "ShopMind 智能经营平台",
+            "CloudNotes 智能协作平台",
             "2026.03 —2026.07",
             "基于 Spring Boot 构建。",
         ]
@@ -294,22 +294,22 @@ def test_resume_parser_extracts_education_periods_open_ended_and_groups_projects
     for cand in rep.parse_result.candidates:
         by_key.setdefault((cand.entity_key, cand.field_key), cand.value)
 
-    assert by_key[("edu_1", "university")] == "中山大学"
-    assert by_key[("edu_1", "major")] == "信息与通信工程"
+    assert by_key[("edu_1", "university")] == "星海大学"
+    assert by_key[("edu_1", "major")] == "计算机科学与技术"
     assert by_key[("edu_1", "degree")] == "硕士"
     assert by_key[("edu_1", "start_date")] == "2025-09"
     # Open-ended "至今" must not fabricate a graduation date or turn the date line into a major.
     assert ("edu_1", "graduation_date") not in by_key
-    assert by_key[("edu_2", "university")] == "东北大学"
-    assert by_key[("edu_2", "major")] == "通信工程"
+    assert by_key[("edu_2", "university")] == "明德大学"
+    assert by_key[("edu_2", "major")] == "软件工程"
     assert by_key[("edu_2", "degree")] == "本科"
     assert by_key[("edu_2", "start_date")] == "2021-09"
     assert by_key[("edu_2", "graduation_date")] == "2025-06"
 
     # Date lines stay grouped with their project title/description instead of becoming projects.
-    assert "ShieldDesk" in by_key[("proj_1", "project_experience")]
+    assert "DemoFlow" in by_key[("proj_1", "project_experience")]
     assert "2026.07" in by_key[("proj_1", "project_experience")]
-    assert "ShopMind" in by_key[("proj_2", "project_experience")]
+    assert "CloudNotes" in by_key[("proj_2", "project_experience")]
     assert "2026.03" in by_key[("proj_2", "project_experience")]
     assert ("proj_3", "project_experience") not in by_key
 

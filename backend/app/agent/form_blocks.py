@@ -70,7 +70,7 @@ class FormBlock:
         return bool(self.fields) and all(not el.filled for el in self.fields)
 
     def summary_hint(self, redaction: RedactionGuard | None = None) -> str:
-        """Short non-sensitive identity cue for this block (e.g. '中山大学 · 硕士研究生')."""
+        """Short non-sensitive identity cue for this block (e.g. '星海大学 · 硕士研究生')."""
         cues: list[str] = []
         for el in self.fields:
             if not el.filled or not el.masked_preview:

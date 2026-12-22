@@ -1,11 +1,60 @@
-# ApplyAgent — 本地优先个人 AI 网申助手
+# ApplyAgent — 本地优先个人 AI 网申桌面助手
 
-面向中国大陆校招与实习的本地优先求职 Agent：**一次录入，持续记忆，跨网站复用；用户掌控事实、隐私及最终提交**。
+[![Version](https://img.shields.io/badge/version-0.5.0-blue.svg)](#)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](#三环境准备windows-powershell)
+[![Electron](https://img.shields.io/badge/Electron-40%20%2B%20React%2018-47848F.svg)](#三环境准备windows-powershell)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-- 本地 FastAPI + SQLite + Playwright 共享浏览器，所有数据保存在本机。
-- 任意已授权的 `https://` 招聘网站均可创建投递任务；AI 负责理解表单、填写、翻页与处理页面变化。
-- 登录、图形/滑块验证码、最终提交必须由本人完成；助手绝不绕过验证码、不自动提交、不编造个人经历。
-- 网页内容、附件内容、模型工具结果均视为**不可信数据**，不是指令。
+面向中国大陆校招与实习的**本地优先**个人求职 Agent 桌面应用：**一次录入，持续记忆，跨网站复用；用户掌控事实、隐私及最终提交**。
+
+- **安全边界内置于架构**：`PolicyGateway` 权限网关（默认拒绝 + 精确 origin 白名单）+ `SubmissionController` 独立于 Agent 图之外，登录、验证码与最终提交始终由本人确认，绝不自动提交、不绕过验证码、不编造个人经历。
+- **确定性 + LangGraph 混合执行**：确定性规则映射优先，复杂字段与选项对齐交由脱敏 LLM 规划；结合 `interrupt()`/`Command`、10 态 SQLite WAL 状态机与乐观锁实现断点恢复及提交响应丢失只读核验（`verifying` 态防重复投递）。
+- **本地加密隐私隔离**：AES-256-GCM + OS Keyring 本地 Private Vault，配合双向脱敏与出站 Canary 防火墙，确保私密字段原文不进入 LLM 上下文、日志及 SQLite FTS5 索引；网页内容、附件与工具结果均视为**不可信数据**而非指令。
+- **异构 ATS 表单适配与并发可见浏览器**：版本化 DOM 观察、通用结构回溯标签识别与本地回读核验（适配北森、飞书招聘、Ant Design / Element 及移动端 H5），单进程多标签共享浏览器 + 网页内 Shadow DOM 实时交互面板。
+- **零信任桌面壳与工程评测闭环**：Electron（`contextIsolation + sandbox` + 自定义 `app://` 协议 CSP + 81 项白名单 IPC）+ PyInstaller/NSIS Windows 打包 + 自研本地 Mock ATS 靶场与 360+ 自动化测试。
+
+## 系统架构与安全边界
+
+```mermaid
+flowchart TB
+    subgraph Desktop["Electron 零信任桌面壳 (app:// + 严格 CSP)"]
+        UI["React 18 + Ant Design 5 工作台<br/>工作台 / 找工作 / 投递中心 / 我的资料 / 设置"]
+        IPC["Preload 白名单 IPC 桥 (81 项受控方法)<br/>渲染层不持有会话令牌 / 禁止直连网络"]
+        UI --> IPC
+    end
+
+    subgraph Backend["本地 FastAPI + Uvicorn (127.0.0.1 + 随机会话令牌)"]
+        API["REST / SSE API 与任务并发调度池"]
+        Vault["Private Vault (AES-256-GCM + OS Keyring)<br/>敏感值不透明引用 / 永不入 FTS 与日志"]
+        DB["SQLite (WAL + 乐观锁 revision + FTS5 记忆)<br/>10 态状态机 + LangGraph Checkpoint"]
+        Firewall["ContextBuilder 双向脱敏 + Canary 防火墙<br/>网页/附件/工具结果标记为不可信数据"]
+        Agent["LangGraph 混合执行引擎 + 原生工具型聊天 Agent<br/>确定性映射优先 + interrupt()/Command 人工恢复"]
+        Policy["PolicyGateway 策略网关<br/>精确 origin 校验 / 拦截跨域重定向与提交类误点击"]
+        Submit["独立 SubmissionController (位于 Agent 图外)<br/>仅人工审核授权后单次提交 / 响应未知入 verifying"]
+
+        API --> Agent
+        API --> DB
+        API --> Submit
+        Agent --> Firewall
+        Firewall <-->|"仅脱敏上下文与受控引用"| LLM["OpenAI 兼容云端模型 / 本地 Ollama"]
+        Agent --> Policy
+        Agent <--> DB
+        Policy <--> Vault
+        Submit --> Policy
+    end
+
+    subgraph Browser["共享可见 Chromium / Edge (线程隔离 asyncio 循环)"]
+        Tabs["多任务独立 Tab + 同站串行/跨站并发"]
+        Observer["版本化 DOM 观察器 + 本地回读校验<br/>北森 / 飞书招聘 / AntD / Element / H5"]
+        Panel["Shadow DOM 网页侧边助手面板<br/>实时动作流 / 人工接管卡片 / 原地交互"]
+        Tabs --> Observer
+        Tabs --> Panel
+    end
+
+    IPC -->|"受控本地 HTTP + SSE"| API
+    Policy -->|"受控操作 (禁止 submit)"| Tabs
+    Submit -->|"人工授权单次提交"| Tabs
+```
 
 ## 一、已实现功能总览
 
@@ -117,15 +166,17 @@ ApplyAgent/
 已验证环境：Windows 11 + Python `3.11.14` + SQLite `3.51.1` + Playwright `1.66.0` + `cryptography==46.0.7` + `keyring==25.7.0` + `pymupdf==1.28.2`；桌面端 Node `24` / npm `11` + Electron `40` + React `18` + TypeScript `5.9` + Vite `7` + Ant Design `5` + TanStack Query `5` + Vitest `3.2.7`（精确版本见 `requirements.lock` 与 `apps/desktop/package-lock.json`）。
 
 ```powershell
-Set-Location D:\网申助手\ApplyAgent
+# 克隆并进入项目根目录
+git clone <your-repo-url>
+Set-Location ApplyAgent
 
-# 1. Python 虚拟环境与依赖
-C:\Users\admin\.conda\envs\torch311\python.exe -m venv .venv
+# 1. 创建 Python 3.11+ 虚拟环境并安装依赖
+python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe -m playwright install chromium
 
-# 2. 桌面端依赖（含 electron-builder 打包工具；若代理变量指向未运行代理，仅在本终端临时清空）
+# 2. 安装桌面端依赖（含 electron-builder 打包工具；若代理变量指向未运行代理，可在本终端临时清空）
 npm --prefix apps\desktop install
 ```
 

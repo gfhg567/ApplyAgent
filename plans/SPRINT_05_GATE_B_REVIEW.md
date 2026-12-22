@@ -49,7 +49,7 @@
 - E2E 摘要：`apps/desktop/artifacts/gate-d-e2e-summary.json`（新增 `takeover`、`takeoverProfileClear` 字段，`pass=true`）。
 - 桌面运行：`npm --prefix apps/desktop run desktop:demo`；SMOKE-R01 仅人工登录 smoke 命令（**仅用户本人在场时手动运行，Agent 未访问真实 BOSS**）：
   ```powershell
-  Set-Location D:\网申助手\ApplyAgent
+  Set-Location <path-to-ApplyAgent>
   .\.venv\Scripts\python.exe -m backend.app.browser.manual_login_smoke --profile boss
   ```
 

@@ -34,6 +34,9 @@ screenshots/
 *.png
 *.jpg
 *.jpeg
+!docs/assets/*.png
+!docs/assets/*.jpg
+!docs/assets/*.jpeg
 
 # Eval transient reports
 eval/reports/*.jsonl
