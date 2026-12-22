@@ -131,6 +131,28 @@ def test_chat_open_career_website_guard_and_runtime_creation(tmp_path: Path) -> 
         assert res_apply["ok"] is True
         assert res_apply["url"] == "https://nio.jobs.feishu.cn:443/campus"
 
+        # Multi-turn short confirmation ("确认" / "好的") following an apply discussion MUST succeed!
+        kit_confirm = ChatToolKit(
+            store=runtime.store,
+            registry=runtime.registry,
+            profile=runtime.profile,
+            memory=runtime.memory,
+            redaction=runtime.redaction,
+            worker=runtime.worker,
+            user_content="确认",
+            recent_messages=[
+                {"role": "user", "content": "我要投递蔚来这个岗位"},
+                {"role": "assistant", "content": "确认后我立刻为你打开蔚来官网并开始填表，确认吗？"},
+            ],
+            open_career_website_fn=runtime.open_career_website_from_chat,
+        )
+        res_confirm = kit_confirm.run(
+            "open_career_website",
+            {"url": "https://nio.jobs.feishu.cn/campus/position/7719482604194416923/detail"},
+        )
+        assert res_confirm["ok"] is True
+        assert res_confirm["company_name"] == "蔚来"
+
         # Negation MUST be blocked.
         kit_neg = ChatToolKit(
             store=runtime.store,

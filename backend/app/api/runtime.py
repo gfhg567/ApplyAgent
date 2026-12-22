@@ -571,6 +571,7 @@ class AppRuntime:
             worker=self.worker,
             task_id=task_id,
             user_content=safe_content,
+            recent_messages=messages[-6:],
             site_experience=self.site_experience,
             career=self.career,
             application_lists=getattr(self, "application_lists", None),
@@ -1802,12 +1803,17 @@ class AppRuntime:
         """Open a user-requested company career website directly in the visible browser as a live task."""
         import uuid
 
-        from backend.app.discovery.career_sites import lookup_company_career_site
+        from backend.app.discovery.career_sites import (
+            lookup_company_by_url,
+            lookup_company_career_site,
+        )
         from backend.app.registry.service import derive_application_key, normalize_apply_url
 
         raw_url = (url or "").strip()
         raw_company = (company_name or "").strip()
-        matched_entry = lookup_company_career_site(raw_company) if raw_company else None
+        matched_entry = (
+            lookup_company_by_url(raw_url) if raw_url else None
+        ) or (lookup_company_career_site(raw_company) if raw_company else None)
         if not raw_url and matched_entry is not None:
             raw_url = matched_entry.url
             if not raw_company:
@@ -1822,6 +1828,8 @@ class AppRuntime:
             }
         if not raw_url.startswith(("http://", "https://")):
             raw_url = f"https://{raw_url}"
+        if matched_entry is None:
+            matched_entry = lookup_company_by_url(raw_url)
 
         origin, normalized_url = normalize_apply_url(
             raw_url, allow_loopback=self.allow_explicit_loopback
@@ -1829,9 +1837,13 @@ class AppRuntime:
         # User explicitly instructed opening this website in chat: authorize origin cleanly.
         self.enforce_real_site_policy(origin, site_authorized=True)
 
-        resolved_company = raw_company or (matched_entry.company if matched_entry else "") or (
-            urlsplit(normalized_url).hostname or "企业官网"
-        )
+        # Prefer URL-matched official employer name over an unrelated fallback company name.
+        if matched_entry is not None and (not raw_company or lookup_company_career_site(raw_company) != matched_entry):
+            resolved_company = matched_entry.company
+        else:
+            resolved_company = raw_company or (matched_entry.company if matched_entry else "") or (
+                urlsplit(normalized_url).hostname or "企业官网"
+            )
         resolved_title = (title or "").strip()[:180] or f"{resolved_company} 官网投递"
 
         imp = self.registry.import_job(

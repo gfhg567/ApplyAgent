@@ -378,6 +378,23 @@ def _norm_company(raw: str) -> str:
     return text
 
 
+def lookup_company_by_url(url: str) -> CareerSiteEntry | None:
+    """Reverse-lookup an official career portal entry from a URL's hostname (e.g. nio.jobs.feishu.cn -> 蔚来)."""
+    from urllib.parse import urlsplit
+
+    host = (urlsplit((url or "").strip()).hostname or "").lower()
+    if not host:
+        return None
+    for entry in CAREER_SITES:
+        for candidate_url in (entry.url, entry.alt_url):
+            if not candidate_url:
+                continue
+            cand_host = (urlsplit(candidate_url).hostname or "").lower()
+            if cand_host and (host == cand_host or host.endswith("." + cand_host)):
+                return entry
+    return None
+
+
 def lookup_company_career_site(company_name: str) -> CareerSiteEntry | None:
     """Match a company name (full legal name or short alias) to its official career portal."""
     raw = (company_name or "").strip()

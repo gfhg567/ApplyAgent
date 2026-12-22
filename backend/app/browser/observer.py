@@ -46,7 +46,7 @@ _EXTRACT_JS = r"""
   if (assignUid && typeof window.__aaUidCounter !== 'number') {
     window.__aaUidCounter = 0;
   }
-  const selector = 'input:not([type="hidden"]), textarea, select, button, a[href], .phoenix-radio-group, .ant-radio-group, .el-radio-group, .arco-radio-group, .ivu-radio-group, [role="radiogroup"], [class*="radio-group"], [class*="radioGroup"], [role="combobox"]:not(select)';
+  const selector = 'input:not([type="hidden"]), textarea, select, button, a[href], .phoenix-radio-group, .ant-radio-group, .el-radio-group, .arco-radio-group, .ivu-radio-group, .ud__radio-group, .atsx-radio-group, [role="radiogroup"], [class*="radio-group"], [class*="radioGroup"], .ud__select, .atsx-select, [role="combobox"]:not(select)';
   const nodes = Array.from(document.querySelectorAll(selector));
   const extraClickable = new Set();
 
@@ -57,35 +57,150 @@ _EXTRACT_JS = r"""
     return rect.width > 0 || rect.height > 0 || el.type === 'file';
   }
 
-  const RADIO_GROUP_SEL = '.phoenix-radio-group, .ant-radio-group, .el-radio-group, .arco-radio-group, .ivu-radio-group, [role="radiogroup"], [class*="radio-group"], [class*="radioGroup"]';
-  const RADIO_OPTION_SEL = '.phoenix-radio, .ant-radio-wrapper, .el-radio, .arco-radio, .ivu-radio-wrapper, [role="radio"], label';
-  const SELECT_ROOT_SEL = '.phoenix-select, .ant-select, .el-select, .arco-select, .ivu-select, .ant-picker, .el-date-editor, .arco-picker';
-  const FORM_ITEM_SEL = '.form-item, .ant-form-item, .el-form-item, .arco-form-item, .ivu-form-item, .form-item__content, .field, .field-item, .question-item, .form-group';
-  const LABEL_SEL = '.form-item__title .form-item__text, .form-item__text, .ant-form-item-label label, .ant-form-item-label, .el-form-item__label, .arco-form-item-label, .ivu-form-item-label, legend, .form-label, .field-label, .question-title, .question-label';
-  const ERROR_SEL = '.field-error, .ant-form-item-explain-error, .el-form-item__error, .arco-form-item-message, .ivu-form-item-error-tip, [role="alert"]';
+  const RADIO_GROUP_SEL = '.phoenix-radio-group, .ant-radio-group, .el-radio-group, .arco-radio-group, .ivu-radio-group, .ud__radio-group, .atsx-radio-group, [role="radiogroup"], [class*="radio-group"], [class*="radioGroup"]';
+  const RADIO_OPTION_SEL = '.phoenix-radio, .ant-radio-wrapper, .el-radio, .arco-radio, .ivu-radio-wrapper, .ud__radio, .atsx-radio-wrapper, [role="radio"], label';
+  const SELECT_ROOT_SEL = '.phoenix-select, .ant-select, .el-select, .arco-select, .ivu-select, .ud__select, .atsx-select, .atsx-cascader, .ud__cascader, .ant-picker, .el-date-editor, .arco-picker, .ud__picker, .atsx-picker, .ud__date-picker, .atsx-date-picker';
+  const FORM_ITEM_SEL = '.form-item, .ant-form-item, .el-form-item, .arco-form-item, .ivu-form-item, .ud__form-item, .atsx-form-item, [class*="form-item"]:not([class*="form-item-control"]):not([class*="form-item-explain"]):not([class*="form-item-label"]), [class*="formItem"]:not([class*="Control"]):not([class*="Label"]), [class*="FormItem"]:not([class*="Control"]):not([class*="Label"]), .form-item__content, .field, .field-item, .question-item, .form-group';
+  const LABEL_SEL = '.form-item__title .form-item__text, .form-item__text, .ant-form-item-label label, .ant-form-item-label, .el-form-item__label, .arco-form-item-label, .ivu-form-item-label, .ud__form-item-label, .atsx-form-item-label label, .atsx-form-item-label, [class*="form-item-label"], [class*="formItemLabel"], [class*="field-label"], [class*="fieldLabel"], [class*="field-title"], [class*="fieldTitle"], legend, .form-label, .question-title, .question-label';
+  const ERROR_SEL = '.field-error, .ant-form-item-explain-error, .el-form-item__error, .arco-form-item-message, .ivu-form-item-error-tip, .atsx-form-item-explain-error, .ud__form-item-error, [class*="form-item-explain-error"], [role="alert"]';
+  const CTRL_COUNT_SEL = 'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="radiogroup"]';
+  const PLACEHOLDER_NOISE_RE = /^(请选择|请输入|请填写|请上传|选择|输入|YYYY|yyyy|MM|DD|点击|拖拽|添加|删除|取消|确定|提交)/;
 
   function normText(node) {
     return ((node && (node.innerText || node.textContent)) || '').replace(/\s+/g, ' ').trim();
   }
 
-  function findLabel(el) {
+  function cleanLabelText(raw) {
+    return String(raw || '').replace(/\s+/g, ' ').replace(/^[*＊\s]+/, '').replace(/[*＊:：\s]+$/, '').trim();
+  }
+
+  function looksLikeFieldLabel(raw) {
+    const cleaned = cleanLabelText(raw);
+    if (!cleaned || cleaned.length > 36) return '';
+    if (PLACEHOLDER_NOISE_RE.test(cleaned)) return '';
+    return cleaned;
+  }
+
+  function findLabelAndRequired(el) {
+    let label = '';
+    let hasAsterisk = false;
+
+    const checkStar = (node) => {
+      if (!node) return false;
+      const raw = (node.innerText || node.textContent || '').trim();
+      if (/^[*＊]|[*＊]$/.test(raw)) return true;
+      const cls = typeof node.className === 'string' ? node.className : '';
+      if (/required/i.test(cls)) return true;
+      if (node.querySelector && node.querySelector('[class*="required" i], .required, .is-required')) return true;
+      try {
+        const before = window.getComputedStyle(node, '::before').content || '';
+        const after = window.getComputedStyle(node, '::after').content || '';
+        if (before.includes('*') || after.includes('*') || before.includes('＊') || after.includes('＊')) return true;
+      } catch (e) {}
+      return false;
+    };
+
     const aria = el.getAttribute('aria-label');
-    if (aria && aria.trim()) return aria.trim();
-    const formItem = el.closest && el.closest(FORM_ITEM_SEL);
-    if (formItem) {
-      const formLabel = formItem.querySelector(LABEL_SEL);
-      if (formLabel && normText(formLabel)) return normText(formLabel);
+    if (aria && aria.trim()) {
+      label = cleanLabelText(aria);
     }
-    if (el.id) {
-      const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (lbl && normText(lbl)) return normText(lbl);
+    if (!label) {
+      const labelledBy = el.getAttribute('aria-labelledby');
+      if (labelledBy) {
+        const parts = labelledBy.split(/\s+/).map(id => document.getElementById(id)).filter(Boolean);
+        const joined = parts.map(normText).filter(Boolean).join(' ');
+        if (joined) {
+          label = cleanLabelText(joined);
+          if (parts.some(checkStar)) hasAsterisk = true;
+        }
+      }
     }
-    const parentLabel = el.closest && el.closest('label');
-    if (parentLabel && normText(parentLabel)) return normText(parentLabel);
-    if (el.tagName === 'BUTTON' || el.tagName === 'A' || extraClickable.has(el)) {
-      return normText(el);
+    if (!label) {
+      const formItem = el.closest && el.closest(FORM_ITEM_SEL);
+      if (formItem) {
+        const formLabel = formItem.querySelector(LABEL_SEL);
+        if (formLabel && !formLabel.contains(el) && normText(formLabel)) {
+          label = cleanLabelText(normText(formLabel));
+          if (checkStar(formLabel)) hasAsterisk = true;
+        }
+      }
     }
-    return (el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || el.getAttribute('name') || el.id || '').trim();
+    if (!label && el.id) {
+      try {
+        const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        if (lbl && normText(lbl)) {
+          label = cleanLabelText(normText(lbl));
+          if (checkStar(lbl)) hasAsterisk = true;
+        }
+      } catch (e) {}
+    }
+    if (!label) {
+      const parentLabel = el.closest && el.closest('label');
+      if (parentLabel && normText(parentLabel)) {
+        label = cleanLabelText(normText(parentLabel));
+        if (checkStar(parentLabel)) hasAsterisk = true;
+      }
+    }
+    if (!label && (el.tagName === 'BUTTON' || el.tagName === 'A' || extraClickable.has(el))) {
+      return { label: normText(el), hasAsterisk: false };
+    }
+
+    // Universal structural fallback for CSS-module / Universe Design / Feishu / Moka SPAs:
+    // walk up single-field wrappers (stopping before containers holding 2+ unrelated controls)
+    // and look for a clean preceding label sibling or non-control title node.
+    if (!label && el.tagName !== 'BUTTON' && el.tagName !== 'A') {
+      let cur = el;
+      for (let depth = 0; cur && cur.parentElement && depth < 7; depth += 1) {
+        const parent = cur.parentElement;
+        if (parent === document.body || parent === document.documentElement) break;
+        const ctrlNodes = Array.from(parent.querySelectorAll(CTRL_COUNT_SEL)).filter((n) => {
+          if (n === el) return true;
+          if (n.contains(el) || el.contains(n)) return false;
+          // Ignore nested helper input inside the same select/picker wrapper
+          const sr = n.closest && n.closest(SELECT_ROOT_SEL);
+          const mySr = el.closest && el.closest(SELECT_ROOT_SEL);
+          if (sr && mySr && sr === mySr) return false;
+          return true;
+        });
+        if (ctrlNodes.length > 2) break;
+        // Check immediate preceding siblings of `cur`
+        let prev = cur.previousElementSibling;
+        for (let sib = 0; prev && sib < 3; sib += 1, prev = prev.previousElementSibling) {
+          if (prev.querySelector && prev.querySelector(CTRL_COUNT_SEL)) continue;
+          if (prev.matches && prev.matches(CTRL_COUNT_SEL)) continue;
+          if (prev.matches && prev.matches('button, a, script, style, svg')) continue;
+          const cand = looksLikeFieldLabel(normText(prev));
+          if (cand) {
+            label = cand;
+            if (checkStar(prev)) hasAsterisk = true;
+            break;
+          }
+        }
+        if (label) break;
+        // Check a known label element inside this single-control parent
+        if (ctrlNodes.length <= 1) {
+          const innerLabel = parent.querySelector(LABEL_SEL);
+          if (innerLabel && !innerLabel.contains(el)) {
+            const cand = looksLikeFieldLabel(normText(innerLabel));
+            if (cand) {
+              label = cand;
+              if (checkStar(innerLabel)) hasAsterisk = true;
+              break;
+            }
+          }
+        }
+        cur = parent;
+      }
+    }
+
+    if (!label) {
+      label = (el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || el.getAttribute('name') || el.id || '').trim();
+    }
+    return { label, hasAsterisk };
+  }
+
+  function findLabel(el) {
+    return findLabelAndRequired(el).label;
   }
 
   function findValidationError(el) {
@@ -134,22 +249,28 @@ _EXTRACT_JS = r"""
     if (!root) return '';
     const valueSelectors = [
       '.ant-select-selection-item', '.el-select__selected-item', '.arco-select-view-value',
-      '.ivu-select-selected-value', '.phoenix-select__input', 'input'
+      '.ivu-select-selected-value', '.phoenix-select__input',
+      '.atsx-select-selection-item', '.atsx-select-selection-selected-value',
+      '.ud__select__selection', '.ud__select__value',
+      '[class*="select-selection-item"]', '[class*="select__value"]',
+      'input'
     ];
     for (const sel of valueSelectors) {
       const node = root.querySelector(sel);
       if (!node) continue;
+      const cls = typeof node.className === 'string' ? node.className : '';
+      if (/placeholder/i.test(cls)) continue;
       if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') {
         const value = String(node.value || '').trim();
         if (value) return value;
       } else {
         const text = normText(node);
-        if (text) return text;
+        if (text && !/^(请选择|选择|select)$/i.test(text)) return text;
       }
     }
     if (!root.querySelector('input, select')) {
       const text = normText(root);
-      if (text && text.length <= 80) return text;
+      if (text && text.length <= 80 && !/^(请选择|选择|select)$/i.test(text)) return text;
     }
     return '';
   }
@@ -367,7 +488,7 @@ _EXTRACT_JS = r"""
       if (outerGroup && outerGroup !== el) continue;
     }
     const selectRoot = el.closest && el.closest(SELECT_ROOT_SEL);
-    const selectByRole = roleAttr === 'combobox' && tag !== 'select' && tag !== 'input';
+    const selectByRole = (roleAttr === 'combobox' || Boolean(el.matches && el.matches('.ud__select, .atsx-select'))) && tag !== 'select' && tag !== 'input';
     if (
       tag !== 'input' && tag !== 'select' && tag !== 'textarea' && !isRadioGroup &&
       selectByRole && el.querySelector('input, select')
@@ -495,11 +616,13 @@ _EXTRACT_JS = r"""
 
     const formItemForReq = el.closest && el.closest(FORM_ITEM_SEL);
     const formReqClass = formItemForReq && typeof formItemForReq.className === 'string' ? formItemForReq.className : '';
+    const labelMeta = findLabelAndRequired(el);
     const formRequired = Boolean(
-      formItemForReq && (
-        formItemForReq.querySelector('.form-item__required, .ant-form-item-required, .el-form-item.is-required, .el-form-item__label.is-required, .arco-form-item-label-required-symbol, .ivu-form-item-required, .is-required, .required') ||
+      labelMeta.hasAsterisk ||
+      (formItemForReq && (
+        formItemForReq.querySelector('.form-item__required, .ant-form-item-required, .atsx-form-item-required, .ud__form-item-required, .el-form-item.is-required, .el-form-item__label.is-required, .arco-form-item-label-required-symbol, .ivu-form-item-required, .is-required, .required') ||
         /(^|\s)(is-required|required)(\s|$)/.test(formReqClass)
-      )
+      ))
     );
 
     elements.push({
@@ -507,7 +630,7 @@ _EXTRACT_JS = r"""
       tag,
       input_type: inputType,
       name_attr: el.getAttribute('name'),
-      label: findLabel(el),
+      label: labelMeta.label,
       section_hint: findSectionHint(el),
       role,
       required: Boolean(el.required || el.getAttribute('aria-required') === 'true' || formRequired),

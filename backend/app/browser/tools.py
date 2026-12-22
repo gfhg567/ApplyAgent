@@ -44,12 +44,12 @@ _READ_CUSTOM_CONTROL_JS = r"""
   const norm = (v) => String(v || '').replace(/\s+/g, ' ').trim();
   const root = (el.closest && el.closest(
     '.phoenix-radio-group, .ant-radio-group, .el-radio-group, .arco-radio-group, ' +
-    '.ivu-radio-group, [role="radiogroup"], [class*="radio-group"], [class*="radioGroup"], ' +
-    '.phoenix-select, .ant-select, .el-select, .arco-select, .ivu-select'
+    '.ivu-radio-group, .ud__radio-group, .atsx-radio-group, [role="radiogroup"], [class*="radio-group"], [class*="radioGroup"], ' +
+    '.phoenix-select, .ant-select, .el-select, .arco-select, .ivu-select, .ud__select, .atsx-select, .ud__cascader, .atsx-cascader'
   )) || el;
   const opts = Array.from(root.querySelectorAll(
     '.phoenix-radio, .ant-radio-wrapper, .el-radio, .arco-radio, ' +
-    '.ivu-radio-wrapper, [role="radio"], label'
+    '.ivu-radio-wrapper, .ud__radio, .atsx-radio-wrapper, [role="radio"], label'
   ));
   for (const opt of opts) {
     const cls = typeof opt.className === 'string' ? opt.className : '';
@@ -63,22 +63,28 @@ _READ_CUSTOM_CONTROL_JS = r"""
   }
   const selectors = [
     '.ant-select-selection-item', '.el-select__selected-item', '.arco-select-view-value',
-    '.ivu-select-selected-value', '.phoenix-select__input', 'input'
+    '.ivu-select-selected-value', '.phoenix-select__input',
+    '.atsx-select-selection-item', '.atsx-select-selection-selected-value',
+    '.ud__select__selection', '.ud__select__value',
+    '[class*="select-selection-item"]', '[class*="select__value"]',
+    'input'
   ];
   for (const sel of selectors) {
     const node = root.querySelector(sel);
     if (!node) continue;
+    const cls = typeof node.className === 'string' ? node.className : '';
+    if (/placeholder/i.test(cls)) continue;
     if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') {
       const value = norm(node.value);
       if (value) return value;
     } else {
       const text = norm(node.innerText || node.textContent);
-      if (text) return text;
+      if (text && !/^(请选择|选择|select)$/i.test(text)) return text;
     }
   }
   if (!root.querySelector('input, select')) {
     const text = norm(root.innerText || root.textContent);
-    if (text && text.length <= 80) return text;
+    if (text && text.length <= 80 && !/^(请选择|选择|select)$/i.test(text)) return text;
   }
   return '';
 }
@@ -863,21 +869,36 @@ class BrowserTools:
         # again would toggle it closed and make the retry see zero options. Dismiss leftovers first.
         self._dismiss_custom_select_overlay(locator)
         select_root = locator.locator(
-            "xpath=ancestor::*["
+            "xpath=ancestor-or-self::*["
             "contains(concat(' ', normalize-space(@class), ' '), ' phoenix-select ') or "
             "contains(concat(' ', normalize-space(@class), ' '), ' ant-select ') or "
             "contains(concat(' ', normalize-space(@class), ' '), ' el-select ') or "
             "contains(concat(' ', normalize-space(@class), ' '), ' arco-select ') or "
             "contains(concat(' ', normalize-space(@class), ' '), ' ivu-select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' ud__select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' atsx-select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' ud__cascader ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' atsx-cascader ') or "
             "contains(concat(' ', normalize-space(@class), ' '), ' ant-picker ') or "
             "contains(concat(' ', normalize-space(@class), ' '), ' el-date-editor ') or "
-            "contains(concat(' ', normalize-space(@class), ' '), ' arco-picker ')"
+            "contains(concat(' ', normalize-space(@class), ' '), ' arco-picker ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' ud__picker ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' atsx-picker ')"
             "][1]"
         )
         target_root = select_root if select_root.count() > 0 else locator
         try:
-            target_root.click()
-            page.wait_for_timeout(240)
+            try:
+                target_root.scroll_into_view_if_needed(timeout=2000)
+            except PlaywrightError:
+                pass
+            try:
+                target_root.click(timeout=2800)
+            except PlaywrightError:
+                # Feishu/Arco/AntD selects often place a placeholder span over the inner input;
+                # clicking the select trigger with force=True opens the popup cleanly.
+                target_root.click(force=True, timeout=2800)
+            page.wait_for_timeout(280)
         except PlaywrightError as exc:
             raise ApplyAgentError(
                 "CUSTOM_SELECT_FAILED",
@@ -906,7 +927,13 @@ class BrowserTools:
         option_selector = (
             "[class*='phoenix-selectList__listItem'], [role='option'], "
             ".ant-select-item-option, .el-select-dropdown__item, "
-            ".arco-select-option, .ivu-select-item, .ant-cascader-menu-item"
+            ".arco-select-option, .ivu-select-item, .ant-cascader-menu-item, "
+            ".atsx-select-dropdown-menu-item, .atsx-select-item-option, "
+            ".ud__select__option, .ud__select-option, "
+            "[class*='atsx-select-dropdown'] li, [class*='atsx-select-dropdown'] [class*='item'], "
+            "[class*='ud__select'][class*='option'], [class*='ud__select'][class*='item'], "
+            "[class*='select-dropdown'] li, [class*='select-dropdown'] [class*='option'], "
+            "[class*='select-dropdown'] [class*='item'], [role='listbox'] li"
         )
 
         def collect_entries() -> list[tuple[str, Any]]:
@@ -927,6 +954,25 @@ class BrowserTools:
             return found
 
         entries = collect_entries()
+        if not entries:
+            # Toggle dropdowns that were still open (or focus-first React selects) may need a
+            # second click on the trigger before their popup list renders visible options.
+            try:
+                target_root.click(force=True, timeout=2400)
+                page.wait_for_timeout(280)
+                if self._find_visible_date_picker() is not None:
+                    date_choice = self._choose_phoenix_date_picker(target_value)
+                    if date_choice is not None:
+                        return date_choice
+                region_choice = self._choose_region_picker(target_value)
+                if region_choice is not None:
+                    return region_choice
+                constant_choice = self._choose_constant_selector(target_value)
+                if constant_choice is not None:
+                    return constant_choice
+                entries = collect_entries()
+            except PlaywrightError:
+                pass
         match = self._pick_choice(target_value, [text for text, _ in entries])
         if match is None:
             # Searchable selects (Ant Design / Arco / iView) filter options while typing.
@@ -948,7 +994,7 @@ class BrowserTools:
             # Long option lists (e.g. provinces) are virtualized: scroll the dropdown to reveal more.
             has_scroll_box = page.evaluate(
                 """() => {
-                  const items = document.querySelectorAll("[class*='phoenix-selectList__listItem'], [role='option'], .ant-select-item-option, .el-select-dropdown__item, .arco-select-option, .ivu-select-item, .ant-cascader-menu-item");
+                  const items = document.querySelectorAll("[class*='phoenix-selectList__listItem'], [role='option'], .ant-select-item-option, .el-select-dropdown__item, .arco-select-option, .ivu-select-item, .ant-cascader-menu-item, .atsx-select-dropdown-menu-item, .atsx-select-item-option, .ud__select__option, .ud__select-option");
                   for (const item of items) {
                     let box = item.parentElement;
                     while (box) {
@@ -1020,10 +1066,12 @@ class BrowserTools:
         page = self._session.page
         overlay_selector = (
             "[class*='phoenix-selectList'], .ant-select-dropdown, .el-select-dropdown, "
-            ".arco-select-popup, .ivu-select-dropdown, [role='listbox'], "
+            ".arco-select-popup, .ivu-select-dropdown, .atsx-select-dropdown, "
+            ".ud__select-dropdown, .ud__popover, [role='listbox'], "
             ".common-unmodeled-layer, .constant-main-selector-container, "
             ".phoenix-date-picker, .phoenix-month-picker, .phoenix-calendar, "
-            ".ant-picker-dropdown, .el-picker-panel, .arco-picker-container"
+            ".ant-picker-dropdown, .el-picker-panel, .arco-picker-container, "
+            ".atsx-picker-dropdown, .ud__picker-dropdown"
         )
         try:
             overlays = page.locator(overlay_selector)
@@ -1067,7 +1115,7 @@ class BrowserTools:
         page = self._session.page
         radios = locator.locator(
             ".phoenix-radio, .ant-radio-wrapper, .el-radio, .arco-radio, "
-            ".ivu-radio-wrapper, [role='radio'], label"
+            ".ivu-radio-wrapper, .atsx-radio-wrapper, .ud__radio, [role='radio'], label"
         )
         entries: list[tuple[str, Any]] = []
         seen: set[str] = set()
@@ -1559,23 +1607,38 @@ class BrowserTools:
             return []
         self._dismiss_custom_select_overlay(locator)
         select_root = locator.locator(
-            "xpath=ancestor::*["
+            "xpath=ancestor-or-self::*["
             "contains(concat(' ', normalize-space(@class), ' '), ' phoenix-select ') or "
             "contains(concat(' ', normalize-space(@class), ' '), ' ant-select ') or "
             "contains(concat(' ', normalize-space(@class), ' '), ' el-select ') or "
             "contains(concat(' ', normalize-space(@class), ' '), ' arco-select ') or "
-            "contains(concat(' ', normalize-space(@class), ' '), ' ivu-select ')"
+            "contains(concat(' ', normalize-space(@class), ' '), ' ivu-select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' ud__select ') or "
+            "contains(concat(' ', normalize-space(@class), ' '), ' atsx-select ')"
             "][1]"
         )
         target_root = select_root if select_root.count() > 0 else locator
         option_selector = (
             "[class*='phoenix-selectList__listItem'], [role='option'], "
             ".ant-select-item-option, .el-select-dropdown__item, "
-            ".arco-select-option, .ivu-select-item, .ant-cascader-menu-item"
+            ".arco-select-option, .ivu-select-item, .ant-cascader-menu-item, "
+            ".atsx-select-dropdown-menu-item, .atsx-select-item-option, "
+            ".ud__select__option, .ud__select-option, "
+            "[class*='atsx-select-dropdown'] li, [class*='atsx-select-dropdown'] [class*='item'], "
+            "[class*='ud__select'][class*='option'], [class*='ud__select'][class*='item'], "
+            "[class*='select-dropdown'] li, [class*='select-dropdown'] [class*='option'], "
+            "[class*='select-dropdown'] [class*='item'], [role='listbox'] li"
         )
         options: list[str] = []
         try:
-            target_root.click()
+            try:
+                target_root.scroll_into_view_if_needed(timeout=2000)
+            except PlaywrightError:
+                pass
+            try:
+                target_root.click(timeout=2500)
+            except PlaywrightError:
+                target_root.click(force=True, timeout=2500)
             # Poll briefly until dropdown list items appear (or abort early if date/region picker opened)
             for _ in range(6):
                 page.wait_for_timeout(60)
@@ -1748,14 +1811,30 @@ class BrowserTools:
                 payload = self._resolver.read_attachment_payload(
                     validated.attachment_ref
                 )
-                locator.set_input_files(payload)  # type: ignore[arg-type]
+                target_loc = locator
+                if target_loc.count() == 0:
+                    # React/Feishu dropzones frequently recreate <input type="file"> on re-render.
+                    fallback_inputs = self._session.page.locator("input[type='file']")
+                    if fallback_inputs.count() == 1:
+                        target_loc = fallback_inputs.first
+                target_loc.set_input_files(payload, timeout=5000)  # type: ignore[arg-type]
                 expected_filename = str(payload["name"])
-                # Local read-back of attached filename
-                attached_name: str = locator.evaluate(
-                    "el => (el.files && el.files.length > 0) ? el.files[0].name : ''"
-                )
+                # Local read-back of attached filename: short timeout because React uploaders
+                # (e.g. Feishu Hire / Beisen) often immediately unmount or clear input.value=''
+                # inside onChange right after launching the cloud upload.
+                attached_name = ""
                 try:
-                    self._session.page.wait_for_timeout(200)
+                    attached_name = str(
+                        target_loc.evaluate(
+                            "el => (el.files && el.files.length > 0) ? el.files[0].name : ''",
+                            timeout=1500,
+                        )
+                        or ""
+                    )
+                except PlaywrightError:
+                    attached_name = ""
+                try:
+                    self._session.page.wait_for_timeout(550)
                 except PlaywrightError:
                     pass
             except PlaywrightError as exc:
@@ -1765,7 +1844,28 @@ class BrowserTools:
                     retryable=True,
                 ) from exc
             obs = self._observer.observe()
-            if attached_name != expected_filename:
+            expected_stem = expected_filename.rsplit(".", 1)[0]
+            dom_confirmed = False
+            if attached_name == expected_filename:
+                dom_confirmed = True
+            else:
+                for el in obs.elements:
+                    if el.role == "file_input" and (
+                        el.uploaded_filename == expected_filename
+                        or (expected_stem and len(expected_stem) >= 3 and el.uploaded_filename and expected_stem in el.uploaded_filename)
+                    ):
+                        dom_confirmed = True
+                        break
+                if not dom_confirmed and expected_stem and len(expected_stem) >= 3:
+                    excerpt = obs.page_text_excerpt or ""
+                    if expected_filename in excerpt or expected_stem in excerpt:
+                        dom_confirmed = True
+                if not dom_confirmed and attached_name == "":
+                    # React uploader cleared input.value='' immediately upon onChange; check upload progress/pill markers.
+                    excerpt = obs.page_text_excerpt or ""
+                    if any(marker in excerpt for marker in ("重新上传", "上传成功", "上传中", "解析中", "已上传", "预览简历")):
+                        dom_confirmed = True
+            if not dom_confirmed:
                 raise VerificationFailedError(
                     f"Attachment read-back mismatch on '{element.label}'"
                 )

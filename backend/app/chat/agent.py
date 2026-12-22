@@ -569,6 +569,7 @@ class ChatToolKit:
         worker: Any,
         task_id: str | None = None,
         user_content: str = "",
+        recent_messages: list[dict[str, Any]] | None = None,
         site_experience: Any | None = None,
         career: Any | None = None,
         application_lists: Any | None = None,
@@ -593,6 +594,7 @@ class ChatToolKit:
         self._worker = worker
         self._task_id = task_id
         self._user_content = user_content
+        self._recent_messages: list[dict[str, Any]] = list(recent_messages or [])
         self._site_experience = site_experience
         self._career = career
         self._application_lists = application_lists
@@ -1605,10 +1607,62 @@ class ChatToolKit:
             safe = getattr(exc, "safe_message", "") or str(exc)
             return {"ok": False, "error": str(safe)[:300]}
 
+    def _has_conversational_intent(
+        self, hints: tuple[str, ...], negations: tuple[str, ...]
+    ) -> bool:
+        """Context-aware intent check: supports both direct requests and multi-turn confirmations like '确认'/'好的'."""
+        compact = compact_text(self._user_content)
+        if not compact:
+            return False
+        if any(n in compact for n in negations):
+            return False
+        if any(h in compact for h in hints):
+            return True
+        # Short affirmative reply ("确认"/"好"/"行"/"可以"/"ok"/"就这个") following a recent turn
+        # where the user/assistant already discussed opening or applying to this target.
+        affirm_exact = {
+            "确认",
+            "确定",
+            "好",
+            "好的",
+            "好哒",
+            "好呀",
+            "行",
+            "可以",
+            "可以的",
+            "是的",
+            "对",
+            "嗯",
+            "嗯嗯",
+            "开始",
+            "开始吧",
+            "来吧",
+            "上吧",
+            "开吧",
+            "投吧",
+            "就这个",
+            "就它",
+            "没问题",
+            "ok",
+            "yes",
+            "go",
+            "sure",
+        }
+        is_affirm = compact in affirm_exact or (
+            len(compact) <= 12
+            and any(compact.startswith(p) for p in ("确认", "确定", "好的", "可以", "就这个", "开始", "没问题"))
+        )
+        if is_affirm and self._recent_messages:
+            recent_blob = compact_text(
+                " ".join(str(m.get("content") or "") for m in self._recent_messages[-6:])
+            )
+            if any(h in recent_blob for h in hints):
+                return True
+        return False
+
     def _tool_open_career_website(self, args: dict[str, Any]) -> dict[str, Any]:
         if self._open_career_website_fn is None:
             return {"ok": False, "error": "当前环境未启用打开网页工具"}
-        compact = compact_text(self._user_content)
         neg_open = (
             "不要打开",
             "别打开",
@@ -1621,9 +1675,8 @@ class ChatToolKit:
             "别投",
             "暂不投",
             "放弃",
+            "算了",
         )
-        if any(n in compact for n in neg_open):
-            return {"ok": False, "error": "用户表示暂不打开或暂不投递，已取消操作。"}
         open_hints = (
             "打开",
             "帮我开",
@@ -1648,13 +1701,14 @@ class ChatToolKit:
             "申请",
             "报名",
             "新建任务",
+            "填表",
             "http://",
             "https://",
         )
-        if not any(h in compact for h in open_hints):
+        if not self._has_conversational_intent(open_hints, neg_open):
             return {
                 "ok": False,
-                "error": "用户当前消息没有明确要求打开外部招聘网站或投递该岗位；请先询问用户确认后再打开。",
+                "error": "用户尚未表达打开外部招聘网站或投递该岗位的意向；请先询问用户确认后再打开。",
             }
 
         job_id = str(args.get("job_id") or "").strip()
@@ -1675,14 +1729,32 @@ class ChatToolKit:
             except Exception:
                 pass
 
-        # Fall back to current task's company/title when user says "直接帮我打开它官网".
+        # Reverse-lookup employer from URL before ever falling back to current task's company
+        # (prevents an unrelated previous task like 24365's employer from polluting a new URL).
+        if url and not company_name:
+            try:
+                from backend.app.discovery.career_sites import lookup_company_by_url
+
+                matched_by_url = lookup_company_by_url(url)
+                if matched_by_url is not None:
+                    company_name = matched_by_url.company
+            except Exception:
+                pass
+
+        # Fall back to current task's company/title ONLY when no URL was supplied (user said "帮我打开它官网")
+        # or when the target URL shares the same host as the current task.
         if (not company_name or not title) and self._task_id:
             try:
+                from urllib.parse import urlsplit
+
                 task = self._store.get_task(self._task_id)
                 job = self._registry.get_job(task.job_ref)
-                if not company_name:
+                task_host = (urlsplit(task.allowed_origin).hostname or "").lower()
+                url_host = (urlsplit(url).hostname or "").lower() if url else ""
+                same_target = (not url_host) or (url_host == task_host)
+                if not company_name and same_target:
                     company_name = job.company_name
-                if not title:
+                if not title and same_target:
                     title = job.title
             except Exception:
                 pass
@@ -1710,7 +1782,6 @@ class ChatToolKit:
     def _tool_create_batch_application_list(self, args: dict[str, Any]) -> dict[str, Any]:
         if self._application_lists is None:
             return {"ok": False, "error": "当前环境未启用投递清单服务"}
-        compact = compact_text(self._user_content)
         batch_hints = (
             "加入清单",
             "投递清单",
@@ -1725,10 +1796,10 @@ class ChatToolKit:
             "直接投",
             "投这个",
         )
-        if not any(h in compact for h in batch_hints):
+        if not self._has_conversational_intent(batch_hints, ("不投", "不要投", "别投", "取消", "算了")):
             return {
                 "ok": False,
-                "error": "用户当前消息没有明确要求批量创建投递清单；请先展示岗位列表并询问用户确认。",
+                "error": "用户尚未确认创建投递清单；请先展示岗位列表并询问用户确认。",
             }
         raw_ids = args.get("job_ids")
         if not isinstance(raw_ids, list) or not raw_ids:
