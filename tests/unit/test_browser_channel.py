@@ -51,3 +51,41 @@ def test_browser_channel_config_validation() -> None:
         pass
     else:  # pragma: no cover - defensive assertion
         raise AssertionError("invalid browser_channel should be rejected")
+
+
+def test_frozen_build_ignores_user_cache_and_uses_system_browser(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """PyInstaller forces PLAYWRIGHT_BROWSERS_PATH='0'; never fall into empty .local-browsers."""
+    local_app = tmp_path / "localappdata"
+    (local_app / "ms-playwright" / "chromium-1259").mkdir(parents=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app))
+    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+    monkeypatch.delenv("APPLYAGENT_BROWSER_CHANNEL", raising=False)
+    monkeypatch.setattr(channel.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(channel, "_playwright_local_browsers_dir", lambda: None)
+    monkeypatch.setattr(channel, "system_browser_channel", lambda: "msedge")
+
+    assert channel.playwright_chromium_installed() is False
+    assert channel.resolve_browser_channel(AppConfig()) == "msedge"
+    assert channel.browser_channel_kwargs(AppConfig()) == {"channel": "msedge"}
+
+    # Explicit PLAYWRIGHT_BROWSERS_PATH (e.g. bundled resources/ms-playwright) still wins.
+    bundled = tmp_path / "bundled-ms-playwright"
+    (bundled / "chromium-1259").mkdir(parents=True)
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(bundled))
+    assert channel.playwright_chromium_installed() is True
+    assert channel.resolve_browser_channel(AppConfig()) is None
+
+
+def test_playwright_browsers_path_zero_ignores_user_cache(monkeypatch, tmp_path: Path) -> None:
+    local_app = tmp_path / "localappdata"
+    (local_app / "ms-playwright" / "chromium-1259").mkdir(parents=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app))
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")
+    monkeypatch.delenv("APPLYAGENT_BROWSER_CHANNEL", raising=False)
+    monkeypatch.setattr(channel, "_playwright_local_browsers_dir", lambda: None)
+    monkeypatch.setattr(channel, "system_browser_channel", lambda: "chrome")
+
+    assert channel.playwright_chromium_installed() is False
+    assert channel.resolve_browser_channel(AppConfig()) == "chrome"

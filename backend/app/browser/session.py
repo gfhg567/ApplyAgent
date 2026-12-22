@@ -20,6 +20,7 @@ from backend.app.browser.channel import (
     BROWSER_STEALTH_ARGS,
     browser_channel_kwargs,
     browser_launch_available,
+    system_browser_channel,
 )
 from backend.app.browser.guards import SUBMIT_GUARD_INIT_SCRIPT, strip_url_query
 from backend.app.browser.profiles import ensure_profile_dir
@@ -232,29 +233,41 @@ class BrowserSession:
             self._pw = sync_playwright().start()
             channel_kwargs = browser_channel_kwargs(self._config)
             profile_name = self._config.persistent_browser_profile
-            if profile_name is not None:
-                profile_dir = ensure_profile_dir(self._config, profile_name)
-                self._context = self._pw.chromium.launch_persistent_context(
-                    user_data_dir=str(profile_dir),
-                    headless=self._config.headless,
-                    slow_mo=self._config.slow_mo_ms,
-                    args=launch_args,
-                    accept_downloads=False,
-                    ignore_https_errors=False,
-                    **channel_kwargs,
-                )
-                self._browser = None
-            else:
-                self._browser = self._pw.chromium.launch(
-                    headless=self._config.headless,
-                    slow_mo=self._config.slow_mo_ms,
-                    args=launch_args,
-                    **channel_kwargs,
-                )
-                self._context = self._browser.new_context(
-                    accept_downloads=False,
-                    ignore_https_errors=False,
-                )
+
+            def _launch_with(ch_kwargs: dict[str, str]) -> None:
+                assert self._pw is not None
+                if profile_name is not None:
+                    profile_dir = ensure_profile_dir(self._config, profile_name)
+                    self._context = self._pw.chromium.launch_persistent_context(
+                        user_data_dir=str(profile_dir),
+                        headless=self._config.headless,
+                        slow_mo=self._config.slow_mo_ms,
+                        args=launch_args,
+                        accept_downloads=False,
+                        ignore_https_errors=False,
+                        **ch_kwargs,
+                    )
+                    self._browser = None
+                else:
+                    self._browser = self._pw.chromium.launch(
+                        headless=self._config.headless,
+                        slow_mo=self._config.slow_mo_ms,
+                        args=launch_args,
+                        **ch_kwargs,
+                    )
+                    self._context = self._browser.new_context(
+                        accept_downloads=False,
+                        ignore_https_errors=False,
+                    )
+
+            try:
+                _launch_with(channel_kwargs)
+            except Exception:
+                fallback = system_browser_channel() if not channel_kwargs else None
+                if not fallback:
+                    raise
+                _launch_with({"channel": fallback})
+            assert self._context is not None
             self._context.add_init_script(SUBMIT_GUARD_INIT_SCRIPT)
             self._context.route("**/*", self._route_guard)
             self._page = (

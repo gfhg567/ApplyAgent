@@ -721,11 +721,11 @@ def _collect_doc_via_browser(
     """
     from playwright.sync_api import sync_playwright
 
-    profile_dir = ensure_profile_dir(config.browser_profiles_dir, config.discovery_profile_name)
+    profile_dir = ensure_profile_dir(config, config.discovery_profile_name)
     launch_kwargs: dict[str, Any] = {
         "headless": config.discovery_browser_headless,
         "args": list(BROWSER_STEALTH_ARGS),
-        **browser_channel_kwargs(config.browser_channel),
+        **browser_channel_kwargs(config),
     }
     collected_rows: list[list[str]] = []
     collected_anchors: list[tuple[str, str, str]] = []

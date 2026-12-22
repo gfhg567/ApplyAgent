@@ -1038,6 +1038,16 @@ class TaskPoolWorker:
             self.last_worker_error = self._redaction.sanitize_text(
                 f"{type(exc).__name__}: {exc}"
             )
+            try:
+                import sys
+
+                print(
+                    f"[applyagent-worker] task {task.id} failed: {self.last_worker_error}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            except Exception:
+                pass
             fresh = self._store.get_task(task.id)
             if fresh.state == TaskState.RUNNING:
                 err_code = exc.code if isinstance(exc, ApplyAgentError) else "WORKER_EXECUTION_ERROR"

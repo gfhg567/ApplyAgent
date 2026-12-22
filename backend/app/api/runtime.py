@@ -254,6 +254,7 @@ class AppRuntime:
             "pending_task_count": self.worker.pending_task_count,
             "max_concurrent_tasks": self.worker.max_concurrent_tasks,
             "allow_explicit_loopback": self.allow_explicit_loopback,
+            "last_worker_error": self.worker.last_worker_error,
             "llm": {
                 key: llm_public.get(key)
                 for key in (

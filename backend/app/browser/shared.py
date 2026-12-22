@@ -26,7 +26,12 @@ from playwright.async_api import (
     async_playwright,
 )
 
-from backend.app.browser.channel import BROWSER_STEALTH_ARGS, browser_channel_kwargs
+from backend.app.browser.channel import (
+    BROWSER_STEALTH_ARGS,
+    browser_channel_kwargs,
+    browser_launch_available,
+    system_browser_channel,
+)
 from backend.app.browser.guards import SUBMIT_GUARD_INIT_SCRIPT, strip_url_query
 from backend.app.browser.profiles import ensure_profile_dir
 from backend.app.config import AppConfig
@@ -202,13 +207,14 @@ class SharedBrowserHost:
             args.extend(["--no-proxy-server", "--proxy-bypass-list=<-loopback>"])
         return args
 
-    async def _ensure_context_async(self) -> None:
-        if self._context is not None:
-            return
-        if self._pw is None:
-            self._pw = await async_playwright().start()
+    def _on_context_closed(self, *_args: Any) -> None:
+        self._context = None
+        self._browser = None
+        self._initial_pages = []
+
+    async def _launch_context_async(self, channel_kwargs: dict[str, str]) -> None:
+        assert self._pw is not None
         profile_name = self._config.persistent_browser_profile
-        channel_kwargs = browser_channel_kwargs(self._config)
         if profile_name is not None:
             profile_dir = ensure_profile_dir(self._config, profile_name)
             self._context = await self._pw.chromium.launch_persistent_context(
@@ -235,7 +241,29 @@ class SharedBrowserHost:
                 accept_downloads=False,
                 ignore_https_errors=False,
             )
+            self._initial_pages = []
+        self._context.on("close", self._on_context_closed)
         await self._context.add_init_script(SUBMIT_GUARD_INIT_SCRIPT)
+
+    async def _ensure_context_async(self) -> None:
+        if self._context is not None:
+            try:
+                _ = self._context.pages
+                return
+            except Exception:
+                await self._shutdown_context_async()
+        if self._pw is None:
+            self._pw = await async_playwright().start()
+        channel_kwargs = browser_channel_kwargs(self._config)
+        try:
+            await self._launch_context_async(channel_kwargs)
+        except Exception:
+            await self._shutdown_context_async()
+            fallback = system_browser_channel() if not channel_kwargs else None
+            if fallback:
+                await self._launch_context_async({"channel": fallback})
+            else:
+                raise
 
     async def _create_page_async(self, session: SharedBrowserSession) -> AsyncPage:
         await self._ensure_context_async()
@@ -249,7 +277,19 @@ class SharedBrowserHost:
             except Exception:
                 page = None
         if page is None:
-            page = await self._context.new_page()
+            try:
+                page = await self._context.new_page()
+            except PlaywrightError:
+                # User may have closed the shared browser window manually; relaunch once.
+                await self._shutdown_context_async()
+                await self._ensure_context_async()
+                assert self._context is not None
+                if self._initial_pages:
+                    candidate = self._initial_pages.pop(0)
+                    if not candidate.is_closed():
+                        page = candidate
+                if page is None:
+                    page = await self._context.new_page()
         await session._attach_page_async(page)
         return page
 
@@ -323,8 +363,14 @@ class SharedBrowserHost:
         except BrowserSessionError:
             raise
         except Exception as exc:
+            if not browser_launch_available(self._config):
+                raise BrowserSessionError(
+                    "未找到可用的本地浏览器：请先安装 Microsoft Edge 或 Google Chrome 后重试"
+                ) from exc
+            first_line = str(exc).splitlines()[0].strip()[:180] if str(exc) else ""
+            detail = f"{type(exc).__name__}: {first_line}" if first_line else type(exc).__name__
             raise BrowserSessionError(
-                f"Failed to start shared browser page: {type(exc).__name__}"
+                f"Failed to start shared browser page: {detail}"
             ) from exc
 
     async def _open_page_serialized(self, session: SharedBrowserSession) -> AsyncPage:

@@ -24,11 +24,29 @@ VALID_BROWSER_CHANNELS = ("msedge", "chrome")
 BROWSER_STEALTH_ARGS: tuple[str, ...] = ("--disable-blink-features=AutomationControlled",)
 
 
+def _playwright_local_browsers_dir() -> Path | None:
+    """Return Playwright's bundled `.local-browsers` directory used when PLAYWRIGHT_BROWSERS_PATH=0."""
+    try:
+        import inspect
+        import playwright
+
+        candidate = Path(inspect.getfile(playwright)).parent / "driver" / "package" / ".local-browsers"
+        return candidate if candidate.is_dir() else None
+    except Exception:
+        return None
+
+
 def playwright_browser_roots() -> list[Path]:
     env_path = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
     if env_path and env_path != "0":
         # Playwright treats this env var as the sole browser directory.
         return [Path(env_path)]
+    # PyInstaller / Nuitka builds: Playwright's PipeTransport automatically sets
+    # PLAYWRIGHT_BROWSERS_PATH="0" unless an explicit path was provided, so the driver
+    # ignores the user-level ms-playwright cache and only inspects `.local-browsers`.
+    if env_path == "0" or getattr(sys, "frozen", False):
+        bundled = _playwright_local_browsers_dir()
+        return [bundled] if bundled is not None else []
     if sys.platform == "win32":
         local = os.environ.get("LOCALAPPDATA")
         return [Path(local) / "ms-playwright"] if local else []
