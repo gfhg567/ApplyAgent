@@ -39,6 +39,8 @@ class SafeClickIntent(StrEnum):
     PREV_STEP = "prev_step"
     OPEN_DROPDOWN = "open_dropdown"
     ADD_ENTRY = "add_entry"
+    REMOVE_ENTRY = "remove_entry"
+    EXPAND_SECTION = "expand_section"
     SAVE_DRAFT = "save_draft"
     NAVIGATE_TAB = "navigate_tab"
     TOGGLE_CHECKBOX = "toggle_checkbox"
@@ -72,6 +74,8 @@ class ObservedElement(StrictModel):
     value_hash: str | None = None
     masked_preview: str | None = None
     uploaded_filename: str | None = None
+    # Sanitized short heading/section context (e.g. "教育经历", "家庭成员")
+    section_hint: str | None = None
     # Internal binding attributes (sanitized, never raw secrets)
     dom_uid: str
 
@@ -89,6 +93,9 @@ class PageObservation(StrictModel):
     page_fingerprint: str
     elements: list[ObservedElement] = Field(default_factory=list)
     form_errors: list[str] = Field(default_factory=list)
+    # Sanitized visible headings/text excerpt (never raw form values/PII) so the Agent can
+    # understand non-form pages (job descriptions, regional/school portals, login notices).
+    page_text_excerpt: str = ""
     observed_at: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
@@ -111,6 +118,7 @@ class FillArgs(StrictModel):
     observation_id: str = Field(min_length=1)
     element_id: str = Field(min_length=1)
     value_ref: str = Field(min_length=1)
+    option_label: str | None = Field(default=None, max_length=120)
 
 
 class SelectArgs(StrictModel):

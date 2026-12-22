@@ -22,11 +22,18 @@ export const queryKeys = {
   jobs: ['jobs', 'recent-100'] as const,
   resumes: ['resumes'] as const,
   profileFields: ['profile-fields'] as const,
+  profileAttachments: ['profile-attachments'] as const,
   applications: ['applications', 'recent-100'] as const,
   memoriesOverview: ['memories', 'overview-100'] as const,
   tasksOverview: ['tasks', 'overview-100'] as const,
+  humanInbox: ['human-inbox'] as const,
+  llmSettings: ['llm-settings'] as const,
+  authorizedSites: ['authorized-sites'] as const,
   tasksList: (state: string, cursor: string | null) =>
     ['tasks', 'list', state || 'all', cursor ?? 'first'] as const,
+  applicationLists: ['application-lists', 'list'] as const,
+  applicationList: (listId: string | null) =>
+    ['application-lists', 'detail', listId] as const,
 };
 
 export function useEnvironment() {
@@ -42,6 +49,23 @@ export function useHealth() {
     queryKey: queryKeys.health,
     queryFn: () => call((b) => b.health()),
     refetchInterval: 8000,
+  });
+}
+
+export function useLlmSettings(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.llmSettings,
+    queryFn: () => call((b) => b.getLlmSettings()),
+    enabled,
+    staleTime: 5000,
+  });
+}
+
+export function useAuthorizedSites(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.authorizedSites,
+    queryFn: () => call((b) => b.getAuthorizedSites()),
+    enabled,
   });
 }
 
@@ -69,6 +93,14 @@ export function useTasksList(state: string, cursor: string | null) {
   });
 }
 
+export function useHumanInbox() {
+  return useQuery({
+    queryKey: queryKeys.humanInbox,
+    queryFn: () => call((b) => b.getHumanInbox()),
+    refetchInterval: 4000,
+  });
+}
+
 export function useTask(taskId: string | null) {
   return useQuery({
     queryKey: ['task', taskId] as const,
@@ -85,6 +117,15 @@ export function useTaskRequests(taskId: string | null, status: 'pending' | 'reso
   });
 }
 
+export function useTaskChat(taskId: string | null) {
+  return useQuery({
+    queryKey: ['task-chat', taskId] as const,
+    queryFn: () => call((b) => b.getTaskChat(taskId as string)),
+    enabled: Boolean(taskId),
+    refetchInterval: 4000,
+  });
+}
+
 export function useTaskReview(taskId: string | null, enabled: boolean) {
   return useQuery({
     queryKey: ['task-review', taskId] as const,
@@ -93,7 +134,7 @@ export function useTaskReview(taskId: string | null, enabled: boolean) {
   });
 }
 
-export function useJobs() {
+function useJobs() {
   return useQuery({
     queryKey: queryKeys.jobs,
     queryFn: () => call((b) => b.listJobs({ limit: 100 })),
@@ -126,6 +167,13 @@ export function useProfileFields() {
   });
 }
 
+export function useProfileAttachments() {
+  return useQuery({
+    queryKey: queryKeys.profileAttachments,
+    queryFn: () => call((b) => b.listProfileAttachments()),
+  });
+}
+
 export function useApplications() {
   return useQuery({
     queryKey: queryKeys.applications,
@@ -153,6 +201,7 @@ export function useControlTaskMutation() {
       void qc.invalidateQueries({ queryKey: ['task-requests', vars.taskId] });
       void qc.invalidateQueries({ queryKey: ['task-review', vars.taskId] });
       void qc.invalidateQueries({ queryKey: ['tasks'] });
+      void qc.invalidateQueries({ queryKey: ['human-inbox'] });
       void qc.invalidateQueries({ queryKey: ['applications'] });
     },
   });
@@ -172,6 +221,7 @@ export function useTaskStreamAutoRefresh(taskId: string | null): TaskStreamSnaps
       void qc.invalidateQueries({ queryKey: ['task-requests', taskId] });
       void qc.invalidateQueries({ queryKey: ['task-review', taskId] });
       void qc.invalidateQueries({ queryKey: ['tasks'] });
+      void qc.invalidateQueries({ queryKey: ['human-inbox'] });
       void qc.invalidateQueries({ queryKey: ['applications'] });
     }, 120);
     return () => window.clearTimeout(timer);
@@ -239,6 +289,28 @@ export function useApplicationsList(params: { limit?: number; cursor?: string | 
   });
 }
 
+export function useApplicationLists() {
+  return useQuery({
+    queryKey: queryKeys.applicationLists,
+    queryFn: () => call((b) => b.listApplicationLists({ limit: 30 })),
+    refetchInterval: (query) =>
+      (query.state.data?.items ?? []).some((item) => item.status === 'running') ? 3000 : false,
+  });
+}
+
+export function useApplicationList(listId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.applicationList(listId),
+    queryFn: () => call((b) => b.getApplicationList(listId as string)),
+    enabled: Boolean(listId),
+    refetchInterval: (query) => (query.state.data?.status === 'running' ? 2500 : false),
+  });
+}
+
+export function invalidateApplicationListQueries(qc: QueryClient): void {
+  void qc.invalidateQueries({ queryKey: ['application-lists'] });
+}
+
 export function invalidateTaskQueries(qc: QueryClient, taskId?: string | null): void {
   if (taskId) {
     void qc.invalidateQueries({ queryKey: ['task', taskId] });
@@ -246,6 +318,7 @@ export function invalidateTaskQueries(qc: QueryClient, taskId?: string | null): 
     void qc.invalidateQueries({ queryKey: ['task-review', taskId] });
   }
   void qc.invalidateQueries({ queryKey: ['tasks'] });
+  void qc.invalidateQueries({ queryKey: ['human-inbox'] });
   void qc.invalidateQueries({ queryKey: ['applications'] });
 }
 
@@ -257,9 +330,28 @@ export function invalidateMemoryQueries(qc: QueryClient): void {
 export function invalidateResumeQueries(qc: QueryClient): void {
   void qc.invalidateQueries({ queryKey: ['resumes'] });
   void qc.invalidateQueries({ queryKey: ['profile-fields'] });
+  void qc.invalidateQueries({ queryKey: ['profile-attachments'] });
 }
 
 export function invalidateRegistryQueries(qc: QueryClient): void {
   void qc.invalidateQueries({ queryKey: ['companies'] });
   void qc.invalidateQueries({ queryKey: ['jobs'] });
+}
+
+// --- Job discovery (找工作) ---
+
+export function useDiscoverySources() {
+  return useQuery({
+    queryKey: ['discovery', 'sources'] as const,
+    queryFn: () => call((b) => b.listDiscoverySources()),
+    staleTime: 60000,
+  });
+}
+
+export function useDiscoveredJobs(limit = 50) {
+  return useQuery({
+    queryKey: ['discovery', 'jobs', limit] as const,
+    queryFn: () => call((b) => b.listDiscoveredJobs({ limit })),
+    staleTime: 3000,
+  });
 }

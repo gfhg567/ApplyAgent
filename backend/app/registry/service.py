@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 from backend.app.domain.exceptions import ApplyAgentError, PolicyDeniedError
 from backend.app.persistence.db import SQLiteDatabase
@@ -46,10 +46,42 @@ def normalize_apply_url(url: str, *, allow_loopback: bool = False) -> tuple[str,
         for k, v in parse_qsl(parsed.query, keep_blank_values=False)
         if k.lower() not in _TRACKING_PARAMS
     )
-    query_str = urlencode(kept_params)
     path = parsed.path or "/"
-    normalized = f"{origin}{path}" + (f"?{query_str}" if query_str else "")
+    # Beisen/Zhiye embedded shell URLs (/custom/xq?hideAll=true&jobAdId=...) render blank when
+    # opened directly; rewrite them to the official same-origin /form application page.
+    if host.endswith(".zhiye.com") and "/custom/xq" in path.lower():
+        job_ad_id = next(
+            (v.strip() for k, v in kept_params if k.lower() == "jobadid" and v.strip()),
+            "",
+        )
+        if job_ad_id:
+            path = "/form"
+            kept_params = [("fromPage", "job"), ("jobAdId", job_ad_id)]
+    query_str = urlencode(kept_params)
+    fragment = parsed.fragment
+    if fragment and any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in fragment):
+        raise PolicyDeniedError(
+            "URL fragment contains unsafe whitespace/control characters",
+            code="INVALID_URL",
+        )
+    hash_part = f"#{fragment}" if fragment else ""
+    normalized = f"{origin}{path}" + (f"?{query_str}" if query_str else "") + hash_part
     return origin, normalized
+
+
+def derive_application_key(apply_url: str, fallback_job_id: str) -> str:
+    """Derive the stable application key shared by task creation and application lists."""
+    parsed = urlsplit(apply_url)
+    qs = parse_qs(parsed.query)
+    if "draft_id" in qs and qs["draft_id"]:
+        return qs["draft_id"][0]
+    if "/forms/standard" in parsed.path:
+        return "std-default"
+    if "/forms/dynamic" in parsed.path:
+        return "dyn-default"
+    if "/forms/multistep" in parsed.path:
+        return "draft-default"
+    return fallback_job_id
 
 
 def build_canonical_job_key(
@@ -379,6 +411,20 @@ class CompanyRegistryService:
                     safe_message=f"Job '{job_id}' not found",
                 )
             return self._row_to_job(row)
+
+    def list_jobs_by_source_prefix(
+        self, prefix: str, *, limit: int = 50
+    ) -> list[JobRecord]:
+        """List jobs whose ``source`` starts with ``prefix`` (e.g. ``discovery:``)."""
+        lim = max(1, min(100, limit))
+        escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        with self._db.read_connection() as con:
+            rows = con.execute(
+                "SELECT * FROM jobs WHERE source LIKE ? ESCAPE '\\' "
+                "ORDER BY observed_at DESC, id DESC LIMIT ?;",
+                (f"{escaped}%", lim),
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
 
     def list_jobs(
         self,

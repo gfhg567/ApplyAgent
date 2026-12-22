@@ -9,7 +9,7 @@
 
 ## 2. 桌面运行方式（一条命令）
 ```powershell
-Set-Location D:\网申助手\ApplyAgent
+Set-Location <path-to-ApplyAgent>
 
 # 首次安装依赖（版本已锁定；如本机代理变量指向未运行的代理，仅在本窗口临时清空）
 # npm --prefix apps\desktop install

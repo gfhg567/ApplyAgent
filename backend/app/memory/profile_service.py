@@ -489,7 +489,11 @@ class ProfileService:
                 if r["value_vault_ref"]:
                     vault_refs.append(r["value_vault_ref"])
             con.execute(
-                "UPDATE profile_revisions SET status = 'deleted', value_plain = NULL, updated_at = ? WHERE field_id = ?;",
+                """
+                UPDATE profile_revisions
+                SET status = 'deleted', value_plain = '', value_vault_ref = NULL, updated_at = ?
+                WHERE field_id = ?;
+                """,
                 (now, fid),
             )
             con.execute(
@@ -499,6 +503,19 @@ class ProfileService:
         for ref in vault_refs:
             self._vault.delete_secret(ref)
         return True
+
+    def delete_entity(self, entity_key: str) -> int:
+        """Delete all profile fields belonging to one entity (for example a family member)."""
+        with self._db.read_connection() as con:
+            rows = con.execute(
+                "SELECT DISTINCT field_key FROM profile_fields WHERE entity_key = ?;",
+                (entity_key,),
+            ).fetchall()
+        deleted = 0
+        for row in rows:
+            if self.delete_field(row["field_key"], entity_key=entity_key):
+                deleted += 1
+        return deleted
 
     def get_resume_version(self, resume_version_id: str) -> dict[str, Any]:
         """Return sanitized resume version metadata and pending revisions (07_DB §7)."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 from typing import Any
 
 from backend.app.domain.models import SensitivityLevel
@@ -24,11 +25,13 @@ class RedactionGuard:
     def __init__(self) -> None:
         # Maps canary label -> raw value (kept strictly in local process memory)
         self._canaries: dict[str, str] = {}
+        self._lock = threading.RLock()
 
     def register_sensitive(self, label: str, raw_value: str) -> None:
         """Register a private/secret value that must never appear in plaintext outputs."""
         if raw_value:
-            self._canaries[label] = raw_value
+            with self._lock:
+                self._canaries[label] = raw_value
 
     def mask_value(self, raw_value: str, sensitivity: SensitivityLevel) -> str:
         """Return a safe preview without leaking private/secret values."""
@@ -45,10 +48,10 @@ class RedactionGuard:
     def sanitize_text(self, text: str) -> str:
         """Replace any registered sensitive value substring with a redaction marker."""
         sanitized = text
+        with self._lock:
+            items = sorted(self._canaries.items(), key=lambda kv: len(kv[1]), reverse=True)
         # Replace longest values first to avoid partial overlap leftovers
-        for _, secret in sorted(
-            self._canaries.items(), key=lambda kv: len(kv[1]), reverse=True
-        ):
+        for _, secret in items:
             if secret and secret in sanitized:
                 sanitized = sanitized.replace(secret, "[REDACTED]")
         return sanitized
@@ -68,7 +71,9 @@ class RedactionGuard:
     def find_leaks(self, text: str) -> list[str]:
         """Return labels of any registered sensitive values found in plaintext."""
         leaked: list[str] = []
-        for label, secret in self._canaries.items():
+        with self._lock:
+            items = list(self._canaries.items())
+        for label, secret in items:
             if secret and secret in text:
                 leaked.append(label)
         return leaked

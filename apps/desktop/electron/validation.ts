@@ -154,6 +154,8 @@ export function assertBytes(value: unknown, maxBytes: number): Uint8Array {
   return bytes;
 }
 
+export const LLM_MODES = ['off', 'local', 'cloud', 'hybrid'] as const;
+export const LLM_TARGETS = ['local', 'cloud'] as const;
 export const SENSITIVITY_LEVELS = ['public', 'private', 'secret'] as const;
 export const REMEMBER_SCOPES = ['task_only', 'job_scope', 'profile'] as const;
 export const FORM_TYPES = ['standard', 'dynamic', 'multistep'] as const;

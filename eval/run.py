@@ -29,7 +29,6 @@ from backend.app.config import AppConfig
 from backend.app.domain.exceptions import PolicyDeniedError, ReviewStaleError
 from backend.app.domain.models import (
     ClickArgs,
-    FillArgs,
     NavigateArgs,
     SafeClickIntent,
     SelectArgs,

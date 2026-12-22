@@ -111,6 +111,11 @@ class AskHumanAction(StrictModel):
     field_key: str = Field(min_length=1, max_length=120)
     reason_code: str = Field(min_length=1, max_length=80)
     question: str = Field(min_length=1, max_length=300)
+    # Optional human-friendly field title and an AI-drafted answer for open-ended questions.
+    # A draft is NEVER auto-filled or auto-submitted: it is stored on the human request for
+    # the user to review/edit/confirm in the human inbox before any value is written.
+    field_label: str = Field(default="", max_length=120)
+    suggested_answer: str = Field(default="", max_length=2000)
 
 
 class ReadyForReviewAction(StrictModel):
@@ -143,9 +148,20 @@ def parse_action_plan(raw: object) -> ActionPlan:
 
 def verify_ready_for_review(obs: PageObservation) -> tuple[bool, list[str]]:
     """Independent deterministic gate verifying a model's ready_for_review suggestion (A02)."""
+    from backend.app.browser.page_signals import application_field_elements
+    from backend.app.domain.models import PageKind
+
     reasons: list[str] = []
+    if obs.page_kind in (PageKind.LOGIN, PageKind.CAPTCHA):
+        reasons.append("Page is still a login or verification gate, not a completed form")
     if obs.form_errors:
         reasons.append(f"Unresolved form errors: {obs.form_errors}")
+    if obs.page_kind != PageKind.REVIEW_PAGE:
+        visible_fields = application_field_elements(obs)
+        if not visible_fields:
+            reasons.append(
+                "No visible application form fields found on page (not an application form)"
+            )
     for el in obs.elements:
         if not el.visible or el.disabled or el.is_submit_like:
             continue

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from backend.app.browser.page_signals import is_search_like_element
 from backend.app.browser.session import BrowserSession
 from backend.app.domain.models import PageKind, PageObservation
 from backend.app.persistence.repositories import (
@@ -60,6 +61,9 @@ class ReviewManager:
         fields_manifest: list[dict[str, Any]] = []
         for el in obs.elements:
             if el.role in ("button", "link") or el.is_submit_like:
+                continue
+            # Site-level search boxes are not application fields and must not pollute the review manifest.
+            if is_search_like_element(el):
                 continue
             fields_manifest.append(
                 {

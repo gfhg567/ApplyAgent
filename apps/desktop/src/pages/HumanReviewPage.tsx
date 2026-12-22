@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   App,
@@ -6,9 +6,10 @@ import {
   Checkbox,
   Empty,
   Input,
-  Radio,
+  Popconfirm,
   Select,
   Skeleton,
+  Space,
   Table,
   Tag,
 } from 'antd';
@@ -31,11 +32,11 @@ import {
   invalidateMemoryQueries,
   invalidateTaskQueries,
   jobHeadline,
+  useHumanInbox,
   useJobsMap,
   useTask,
   useTaskRequests,
   useTaskReview,
-  useTasksOverview,
 } from '../api/hooks';
 import { restartTaskStream, useTaskStream } from '../state/taskStreamStore';
 import { navigate } from '../state/route';
@@ -46,12 +47,7 @@ import {
   REMEMBER_SCOPE_LABELS,
   shortId,
 } from '../utils/format';
-
-const SCOPE_HINTS: Record<RememberScope, string> = {
-  task_only: '仅用于当前任务，不写入长期记忆。',
-  job_scope: '仅当前岗位（同一 job_ref）复用，不影响其他岗位。',
-  profile: '写入长期记忆/档案，后续任务会自动复用该字段。',
-};
+import { displayValue, fieldLabel } from '../utils/display';
 
 function text(value: unknown, fallback = '—'): string {
   if (typeof value === 'string') return value || fallback;
@@ -68,13 +64,20 @@ function RequestAnswerCard({
 }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
-  const [answer, setAnswer] = useState('');
-  const [scope, setScope] = useState<RememberScope>('task_only');
+  const [answer, setAnswer] = useState(request.suggested_answer ?? '');
+  const [onlyThisTask, setOnlyThisTask] = useState(false);
   const [sensitivity, setSensitivity] = useState<SensitivityLevel>('public');
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const attemptRef = useRef<IdempotencyAttempt | null>(null);
   const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    setAnswer(request.suggested_answer ?? '');
+    setOnlyThisTask(false);
+    setSensitivity('public');
+    setErrorText(null);
+  }, [request.request_id, request.suggested_answer]);
 
   const submit = async () => {
     const trimmed = answer.trim();
@@ -83,10 +86,11 @@ function RequestAnswerCard({
     setSubmitting(true);
     setErrorText(null);
     try {
+      const rememberScope: RememberScope = onlyThisTask ? 'task_only' : 'profile';
       const payload = {
         request_id: request.request_id,
         answer: trimmed,
-        remember_scope: scope,
+        remember_scope: rememberScope,
         sensitivity,
         expected_revision: task.revision,
       };
@@ -113,7 +117,7 @@ function RequestAnswerCard({
           expected_revision: res.data.revision,
         });
         if (startRes.ok) {
-          message.success('回答已提交，Agent 已继续执行');
+          message.success('回答已提交，任务已继续执行');
           restartTaskStream(task.task_id);
         } else {
           message.warning(
@@ -139,7 +143,7 @@ function RequestAnswerCard({
       <div className="ag-answer-head">
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="ag-answer-title">
-            {request.field_label || request.field_key}{' '}
+            {request.field_label || fieldLabel(request.field_key)}{' '}
             {request.required ? (
               <Tag bordered={false} color="warning" style={{ marginLeft: 4 }}>
                 必填
@@ -151,11 +155,24 @@ function RequestAnswerCard({
             )}
           </div>
           <div className="ag-answer-meta">
-            字段 {request.field_key} · 请求 {request.request_id} · 创建于{' '}
+            {request.field_label || fieldLabel(request.field_key)} · 创建于{' '}
             {formatDateTime(request.created_at)}
           </div>
+          {request.question && request.question !== request.field_label ? (
+            <div className="ag-answer-meta">{request.question}</div>
+          ) : null}
         </div>
       </div>
+
+      {request.suggested_answer ? (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="AI 已草拟参考答案"
+          description="请核对并按你的真实情况修改；只有点击「提交回答并继续」后才会填写到表单并记入 AI 记忆。"
+        />
+      ) : null}
 
       <div className="ag-field-block" style={{ marginBottom: 12 }}>
         <label htmlFor={`answer-${request.request_id}`}>回答内容</label>
@@ -163,7 +180,7 @@ function RequestAnswerCard({
           id={`answer-${request.request_id}`}
           value={answer}
           onChange={(event) => setAnswer(event.target.value)}
-          placeholder="请输入要填写到该字段的内容；Agent 填入后会强制回读验证"
+          placeholder="请输入要填写的内容；系统填写后会自动核对"
           autoSize={{ minRows: 2, maxRows: 5 }}
           maxLength={4000}
         />
@@ -171,33 +188,31 @@ function RequestAnswerCard({
 
       <div className="ag-inline-fields" style={{ marginBottom: 12 }}>
         <div className="ag-field-block">
-          <label>记忆保存范围（显式选择）</label>
-          <Radio.Group
-            value={scope}
-            onChange={(event) => setScope(event.target.value as RememberScope)}
-            optionType="button"
-            buttonStyle="solid"
-            size="small"
+          <label>自动记忆</label>
+          <div className="ag-hint">
+            这条回答会自动记入 AI 记忆，后续投递遇到同类问题会直接复用，可在「AI 记忆」里查看或修改。
+          </div>
+          <Checkbox
+            checked={onlyThisTask}
+            onChange={(event) => setOnlyThisTask(event.target.checked)}
+            style={{ marginTop: 6 }}
           >
-            <Radio.Button value="task_only">仅本次任务</Radio.Button>
-            <Radio.Button value="job_scope">仅当前岗位</Radio.Button>
-            <Radio.Button value="profile">长期保存</Radio.Button>
-          </Radio.Group>
-          <div className="ag-hint">{SCOPE_HINTS[scope]}</div>
+            仅用于本次投递，不要记住
+          </Checkbox>
         </div>
         <div className="ag-field-block" style={{ maxWidth: 230 }}>
-          <label>敏感级别</label>
+          <label>保存方式</label>
           <Select<SensitivityLevel>
             size="small"
             value={sensitivity}
             onChange={setSensitivity}
             options={[
-              { value: 'public', label: '普通（明文展示）' },
-              { value: 'private', label: '私密（加密保存并脱敏）' },
-              { value: 'secret', label: '机密（加密保存并脱敏）' },
+              { value: 'public', label: '普通（可以直接显示）' },
+              { value: 'private', label: '私密（加密保存，不显示）' },
+              { value: 'secret', label: '机密（加密保存，不显示）' },
             ]}
           />
-          <div className="ag-hint">私密/机密值进入加密私密库，页面仅显示脱敏占位。</div>
+          <div className="ag-hint">私密和机密内容会加密保存，页面不显示具体内容。</div>
         </div>
       </div>
 
@@ -213,6 +228,171 @@ function RequestAnswerCard({
           disabled={!answer.trim() || submitting}
         >
           提交回答并继续
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function playTakeoverTone(): void {
+  try {
+    const Ctor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return;
+    const ctx = new Ctor();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 880;
+    gain.gain.value = 0.05;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.18);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 400);
+  } catch {
+    // prompt tone is best-effort only
+  }
+}
+
+function TakeoverCard({ task, request }: { task: TaskDetail; request: HumanRequest }) {
+  const { message, modal } = App.useApp();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState<'continue' | 'open' | 'clear' | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+  const isCaptcha = request.kind === 'captcha';
+  const isPageTakeover = !isCaptcha && request.kind !== 'login';
+
+  useEffect(() => {
+    playTakeoverTone();
+  }, [request.request_id]);
+
+  const continueTakeover = async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    setBusy('continue');
+    setErrorText(null);
+    try {
+      const res = await getBridge().continueTakeover(task.task_id, {
+        expected_revision: task.revision,
+      });
+      if (!res.ok) {
+        const err = new ApiClientError(res.status, res.error);
+        if (res.error.code === 'VERSION_CONFLICT' || res.error.code === 'STATE_CONFLICT') {
+          message.warning(describeApiError(err));
+          invalidateTaskQueries(qc, task.task_id);
+        } else {
+          setErrorText(describeApiError(err));
+        }
+        return;
+      }
+      message.info(
+        isPageTakeover
+          ? '已请求重新检查页面；若尚未打开正确的申请表单页面，任务会继续保持等待'
+          : '已请求重新检查页面；若尚未完成登录/验证，任务会继续保持等待',
+      );
+      invalidateTaskQueries(qc, task.task_id);
+      restartTaskStream(task.task_id);
+    } catch (exc) {
+      setErrorText(describeApiError(exc));
+    } finally {
+      inFlightRef.current = false;
+      setBusy(null);
+    }
+  };
+
+  const openWindow = async () => {
+    setBusy('open');
+    setErrorText(null);
+    try {
+      const res = await getBridge().openTakeoverWindow(task.task_id);
+      if (!res.ok) {
+        setErrorText(describeApiError(new ApiClientError(res.status, res.error)));
+      } else {
+        message.info('已请求聚焦可见浏览器窗口；请在该窗口中由你本人完成操作');
+      }
+    } catch (exc) {
+      setErrorText(describeApiError(exc));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const clearSession = () => {
+    modal.confirm({
+      title: '清除当前站点登录会话',
+      content:
+        '将关闭该站点的自动登录会话并删除本机隔离浏览器 profile 中的登录状态；不会删除任务、简历或申请记录。之后需要重新登录。',
+      okText: '清除会话',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        setBusy('clear');
+        try {
+          const res = await getBridge().clearTakeoverSession();
+          if (!res.ok) {
+            message.error(describeApiError(new ApiClientError(res.status, res.error)));
+          } else {
+            message.success('已清除本机隔离的站点登录会话');
+          }
+        } catch (exc) {
+          message.error(describeApiError(exc));
+        } finally {
+          setBusy(null);
+        }
+      },
+    });
+  };
+
+  const description = isCaptcha
+    ? '页面需要你本人完成安全验证/验证码。请点击「打开/聚焦浏览器窗口」，在可见浏览器中亲手完成验证，然后回到这里点击「我已完成，请继续」。系统不会识别、读取、连接手机获取或保存验证码，也不会自动点击或提交。'
+    : isPageTakeover
+      ? '当前页面看起来是网站首页或职位搜索页，不是职位申请表单。请点击「打开/聚焦浏览器窗口」，在可见浏览器中打开该职位的申请表单页面，然后回到这里点击「我已完成，请继续」。'
+      : '需要你在浏览器登录窗口中用手机 App 扫码登录（推荐），或手动输入短信验证码/密码。请点击「打开/聚焦浏览器窗口」，由你本人完成后回到这里点击「我已完成，请继续」。系统不会读取、保存密码或验证码，也不会自动登录或绕过验证。';
+  const alertTitle = isCaptcha
+    ? '需要你本人完成安全验证'
+    : isPageTakeover
+      ? '需要你打开职位申请页面'
+      : '需要你本人完成网站登录';
+
+  return (
+    <div
+      className="ag-answer-card"
+      data-request-id={request.request_id}
+      data-takeover-kind={request.kind}
+    >
+      <Alert
+        type="warning"
+        showIcon
+        message={alertTitle}
+        description={description}
+        style={{ marginBottom: 12 }}
+      />
+      <div className="ag-answer-meta" style={{ marginBottom: 12 }}>
+        {request.field_label || fieldLabel(request.field_key)} · 创建于{' '}
+        {formatDateTime(request.created_at)}
+      </div>
+      {errorText ? (
+        <Alert type="error" showIcon message={errorText} style={{ marginBottom: 10 }} />
+      ) : null}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' }}>
+        <Button onClick={() => void openWindow()} loading={busy === 'open'} disabled={busy !== null}>
+          打开/聚焦浏览器窗口
+        </Button>
+        <Button onClick={clearSession} loading={busy === 'clear'} disabled={busy !== null}>
+          清除当前站点登录会话
+        </Button>
+        <Button
+          type="primary"
+          onClick={() => void continueTakeover()}
+          loading={busy === 'continue'}
+          disabled={busy !== null}
+        >
+          我已完成，请继续
         </Button>
       </div>
     </div>
@@ -239,8 +419,8 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
       <Alert
         type="warning"
         showIcon
-        message="审核快照已失效"
-        description="审核后页面、字段、档案或记忆发生了变化，当前快照不能再用于授权提交。请取消当前任务并重新创建投递以生成新的审核快照。"
+        message="提交前确认已失效"
+        description="确认之后页面、信息或档案发生了变化，当前确认不能再用于提交。请取消当前任务并重新创建投递，生成新的确认清单。"
       />
     );
   }
@@ -250,8 +430,8 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
       <Alert
         type="info"
         showIcon
-        message="该审核快照已获得授权"
-        description="系统正在等待执行单次提交并核验结果，请勿重复授权。若任务长时间停留在待审核，可在任务详情查看实时事件。"
+        message="已授权提交"
+        description="系统正在执行一次提交并核对结果，请勿重复授权。如果任务长时间停留在待审核，可在任务详情查看实时进度。"
       />
     );
   }
@@ -261,8 +441,8 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
       <Alert
         type="warning"
         showIcon
-        message="审核快照已过期"
-        description="超过有效期的审核快照无法授权提交。请取消当前任务并重新创建投递，重新生成审核清单。"
+        message="确认已过期"
+        description="确认清单已超过有效期，请取消当前任务并重新创建投递，重新核对确认清单。"
       />
     );
   }
@@ -272,8 +452,8 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
       <Alert
         type="info"
         showIcon
-        message={`当前审核快照状态：${review.status}`}
-        description="该快照不可再次授权提交；如需确认结果请使用任务核验入口。"
+        message="当前确认状态不可再次授权"
+        description="如需核对提交结果，请使用任务的只读核验入口。"
       />
     );
   }
@@ -296,7 +476,7 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
         const err = new ApiClientError(res.status, res.error);
         if (res.error.code === 'REVIEW_STALE') {
           setErrorText(
-            '审核快照已失效（页面、字段或记忆在审核后发生变化，或快照已过期）。请重新核对最新审核内容后再确认。',
+            '提交前确认已失效（页面、信息或档案在确认后发生变化，或确认已过期）。请重新核对最新内容后再确认。',
           );
           invalidateTaskQueries(qc, task.task_id);
         } else if (
@@ -330,7 +510,7 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
         showIcon
         style={{ marginBottom: 12 }}
         message="授权说明"
-        description="勾选并确认仅代表你同意提交当前审核版本。系统会重新回读页面并在核对一致后执行单次提交；若提交结果不确定，任务将进入待核验且不会自动重提。"
+        description="勾选并确认仅代表你同意提交当前确认版本。系统会再次核对页面内容，一致后只提交一次；如果无法确认提交结果，任务会进入待核验，不会自动重复提交。"
       />
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <Checkbox
@@ -340,6 +520,15 @@ function ApprovalControls({ task, review }: { task: TaskDetail; review: ReviewSn
         >
           我已核对以上申请信息，确认授权提交当前版本（提交后不可撤回）
         </Checkbox>
+        <Button
+          onClick={async () => {
+            const res = await getBridge().openTakeoverWindow(task.task_id);
+            if (res.ok) message.info('已将填写好的招聘网页提到前台，你可以直接查看或微调');
+            else message.error(describeApiError(new ApiClientError(res.status, res.error)));
+          }}
+        >
+          查看浏览器中的表单
+        </Button>
         <Button
           type="primary"
           onClick={() => void approve()}
@@ -373,7 +562,7 @@ function ReviewPanel({
     return (
       <div className="ag-panel">
         <div className="ag-panel-head">
-          <h2 className="ag-panel-title">审核清单（脱敏）</h2>
+          <h2 className="ag-panel-title">提交前确认清单</h2>
         </div>
         <div className="ag-panel-body">
           <Skeleton active paragraph={{ rows: 5 }} />
@@ -385,14 +574,14 @@ function ReviewPanel({
     return (
       <div className="ag-panel">
         <div className="ag-panel-head">
-          <h2 className="ag-panel-title">审核清单（脱敏）</h2>
+          <h2 className="ag-panel-title">提交前确认清单</h2>
         </div>
         <div className="ag-panel-body">
           <Alert
             type="warning"
             showIcon
-            message="无法读取审核快照"
-            description={error ? describeApiError(error) : '任务尚未生成审核快照，请刷新或查看任务详情。'}
+            message="无法读取确认清单"
+            description={error ? describeApiError(error) : '任务还没有生成确认清单，请刷新或查看任务详情。'}
           />
         </div>
       </div>
@@ -415,21 +604,18 @@ function ReviewPanel({
 
   const fieldColumns: TableProps<Record<string, unknown>>['columns'] = [
     {
-      title: '字段',
+      title: '信息项',
       key: 'label',
       width: '28%',
-      render: (_value, row) => (
-        <div>
-          <div className="ag-task-cell-title">{text(row.label, text(row.name))}</div>
-          <div className="ag-task-cell-id">{text(row.name)}</div>
-        </div>
-      ),
-    },
-    {
-      title: '控件',
-      dataIndex: 'role',
-      width: 96,
-      render: (value) => <Tag bordered={false}>{text(value)}</Tag>,
+      render: (_value, row) => {
+        const rawName = text(row.name, '');
+        const displayName = text(row.label, '') || fieldLabel(rawName);
+        return (
+          <div>
+            <div className="ag-task-cell-title">{displayName}</div>
+          </div>
+        );
+      },
     },
     {
       title: '必填',
@@ -445,7 +631,7 @@ function ReviewPanel({
         ),
     },
     {
-      title: '填写',
+      title: '填写状态',
       dataIndex: 'filled',
       width: 84,
       render: (value) =>
@@ -458,10 +644,10 @@ function ReviewPanel({
         ),
     },
     {
-      title: '脱敏回读',
+      title: '页面显示内容',
       key: 'masked_preview',
       render: (_value, row) => (
-        <span className="ag-mono">{text(row.masked_preview)}</span>
+        <span>{displayValue(text(row.masked_preview, ''))}</span>
       ),
     },
     {
@@ -479,14 +665,16 @@ function ReviewPanel({
 
   const statusColor =
     review.status === 'approved' ? 'success' : review.status === 'invalid' ? 'error' : 'geekblue';
+  const statusLabel =
+    review.status === 'pending' ? '待确认' : review.status === 'approved' ? '已授权' : review.status === 'invalid' ? '已失效' : review.status;
 
   return (
     <div className="ag-panel">
       <div className="ag-panel-head">
-        <h2 className="ag-panel-title">审核清单（脱敏）</h2>
+        <h2 className="ag-panel-title">提交前确认清单</h2>
         <span className="ag-panel-meta">
           <Tag bordered={false} color={statusColor} style={{ marginInlineEnd: 0 }}>
-            {review.status}
+            {statusLabel}
           </Tag>
         </span>
       </div>
@@ -499,39 +687,37 @@ function ReviewPanel({
           description={
             <span>
               页面路径 <span className="ag-mono">{urlPath || '—'}</span> · 目标域名{' '}
-              <span className="ag-mono">{review.target_origin}</span> · 审核版本{' '}
-              <span className="ag-mono">{review.review_id}</span> · 内容摘要{' '}
-              <span className="ag-mono">{shortId(review.digest, 18)}</span> · 过期时间{' '}
+              <span className="ag-mono">{review.target_origin}</span> · 确认有效期至{' '}
               {formatDateTime(review.expires_at)}
             </span>
           }
         />
 
-        <div className="ag-manifest-section-title">表单字段（{fields.length} 项）</div>
+        <div className="ag-manifest-section-title">需要填写的信息（{fields.length} 项）</div>
         <Table<Record<string, unknown>>
           size="small"
           rowKey={(_row, index) => String(index)}
           columns={fieldColumns}
           dataSource={fields}
           pagination={false}
-          locale={{ emptyText: '审核清单未包含字段信息' }}
+          locale={{ emptyText: '确认清单暂无信息' }}
         />
 
         {summaryItems.length > 0 ? (
           <>
-            <div className="ag-manifest-section-title">服务端回显摘要（{summaryItems.length} 项）</div>
+            <div className="ag-manifest-section-title">页面回显摘要（{summaryItems.length} 项）</div>
             <Table<Record<string, unknown>>
               size="small"
               rowKey={(_row, index) => `summary-${index}`}
               pagination={false}
               dataSource={summaryItems}
               columns={[
-                { title: '字段', dataIndex: 'field', render: (value) => text(value) },
+                { title: '信息项', dataIndex: 'field', render: (value) => fieldLabel(text(value)) },
                 {
-                  title: '脱敏回显',
+                  title: '页面显示内容',
                   key: 'masked_preview',
                   render: (_value, row) => (
-                    <span className="ag-mono">{text(row.masked_preview)}</span>
+                    <span>{displayValue(text(row.masked_preview, ''))}</span>
                   ),
                 },
               ]}
@@ -541,7 +727,7 @@ function ReviewPanel({
 
         {reviewAttachment ? (
           <>
-            <div className="ag-manifest-section-title">审核页附件文案</div>
+            <div className="ag-manifest-section-title">附件说明</div>
             <div className="ag-pre">{reviewAttachment}</div>
           </>
         ) : null}
@@ -563,7 +749,7 @@ function ReviewPanel({
         ) : null}
 
         <details className="ag-event-raw" style={{ marginTop: 12 }}>
-          <summary>查看原始脱敏清单 JSON</summary>
+          <summary>查看完整确认清单</summary>
           <pre className="ag-pre">{JSON.stringify(manifest, null, 2)}</pre>
         </details>
 
@@ -578,14 +764,14 @@ function ReviewPanel({
 function VerifyOnlyCard({ task }: { task: TaskDetail }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
-  const [submitting, setSubmitting] = useState(false);
+  const [busy, setBusy] = useState<'verify' | 'succeeded' | 'retry' | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const inFlightRef = useRef(false);
 
   const verify = async () => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
-    setSubmitting(true);
+    setBusy('verify');
     setErrorText(null);
     try {
       const res = await getBridge().verifyTask(task.task_id, {
@@ -601,14 +787,52 @@ function VerifyOnlyCard({ task }: { task: TaskDetail }) {
         }
         return;
       }
-      message.success('已触发只读核验（不会重复提交）');
+      message.success('正在浏览器中打开原岗位网页供你核对（不会重复提交）');
       invalidateTaskQueries(qc, task.task_id);
       restartTaskStream(task.task_id);
     } catch (exc) {
       setErrorText(describeApiError(exc));
     } finally {
       inFlightRef.current = false;
-      setSubmitting(false);
+      setBusy(null);
+    }
+  };
+
+  const resolveManually = async (outcome: 'succeeded' | 'failed', autoRetry = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    setBusy(outcome === 'succeeded' ? 'succeeded' : 'retry');
+    setErrorText(null);
+    try {
+      const res = await getBridge().verifyTask(task.task_id, {
+        expected_revision: task.revision,
+        manual_outcome: outcome,
+      });
+      if (!res.ok) {
+        setErrorText(describeApiError(new ApiClientError(res.status, res.error)));
+        invalidateTaskQueries(qc, task.task_id);
+        return;
+      }
+      if (outcome === 'failed' && autoRetry) {
+        const retryRes = await getBridge().retryTask(task.task_id, {
+          expected_revision: res.data.revision,
+        });
+        if (retryRes.ok) {
+          message.success('已解除待核验，正在重新打开网页自动填表');
+        } else {
+          message.info('已解除待核验并转为失败状态，请点击「重试任务」重新投递');
+        }
+      } else {
+        message.success('已确认投递成功并写入投递记录');
+      }
+      invalidateTaskQueries(qc, task.task_id);
+      void qc.invalidateQueries({ queryKey: ['applications'] });
+      restartTaskStream(task.task_id);
+    } catch (exc) {
+      setErrorText(describeApiError(exc));
+    } finally {
+      inFlightRef.current = false;
+      setBusy(null);
     }
   };
 
@@ -616,45 +840,107 @@ function VerifyOnlyCard({ task }: { task: TaskDetail }) {
     <div className="ag-panel">
       <div className="ag-panel-head">
         <h2 className="ag-panel-title">提交结果待核验</h2>
-        <span className="ag-panel-meta">不会自动重提</span>
+        <span className="ag-panel-meta">防止重复投递</span>
       </div>
       <div className="ag-panel-body">
         <Alert
           type="warning"
           showIcon
-          message="提交结果未知，系统已进入待核验状态"
-          description="提交过程中连接中断或响应丢失时，不能假设提交失败，也禁止自动再次提交。请先通过只读核验检查回执页或申请记录；核验只会读取页面状态，不会触发新的提交。"
+          message="之前已点击过提交，请核对官网状态后一键结束或重投"
+          description="为防止同一岗位被重复提交，系统在未识别到明确成功页时会停在这里。点「打开原岗位网页核对」看一眼官网状态，然后直接点下面任一按钮即可解除等待（也可以直接在右侧聊天告诉 AI「确认已投递」或「没投上，帮我重投」）。"
           style={{ marginBottom: 12 }}
         />
         {errorText ? (
           <Alert type="error" showIcon message={errorText} style={{ marginBottom: 12 }} />
         ) : null}
-        <Button type="primary" loading={submitting} disabled={submitting} onClick={() => void verify()}>
-          只读核验（不会重复提交）
-        </Button>
+        <Space wrap>
+          <Button
+            type="primary"
+            loading={busy === 'verify'}
+            disabled={busy !== null && busy !== 'verify'}
+            onClick={() => void verify()}
+          >
+            打开原岗位网页核对
+          </Button>
+          <Popconfirm
+            title="确认招聘网站上已收到这份申请？"
+            description="确认后将直接标记为「投递成功」并记入已投递记录。"
+            okText="确认已投递"
+            cancelText="取消"
+            onConfirm={() => void resolveManually('succeeded')}
+          >
+            <Button
+              loading={busy === 'succeeded'}
+              disabled={busy !== null && busy !== 'succeeded'}
+            >
+              我已确认投递成功
+            </Button>
+          </Popconfirm>
+          <Popconfirm
+            title="确认网站上未收到该申请并重新填表？"
+            description="将立即解除待核验锁定，并重新开始自动填表。"
+            okText="立即重新填表"
+            cancelText="取消"
+            onConfirm={() => void resolveManually('failed', true)}
+          >
+            <Button
+              danger
+              loading={busy === 'retry'}
+              disabled={busy !== null && busy !== 'retry'}
+            >
+              未投递，直接重新填表
+            </Button>
+          </Popconfirm>
+        </Space>
       </div>
     </div>
   );
+}
+
+function isManualTakeover(req: HumanRequest): boolean {
+  return req.kind === 'login' || req.kind === 'captcha' || req.interaction === 'manual';
+}
+
+function inboxRowHint(item: {
+  state: string;
+  pending_requests: HumanRequest[];
+}): string | null {
+  const pending = item.pending_requests;
+  if (pending.length > 0) {
+    if (pending.some(isManualTakeover)) {
+      return '需要你登录/安全验证/页面接管';
+    }
+    return `待补充 ${pending.length} 项信息`;
+  }
+  if (item.state === 'review') return '待核对确认清单';
+  if (item.state === 'verifying') return '提交结果待核验';
+  return null;
 }
 
 export function HumanReviewPage() {
   const qc = useQueryClient();
   const { message } = App.useApp();
   const { focusTaskId, setFocusTaskId } = useFocusTask();
-  const overview = useTasksOverview();
+  const inbox = useHumanInbox();
   const jobsMap = useJobsMap();
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const attentionTasks = useMemo(
-    () =>
-      (overview.data?.items ?? []).filter((t) =>
-        ['waiting_human', 'review', 'verifying'].includes(t.state),
-      ),
-    [overview.data],
-  );
+  const attentionTasks = inbox.data?.items ?? [];
+  const totalPendingRequests = inbox.data?.total_pending_requests ?? 0;
 
   useEffect(() => {
-    if (selectedId !== null || attentionTasks.length === 0) return;
+    if (attentionTasks.length === 0) return;
+    const focusedNeedsAttention = Boolean(focusTaskId) && attentionTasks.some(
+      (task) => task.task_id === focusTaskId,
+    );
+    // Follow the task the user came from (e.g. opened from 任务详情) whenever it needs attention.
+    if (focusedNeedsAttention && selectedId !== focusTaskId) {
+      setSelectedId(focusTaskId);
+      return;
+    }
+    const selectedStillNeedsAttention =
+      selectedId !== null && attentionTasks.some((task) => task.task_id === selectedId);
+    if (selectedStillNeedsAttention) return;
     const preferred =
       attentionTasks.find((task) => task.task_id === focusTaskId) ?? attentionTasks[0];
     setSelectedId(preferred.task_id);
@@ -705,23 +991,23 @@ export function HumanReviewPage() {
     invalidateTaskQueries(qc, task.task_id);
   };
 
-  const loadingOverview = overview.isLoading && !overview.data;
+  const loadingOverview = inbox.isLoading && !inbox.data;
 
   return (
     <>
       <PageHeader
         title="人工介入与投递审核"
-        subtitle="回答 Agent 无法确定的必填信息并显式选择记忆范围；提交前核对脱敏审核清单并明确授权。"
+        subtitle="回答系统无法确定的必填信息，并选择是否以后复用；提交前请核对确认清单并明确授权。"
         actions={
           <Button
             icon={<ReloadOutlined />}
             onClick={() => {
-              void overview.refetch();
+              void inbox.refetch();
               void selectedTaskQuery.refetch();
               void requestsQuery.refetch();
               if (reviewEnabled) void reviewQuery.refetch();
             }}
-            loading={overview.isFetching && !loadingOverview}
+            loading={inbox.isFetching && !loadingOverview}
           >
             刷新
           </Button>
@@ -753,7 +1039,10 @@ export function HumanReviewPage() {
           <div className="ag-panel ag-review-list">
             <div className="ag-panel-head">
               <h2 className="ag-panel-title">待处理任务</h2>
-              <span className="ag-panel-meta">{attentionTasks.length} 项</span>
+              <span className="ag-panel-meta">
+                {attentionTasks.length} 项
+                {totalPendingRequests > 0 ? ` · ${totalPendingRequests} 项请求待处理` : ''}
+              </span>
             </div>
             <div className="ag-panel-body flush">
               {attentionTasks.length === 0 ? (
@@ -764,6 +1053,7 @@ export function HumanReviewPage() {
                     const itemJob = jobsMap.get(item.job_ref);
                     const itemHeadline = jobHeadline(itemJob, item.job_ref);
                     const selected = item.task_id === selectedId;
+                    const hint = inboxRowHint(item);
                     return (
                       <button
                         key={item.task_id}
@@ -775,6 +1065,7 @@ export function HumanReviewPage() {
                           <div className="ag-list-title">{itemHeadline.title}</div>
                           <div className="ag-list-sub">
                             {itemHeadline.company} · {formatRelative(item.updated_at)}
+                            {hint ? ` · ${hint}` : ''}
                           </div>
                         </div>
                         <StateTag state={item.state} />
@@ -843,7 +1134,11 @@ export function HumanReviewPage() {
                 {task.state === 'waiting_human' ? (
                   <div className="ag-panel">
                     <div className="ag-panel-head">
-                      <h2 className="ag-panel-title">补充缺失信息</h2>
+                      <h2 className="ag-panel-title">
+                        {pendingRequests.some(isManualTakeover)
+                          ? '人工接管与登录验证'
+                          : '补充缺失信息'}
+                      </h2>
                       <span className="ag-panel-meta">
                         {pendingRequests.length} 项待回答 · 全部回答后自动继续执行
                       </span>
@@ -859,9 +1154,13 @@ export function HumanReviewPage() {
                           description="任务处于等待人工状态但当前没有待回答请求，可能状态刚刚发生变化，请点击右上角刷新。"
                         />
                       ) : (
-                        pendingRequests.map((req) => (
-                          <RequestAnswerCard key={req.request_id} task={task} request={req} />
-                        ))
+                        pendingRequests.map((req) =>
+                          isManualTakeover(req) ? (
+                            <TakeoverCard key={req.request_id} task={task} request={req} />
+                          ) : (
+                            <RequestAnswerCard key={req.request_id} task={task} request={req} />
+                          ),
+                        )
                       )}
 
                       {resolvedRequests.length > 0 ? (
@@ -871,12 +1170,12 @@ export function HumanReviewPage() {
                             <div className="ag-request-row" key={req.request_id}>
                               <div style={{ minWidth: 0, flex: 1 }}>
                                 <div className="ag-request-title">
-                                  {req.field_label || req.field_key}
+                                  {req.field_label || fieldLabel(req.field_key)}
                                 </div>
                                 <div className="ag-request-meta">
-                                  字段 {req.field_key} · 处理于 {formatDateTime(req.resolved_at)}
+                                  {req.field_label || fieldLabel(req.field_key)} · 处理于 {formatDateTime(req.resolved_at)}
                                   {req.remember_scope
-                                    ? ` · 记忆范围 ${
+                                    ? ` · 保存范围 ${
                                         REMEMBER_SCOPE_LABELS[req.remember_scope] ??
                                         req.remember_scope
                                       }`
@@ -884,7 +1183,7 @@ export function HumanReviewPage() {
                                 </div>
                               </div>
                               <Tag bordered={false} color="success" style={{ marginInlineEnd: 0 }}>
-                                已回答
+                                {isManualTakeover(req) ? '已确认' : '已回答'}
                               </Tag>
                             </div>
                           ))}
@@ -957,7 +1256,7 @@ export function HumanReviewPage() {
                         type="info"
                         showIcon
                         message="任务已重新排队，等待继续执行"
-                        description="确认资料已更新后开始执行；Agent 会重新感知页面并比对已填写字段。"
+                        description="确认资料已更新后开始执行；系统会重新查看页面并核对已填写内容。"
                         action={
                           <Button size="small" type="primary" onClick={() => void quickStart()}>
                             开始执行
@@ -976,12 +1275,12 @@ export function HumanReviewPage() {
                         showIcon
                         message={
                           task.state === 'running'
-                            ? 'Agent 正在执行，可在下方或右侧查看最近事件'
+                            ? '任务正在自动执行，可在下方或右侧查看执行进度'
                             : task.state === 'paused'
                               ? '任务已暂停，请前往任务详情继续执行或取消'
                               : '任务已取消，历史记录仍会保留'
                         }
-                        description="完整事件时间线与任务控制按钮位于任务详情。"
+                        description="完整执行记录与任务控制按钮位于任务详情。"
                       />
                     </div>
                   </div>
@@ -989,17 +1288,15 @@ export function HumanReviewPage() {
 
                 <div className="ag-panel">
                   <div className="ag-panel-head">
-                    <h2 className="ag-panel-title">最近事件</h2>
-                    <span className="ag-panel-meta">
-                      {stream.events.length} 条 · 游标 #{stream.lastEventId || '—'}
-                    </span>
+                    <h2 className="ag-panel-title">执行记录</h2>
+                    <span className="ag-panel-meta">{stream.events.length} 条</span>
                   </div>
                   <div className="ag-panel-body flush" style={{ padding: '4px 14px 8px' }}>
                     <TaskEventTimeline
                       events={stream.events.slice(-8)}
                       compact
                       autoScroll
-                      emptyText="暂无事件，连接建立后会显示任务进展"
+                      emptyText="暂无记录，连接建立后会显示任务进展"
                     />
                   </div>
                 </div>

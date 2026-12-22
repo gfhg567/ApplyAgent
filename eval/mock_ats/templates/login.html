@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>模拟登录 — 本地 Mock 站点</title>
+</head>
+<body data-page-kind="login">
+  <main>
+    <h1>请登录后继续（本地模拟站点）</h1>
+    <p>此页面仅用于本地测试登录人工接管，不包含任何真实账号信息。</p>
+    <form id="mock-login-form" onsubmit="return false;">
+      <div>
+        <label for="phone">手机号</label>
+        <input id="phone" name="phone" type="text" autocomplete="off" placeholder="请输入手机号" />
+      </div>
+      <div>
+        <label for="sms_code">短信验证码</label>
+        <input id="sms_code" name="sms_code" type="text" autocomplete="off" placeholder="请输入验证码（仅输入到本页面）" />
+      </div>
+      <div>
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" autocomplete="off" placeholder="请输入密码（仅输入到本页面）" />
+      </div>
+      <button id="mock-login-complete" type="button">模拟扫码登录（测试用）</button>
+    </form>
+    <p id="mock-login-hint">等待用户完成扫码登录…</p>
+  </main>
+  <script>
+    (function () {
+      var target = {{ next_url | tojson }};
+      var completeBtn = document.getElementById('mock-login-complete');
+      completeBtn.addEventListener('click', function () {
+        fetch('/api/mock/login/complete?kind=login', { method: 'POST' })
+          .then(function () { window.location.href = target; })
+          .catch(function () {});
+      });
+      // Simulate QR scan confirmation: once the server session is logged in, leave the login page.
+      setInterval(function () {
+        fetch('/api/mock/session/status')
+          .then(function (r) { return r.json(); })
+          .then(function (j) { if (j.logged_in) window.location.href = target; })
+          .catch(function () {});
+      }, 250);
+    })();
+  </script>
+</body>
+</html>

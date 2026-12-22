@@ -40,6 +40,7 @@ const artifactsDir = path.join(appDir, 'artifacts', 'screenshots');
 fs.mkdirSync(artifactsDir, { recursive: true });
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'applyagent-e2e-'));
 const runtimeInfoFile = path.join(tmpDir, 'runtime-info.json');
+const openExternalLogPath = path.join(tmpDir, 'open-external.log');
 const appDataDir = path.join(tmpDir, 'app-data');
 const pdfPath = path.join(tmpDir, 'gate-c-resume.pdf');
 
@@ -144,6 +145,31 @@ function countApplicationKey(html, key) {
   return html.split(`data-application-key="${key}"`).length - 1;
 }
 
+function httpPost(url) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const req = http.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'POST',
+      },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+      },
+    );
+    req.on('error', reject);
+    req.setTimeout(5000, () => req.destroy(new Error('mock ATS POST timeout')));
+    req.end();
+  });
+}
+
 function scanDirectoryForStrings(rootDir, needles) {
   const hits = [];
   const stack = [rootDir];
@@ -160,7 +186,13 @@ function scanDirectoryForStrings(rootDir, needles) {
       if (entry.isDirectory()) {
         stack.push(full);
       } else if (entry.isFile()) {
-        const text = fs.readFileSync(full, 'utf-8');
+        let text;
+        try {
+          text = fs.readFileSync(full, 'utf-8');
+        } catch {
+          // Transient SQLite WAL/SHM files may disappear while the audit scans app-data.
+          continue;
+        }
         for (const needle of needles) {
           if (text.includes(needle)) hits.push(`${path.relative(repoRoot, full)} :: ${needle}`);
         }
@@ -174,8 +206,30 @@ async function waitHeading(window, name, timeout = 15000) {
   await window.getByRole('heading', { name, level: 1 }).waitFor({ timeout });
 }
 
+const HUB_FOR_PAGE = {
+  workbench: 'workbench',
+  chat: 'workbench',
+  discovery: 'discovery',
+  'import-jobs': 'discovery',
+  companies: 'discovery',
+  tasks: 'tasks',
+  lists: 'tasks',
+  human: 'tasks',
+  applications: 'tasks',
+  resumes: 'resumes',
+  profile: 'resumes',
+  memories: 'resumes',
+  settings: 'settings',
+};
+
 async function navTo(window, key, heading) {
-  await window.locator(`[data-nav="${key}"]`).click();
+  const hub = HUB_FOR_PAGE[key] || key;
+  await window.locator(`[data-nav="${hub}"]`).click();
+  if (key !== hub) {
+    const tab = window.locator(`[data-hub-tab="${key}"]`);
+    await tab.waitFor({ timeout: 10000 });
+    await tab.click();
+  }
   await waitHeading(window, heading);
 }
 
@@ -187,6 +241,49 @@ async function pickResumeInDialog(window, dialog) {
     .first();
   await option.waitFor({ timeout: 10000 });
   await option.click();
+}
+
+async function waitForProfileSaveDone(window) {
+  await window.waitForFunction(
+    () => {
+      const btn = [...document.querySelectorAll('button')].find((b) =>
+        (b.textContent || '').replace(/\s+/g, '').includes('保存全部修改'),
+      );
+      if (!btn) return false;
+      return btn.disabled && !btn.classList.contains('ant-btn-loading');
+    },
+    null,
+    { timeout: 15000 },
+  );
+}
+
+async function pickMemoryName(window, modal, label) {
+  const input = modal.locator('#memory-new-key');
+  await input.click();
+  await input.fill(label);
+  await window.waitForFunction(
+    (target) => {
+      const dropdown = document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden)');
+      if (!dropdown) return false;
+      const options = [...dropdown.querySelectorAll('.ant-select-item-option')];
+      return options.length === 1 && options[0].textContent?.trim() === target;
+    },
+    label,
+    { timeout: 10000 },
+  );
+  await window
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+    .filter({ hasText: label })
+    .first()
+    .click();
+  await modal
+    .locator('.ant-select-selection-item')
+    .filter({ hasText: label })
+    .waitFor({ timeout: 10000 });
+  await window
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden)')
+    .waitFor({ state: 'hidden', timeout: 10000 })
+    .catch(() => {});
 }
 
 async function fillMultistepDemo(window, dialog, applyUrl) {
@@ -216,8 +313,12 @@ for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) {
 }
 env.APPLYAGENT_MOCK_ATS = '1';
 env.APPLYAGENT_APP_DATA_DIR = appDataDir;
+env.APPLYAGENT_USER_DATA_DIR = path.join(tmpDir, 'user-data');
 env.APPLYAGENT_RUNTIME_INFO_FILE = runtimeInfoFile;
+env.APPLYAGENT_OPEN_EXTERNAL_LOG = openExternalLogPath;
 env.APPLYAGENT_PYTHON = pythonExe;
+// Gate B: isolated persistent browser profile under temp app-data for takeover flow.
+env.APPLYAGENT_BROWSER_PROFILE = 'e2e-takeover';
 // Fault injection: Mock ATS persists this key's submission but drops the HTTP response.
 env.APPLYAGENT_MOCK_ATS_DROP_RESPONSE_KEYS = VERIFY_FAULT_KEY;
 
@@ -240,7 +341,9 @@ try {
   const mainLogs = [];
   const captureMainLog = (chunk) => {
     mainLogs.push(String(chunk));
-    if (mainLogs.length > 500) mainLogs.shift();
+    // Keep enough main-process output so the early redacted-token startup line survives
+    // the longer multi-task polling session for the leak audit below.
+    if (mainLogs.length > 3000) mainLogs.shift();
   };
   mainProc?.stdout?.on('data', captureMainLog);
   mainProc?.stderr?.on('data', captureMainLog);
@@ -258,7 +361,7 @@ try {
   await window.waitForFunction(
     () => {
       const el = document.querySelector('[data-testid="runtime-status"]');
-      return Boolean(el && el.textContent && el.textContent.includes('Worker 运行中'));
+      return Boolean(el && el.textContent && el.textContent.includes('自动执行服务运行中'));
     },
     null,
     { timeout: 45000 },
@@ -313,7 +416,54 @@ try {
   assert(security.fetchBlockedByCsp, 'renderer network fetch must be blocked by CSP connect-src none');
   assert(!security.bearerInDom, 'authorization header must not appear in renderer DOM');
   assert(
-    security.bridgeKeys.length === 33 && security.bridgeKeys.includes('startTaskEvents'),
+    security.bridgeKeys.length === 81 &&
+      security.bridgeKeys.includes('importDiscoveryDoc') &&
+      security.bridgeKeys.includes('importDiscoveryFile') &&
+      security.bridgeKeys.includes('aiReparseResume') &&
+      security.bridgeKeys.includes('onNotificationSelectTask') &&
+      security.bridgeKeys.includes('listBackups') &&
+      security.bridgeKeys.includes('createBackup') &&
+      security.bridgeKeys.includes('exportBackup') &&
+      security.bridgeKeys.includes('restoreBackup') &&
+      security.bridgeKeys.includes('exportDiagnostics') &&
+      security.bridgeKeys.includes('clearBrowserProfiles') &&
+      security.bridgeKeys.includes('matchCareerJob') &&
+      security.bridgeKeys.includes('optimizeResume') &&
+      security.bridgeKeys.includes('listCareerJobRecommendations') &&
+      security.bridgeKeys.includes('listDiscoverySources') &&
+      security.bridgeKeys.includes('searchDiscoveryJobs') &&
+      security.bridgeKeys.includes('listDiscoveredJobs') &&
+      security.bridgeKeys.includes('openExternalLink') &&
+      security.bridgeKeys.includes('sendVerificationCode') &&
+      security.bridgeKeys.includes('listApplicationLists') &&
+      security.bridgeKeys.includes('getApplicationList') &&
+      security.bridgeKeys.includes('createApplicationList') &&
+      security.bridgeKeys.includes('startApplicationList') &&
+      security.bridgeKeys.includes('pauseApplicationList') &&
+      security.bridgeKeys.includes('skipApplicationListItem') &&
+      security.bridgeKeys.includes('retryApplicationListItem') &&
+      security.bridgeKeys.includes('reorderApplicationListItems') &&
+      security.bridgeKeys.includes('getLlmSettings') &&
+      security.bridgeKeys.includes('updateLlmSettings') &&
+      security.bridgeKeys.includes('testLlmConnection') &&
+      security.bridgeKeys.includes('getAuthorizedSites') &&
+      security.bridgeKeys.includes('revokeAuthorizedSite') &&
+      security.bridgeKeys.includes('getTaskChat') &&
+      security.bridgeKeys.includes('submitVerificationCode') &&
+      security.bridgeKeys.includes('listChatConversations') &&
+      security.bridgeKeys.includes('getChatConversation') &&
+      security.bridgeKeys.includes('sendChatMessage') &&
+      security.bridgeKeys.includes('deleteChatConversation') &&
+      security.bridgeKeys.includes('upsertProfileField') &&
+      security.bridgeKeys.includes('uploadProfilePhoto') &&
+      security.bridgeKeys.includes('deleteProfileEntity') &&
+      security.bridgeKeys.includes('listProfileAttachments') &&
+      security.bridgeKeys.includes('uploadProfileAttachment') &&
+      security.bridgeKeys.includes('deleteProfileAttachment') &&
+      security.bridgeKeys.includes('startTaskEvents') &&
+      security.bridgeKeys.includes('continueTakeover') &&
+      security.bridgeKeys.includes('openTakeoverWindow') &&
+      security.bridgeKeys.includes('clearTakeoverSession'),
     `business whitelist bridge methods missing: ${security.bridgeKeys.length}`,
   );
   logStep('security checks', `bridge methods=${security.bridgeKeys.length}, CSP fetch blocked, no Node globals`);
@@ -531,27 +681,34 @@ try {
   // --- 1) Resume upload + confirm all pending fields through the GUI ---
   await navTo(window, 'resumes', '我的简历');
   await window.locator('[data-testid="resume-file-input"]').setInputFiles(pdfPath);
-  await window.getByText('解析结果与待确认字段').waitFor({ timeout: 25000 });
+  await window.getByText('简历识别结果').waitFor({ timeout: 25000 });
   const confirmAllBtn = window.getByRole('button', { name: /全部确认/ });
   await confirmAllBtn.waitFor({ timeout: 20000 });
   await assertNoCanary(window, 'resume upload page');
   await capture(window, 'gate-c-01-resume-pending.png');
   await confirmAllBtn.click();
-  await window.getByText('解析字段已全部确认').waitFor({ timeout: 30000 });
+  await window.getByText('该简历的识别信息已全部确认').waitFor({ timeout: 30000 });
   await assertNoCanary(window, 'resume confirmed page');
   logStep('resume uploaded and fields confirmed via GUI', 'synthetic PDF parsed; pending fields confirmed');
 
-  // --- 2) Profile page: masked values, stale-revision 409, normal edit ---
+  // --- 2) Profile page: inline direct edit, masked values, stale-revision 409 ---
   await navTo(window, 'profile', '个人档案');
-  await window.locator('.ant-table-row').filter({ hasText: 'preferred_city' }).waitFor({ timeout: 15000 });
+  const prefInput = window.locator('[data-field-key="preferred_city"] input');
+  await prefInput.waitFor({ timeout: 15000 });
   const profileText = await window.locator('.ag-center-scroll').innerText();
-  assert(profileText.includes('[SENSITIVE_MASKED]'), 'private/secret profile fields must be masked');
+  assert(profileText.includes('已加密保存'), 'private/secret profile fields must be hidden');
+  await window
+    .locator('[data-testid="profile-education-section"] [data-entry-key="edu_1"]')
+    .waitFor({ timeout: 10000 });
+  await window
+    .locator('[data-testid="profile-education-section"] [data-entry-key="edu_2"]')
+    .waitFor({ timeout: 10000 });
+  const edu1School = await window
+    .locator('[data-entry-key="edu_1"] [data-entry-field="university"] input')
+    .inputValue();
+  assert(edu1School.includes('星海理工大学'), `resume education not parsed into profile: ${edu1School}`);
   await assertNoCanary(window, 'profile page');
 
-  const prefRow = window.locator('.ant-table-row').filter({ hasText: 'preferred_city' }).first();
-  await prefRow.getByRole('button', { name: /修订/ }).click();
-  const editModal = window.locator('.ant-modal-content');
-  await editModal.waitFor({ timeout: 10000 });
   const externalPatch = await window.evaluate(async () => {
     const fields = await window.applyAgent.listProfileFields();
     if (!fields.ok) return { ok: false };
@@ -566,38 +723,194 @@ try {
   });
   assert(externalPatch.ok, `external profile update failed: ${JSON.stringify(externalPatch)}`);
 
-  await editModal.locator('#profile-edit-value').fill('杭州');
-  await editModal.getByRole('button', { name: '保存修订' }).click();
-  await editModal.locator('.ant-alert-message', { hasText: '版本冲突' }).waitFor({ timeout: 10000 });
-  await editModal.getByRole('button', { name: /取\s*消/ }).click();
+  await prefInput.fill('杭州');
+  await window.getByRole('button', { name: /保存全部修改/ }).click();
+  await window.locator('.ant-alert-message', { hasText: '刚在别处被更新' }).waitFor({ timeout: 10000 });
   await window.waitForFunction(
     () => {
-      const rows = [...document.querySelectorAll('.ant-table-row')];
-      const target = rows.find((r) => r.textContent && r.textContent.includes('preferred_city'));
-      return Boolean(target && target.textContent.includes('上海'));
+      const input = document.querySelector('[data-field-key="preferred_city"] input');
+      return Boolean(input && input.value.includes('上海'));
     },
     null,
     { timeout: 10000 },
   );
   logStep('stale revision edit rejected with 409', 'concurrent value kept, UI showed VERSION_CONFLICT');
 
-  await window.locator('.ant-table-row').filter({ hasText: 'preferred_city' }).getByRole('button', { name: /修订/ }).click();
-  const editModal2 = window.locator('.ant-modal-content');
-  await editModal2.waitFor({ timeout: 10000 });
-  await editModal2.locator('#profile-edit-value').fill('深圳');
-  await editModal2.getByRole('button', { name: '保存修订' }).click();
+  await window.locator('[data-field-key="preferred_city"] input').fill('深圳');
+  await window.getByRole('button', { name: /保存全部修改/ }).click();
   await window.waitForFunction(
     () => {
-      const rows = [...document.querySelectorAll('.ant-table-row')];
-      const target = rows.find((r) => r.textContent && r.textContent.includes('preferred_city'));
-      return Boolean(target && target.textContent.includes('深圳'));
+      const input = document.querySelector('[data-field-key="preferred_city"] input');
+      return Boolean(input && input.value.includes('深圳'));
     },
     null,
     { timeout: 10000 },
   );
   await assertNoCanary(window, 'profile page after edit');
   await capture(window, 'gate-c-02-profile.png');
-  logStep('profile edit succeeded', 'preferred_city updated with optimistic lock');
+  logStep('profile edit succeeded', 'preferred_city updated inline with optimistic lock');
+
+  // Family members: add, batch-save with encrypted private fields, edit and delete
+  const familySection = window.locator('[data-testid="profile-family-section"]');
+  await familySection.waitFor({ timeout: 10000 });
+  await window.getByRole('button', { name: '添加家庭成员' }).click();
+  await familySection.locator('[data-family-field="family_relation"] input').fill('父亲');
+  await familySection.locator('[data-family-field="family_name"] input').fill('张建国');
+  await familySection.locator('[data-family-field="family_employer"] input').fill('某机械厂');
+  await familySection.locator('[data-family-field="family_phone"] input').fill('13800001234');
+  await window.getByRole('button', { name: /保存全部修改/ }).click();
+  await waitForProfileSaveDone(window);
+  await familySection.locator('[data-family-key="family_1"]').waitFor({ timeout: 10000 });
+  await window.waitForFunction(
+    () => {
+      const input = document.querySelector(
+        '[data-family-key="family_1"] [data-family-field="family_relation"] input',
+      );
+      return Boolean(input && input.value === '父亲');
+    },
+    null,
+    { timeout: 10000 },
+  );
+  const familyText = await familySection.innerText();
+  assert(familyText.includes('已加密保存'), 'family private fields must be masked in UI');
+  const familyStored = await window.evaluate(async () => {
+    const res = await window.applyAgent.listProfileFields();
+    if (!res.ok) return { ok: false };
+    const items = res.data.items.filter((item) => item.entity_key === 'family_1');
+    return {
+      ok: true,
+      count: items.length,
+      phoneMasked: items.find((item) => item.field_key === 'family_phone')?.masked_value,
+      nameMasked: items.find((item) => item.field_key === 'family_name')?.masked_value,
+      hasPlainPhone: JSON.stringify(res.data).includes('13800001234'),
+      hasPlainName: JSON.stringify(res.data).includes('张建国'),
+    };
+  });
+  assert(
+    familyStored.ok && familyStored.count === 4,
+    `family fields not saved: ${JSON.stringify(familyStored)}`,
+  );
+  assert(familyStored.phoneMasked === '[SENSITIVE_MASKED]', 'family phone must be masked');
+  assert(familyStored.nameMasked === '[SENSITIVE_MASKED]', 'family name must be masked');
+  assert(!familyStored.hasPlainPhone && !familyStored.hasPlainName, 'family plaintext leaked');
+  await assertNoCanary(window, 'profile family page');
+  await familySection.scrollIntoViewIfNeeded();
+  await capture(window, 'gate-c-02b-family.png');
+
+  await familySection
+    .locator('[data-family-key="family_1"] [data-family-field="family_employer"] input')
+    .fill('某机械集团');
+  await window.getByRole('button', { name: /保存全部修改/ }).click();
+  await waitForProfileSaveDone(window);
+  await window.waitForFunction(
+    () => {
+      const input = document.querySelector(
+        '[data-family-key="family_1"] [data-family-field="family_employer"] input',
+      );
+      return Boolean(input && input.value === '某机械集团');
+    },
+    null,
+    { timeout: 10000 },
+  );
+
+  await familySection
+    .locator('[data-family-key="family_1"]')
+    .getByRole('button', { name: /删\s*除/ })
+    .click();
+  await window.getByRole('button', { name: /保存全部修改/ }).click();
+  await waitForProfileSaveDone(window);
+  await window.waitForFunction(
+    () => !document.querySelector('[data-family-key="family_1"]'),
+    null,
+    { timeout: 10000 },
+  );
+  const familyDeleted = await window.evaluate(async () => {
+    const res = await window.applyAgent.listProfileFields();
+    if (!res.ok) return { ok: false };
+    const active = res.data.items.filter(
+      (item) => item.entity_key === 'family_1' && item.current_revision_id !== null,
+    );
+    return {
+      ok: true,
+      activeCount: active.length,
+      hasPlain: JSON.stringify(res.data).includes('13800001234'),
+    };
+  });
+  assert(
+    familyDeleted.ok && familyDeleted.activeCount === 0,
+    `family member not deleted: ${JSON.stringify(familyDeleted)}`,
+  );
+  assert(!familyDeleted.hasPlain, 'deleted family plaintext leaked');
+  logStep('family member CRUD worked', 'added, encrypted save, edited and deleted via batch save');
+
+  // Other attachments: choose category, upload encrypted PDF, verify masked metadata, delete
+  const attachmentSection = window.locator('[data-testid="profile-attachments-section"]');
+  await attachmentSection.waitFor({ timeout: 10000 });
+  await attachmentSection.scrollIntoViewIfNeeded();
+  await attachmentSection.locator('.ant-select-selector').click();
+  const categoryOption = window
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+    .filter({ hasText: '成绩单' })
+    .first();
+  await categoryOption.waitFor({ timeout: 10000 });
+  await categoryOption.click();
+  await window.locator('[data-testid="profile-attachment-input"]').setInputFiles(pdfPath);
+  await attachmentSection.getByText('gate-c-resume.pdf').first().waitFor({ timeout: 15000 });
+  const attachmentInfo = await window.evaluate(async () => {
+    const res = await window.applyAgent.listProfileAttachments();
+    if (!res.ok) return { ok: false };
+    const item = res.data.items.find((entry) => entry.display_name === 'gate-c-resume.pdf');
+    return {
+      ok: true,
+      count: res.data.items.length,
+      id: item?.attachment_id ?? null,
+      mime: item?.mime ?? null,
+      category: item?.category ?? null,
+      size: item?.size_bytes ?? 0,
+      hasVaultRef: JSON.stringify(res.data).includes('vault:attachment:'),
+    };
+  });
+  assert(
+    attachmentInfo.ok &&
+      attachmentInfo.count >= 1 &&
+      attachmentInfo.id &&
+      attachmentInfo.mime === 'application/pdf' &&
+      attachmentInfo.category === 'transcript',
+    `profile attachment upload failed: ${JSON.stringify(attachmentInfo)}`,
+  );
+  assert(
+    attachmentInfo.size > 0 && !attachmentInfo.hasVaultRef,
+    'attachment metadata invalid or vault ref leaked',
+  );
+  const attachmentText = await attachmentSection.innerText();
+  assert(
+    attachmentText.includes('成绩单') && attachmentText.includes('已加密保存'),
+    `attachment row missing friendly meta: ${attachmentText.slice(0, 160)}`,
+  );
+  await capture(window, 'gate-c-02c-attachments.png');
+  await attachmentSection
+    .locator(`[data-attachment-id="${attachmentInfo.id}"]`)
+    .getByRole('button', { name: /删\s*除/ })
+    .click();
+  await window.getByRole('button', { name: '确认删除' }).click();
+  await window.waitForFunction(
+    (id) => !document.querySelector(`[data-attachment-id="${id}"]`),
+    attachmentInfo.id,
+    { timeout: 10000 },
+  );
+  const attachmentDeleted = await window.evaluate(async (id) => {
+    const res = await window.applyAgent.listProfileAttachments();
+    if (!res.ok) return { ok: false };
+    return { ok: true, missing: !res.data.items.some((entry) => entry.attachment_id === id) };
+  }, attachmentInfo.id);
+  assert(
+    attachmentDeleted.ok && attachmentDeleted.missing,
+    `attachment still listed after delete: ${JSON.stringify(attachmentDeleted)}`,
+  );
+  logStep(
+    'profile attachment CRUD worked',
+    'uploaded encrypted PDF as transcript, listed metadata without vault ref, deleted via GUI',
+  );
 
   // --- 3) First multistep task via GUI ---
   await navTo(window, 'tasks', '投递任务中心');
@@ -671,15 +984,16 @@ try {
     `unexpected pending request: ${cardText.slice(0, 120)}`,
   );
   await answerCard.locator('textarea').fill('2027-03-01');
-  await answerCard.getByText('长期保存', { exact: true }).click();
+  const answerText = await answerCard.innerText();
+  assert(answerText.includes('自动记入 AI 记忆'), 'answer card should explain automatic memory');
   await assertNoCanary(window, 'human answer page');
   await capture(window, 'gate-c-03-human-answer.png');
   await answerCard.getByRole('button', { name: '提交回答并继续' }).click();
-  await window.getByText('审核清单（脱敏）').waitFor({ timeout: 60000 });
+  await window.getByRole('heading', { name: '提交前确认清单' }).waitFor({ timeout: 60000 });
   await window.waitForFunction(
     () => {
       const text = document.body.innerText;
-      return text.includes('表单字段（') && text.includes('确认授权提交');
+      return text.includes('需要填写的信息（') && text.includes('确认授权提交');
     },
     null,
     { timeout: 20000 },
@@ -690,7 +1004,7 @@ try {
 
   // --- 6) Approve review -> submission verified succeeded ---
   const reviewText = await window.locator('.ag-center-scroll').innerText();
-  assert(reviewText.includes('审核清单（脱敏）'), 'review panel missing');
+  assert(reviewText.includes('提交前确认清单'), 'review panel missing');
   await window.getByText('我已核对以上申请信息').click();
   await window.getByRole('button', { name: '确认授权提交' }).click();
   await window.getByText('提交结果已核验成功', { exact: true }).waitFor({ timeout: 60000 });
@@ -707,6 +1021,120 @@ try {
   report.firstTaskFinal = firstFinal;
   assert(firstFinal && firstFinal.state === 'succeeded', `first task not succeeded: ${JSON.stringify(firstFinal)}`);
 
+  // --- 6b) Gate B: login takeover on local mock login-gated station ---
+  await navTo(window, 'tasks', '投递任务中心');
+  await window.getByRole('button', { name: '新建投递任务' }).first().click();
+  const takeoverDialog = window.locator('.ant-modal-content');
+  await takeoverDialog.waitFor({ timeout: 10000 });
+  await takeoverDialog.getByRole('button', { name: '标准表单' }).click();
+  const takeoverUrl = `${mockBase}/forms/standard?app_key=gate-b-takeover&require_login=1`;
+  await takeoverDialog.locator('#apply_url').fill(takeoverUrl);
+  await takeoverDialog.getByPlaceholder('例如：后端开发工程师').fill('登录接管验证岗位');
+  await pickResumeInDialog(window, takeoverDialog);
+  await takeoverDialog.getByRole('button', { name: '创建任务' }).click();
+  await window.waitForFunction(() => /^#\/tasks\/task-/.test(window.location.hash), null, {
+    timeout: 20000,
+  });
+  const takeoverTaskId = await window.evaluate(() => window.location.hash.split('/').pop());
+  assert(takeoverTaskId && takeoverTaskId.startsWith('task-'), `invalid takeover task id ${takeoverTaskId}`);
+  await window.getByRole('button', { name: '开始执行' }).click();
+  await window.getByText('待人工', { exact: true }).first().waitFor({ timeout: 60000 });
+
+  await navTo(window, 'human', '人工介入与投递审核');
+  const takeoverCard = window.locator('[data-takeover-kind="login"]').first();
+  await takeoverCard.waitFor({ timeout: 25000 });
+  const takeoverCardText = await takeoverCard.innerText();
+  assert(
+    takeoverCardText.includes('需要你本人完成网站登录') &&
+      takeoverCardText.includes('不会读取、保存密码或验证码'),
+    `takeover card copy missing: ${takeoverCardText.slice(0, 160)}`,
+  );
+  const initialReqId = await takeoverCard.getAttribute('data-request-id');
+  assert(initialReqId && initialReqId.startsWith('req-'), `invalid takeover request id ${initialReqId}`);
+  await assertNoCanary(window, 'login takeover banner');
+  await capture(window, 'gate-b-01-login-takeover.png');
+
+  // Open/focus browser window button via bridge-backed UI.
+  await takeoverCard.getByRole('button', { name: '打开/聚焦浏览器窗口' }).click();
+  await window.waitForTimeout(400);
+
+  // "我已完成" BEFORE the user logged in -> backend re-observes and keeps waiting_human
+  // with a brand-new pending login request (never advances blindly).
+  await takeoverCard.getByRole('button', { name: '我已完成，请继续' }).click();
+  let stillWaiting = null;
+  try {
+    await waitUntil(async () => {
+      const res = await window.evaluate(async (id) => {
+        const task = await window.applyAgent.getTask(id);
+        const reqs = await window.applyAgent.listTaskRequests(id, 'all');
+        const pending = reqs.ok ? reqs.data.items.filter((r) => r.status === 'pending') : [];
+        return task.ok
+          ? { state: task.data.state, pending }
+          : { state: 'error', pending: [] };
+      }, takeoverTaskId);
+      stillWaiting = res;
+      return (
+        res.state === 'waiting_human' &&
+        res.pending.length === 1 &&
+        res.pending[0].kind === 'login' &&
+        res.pending[0].request_id !== initialReqId
+      );
+    }, 25000, 'still waiting_human with new login request');
+  } catch (exc) {
+    report.takeover = { takeoverTaskId, initialReqId, stillWaiting };
+    throw exc;
+  }
+  assert(stillWaiting.state === 'waiting_human', 'premature continue must stay waiting_human');
+  await window.getByRole('button', { name: '刷新' }).click();
+  await window.waitForFunction(
+    (oldId) => {
+      const el = document.querySelector('[data-takeover-kind="login"]');
+      return Boolean(el && el.getAttribute('data-request-id') && el.getAttribute('data-request-id') !== oldId);
+    },
+    initialReqId,
+    { timeout: 20000 },
+  );
+
+  // Simulate the user completing QR login in the visible browser page, then click continue.
+  const grant = await httpPost(`${mockBase}/api/mock/session/grant?kind=login`);
+  assert(grant.status === 200, `mock grant failed: ${grant.status}`);
+  await window.waitForTimeout(900);
+  const refreshedCard = window.locator('[data-takeover-kind="login"]').first();
+  await refreshedCard.getByRole('button', { name: '我已完成，请继续' }).click();
+  let takeoverFinal = null;
+  await waitUntil(async () => {
+    takeoverFinal = await window.evaluate(async (id) => {
+      const task = await window.applyAgent.getTask(id);
+      return task.ok ? { state: task.data.state, revision: task.data.revision } : null;
+    }, takeoverTaskId);
+    return Boolean(takeoverFinal && takeoverFinal.state === 'review');
+  }, 45000, 'takeover task to reach review after login');
+  assert(takeoverFinal.state === 'review', `takeover task did not reach review: ${JSON.stringify(takeoverFinal)}`);
+  await assertNoCanary(window, 'login takeover resumed');
+  await capture(window, 'gate-b-02-login-resumed.png');
+  // Cancel the review task (no submission) so its browser session closes cleanly.
+  await window.evaluate(async (id) => {
+    const task = await window.applyAgent.getTask(id);
+    if (task.ok) await window.applyAgent.cancelTask(id, { expected_revision: task.data.revision });
+  }, takeoverTaskId);
+  await waitUntil(async () => {
+    const res = await window.evaluate(async (id) => {
+      const task = await window.applyAgent.getTask(id);
+      return task.ok ? task.data.state : 'error';
+    }, takeoverTaskId);
+    return res === 'cancelled';
+  }, 15000, 'takeover review task cancelled');
+  report.takeover = {
+    takeoverTaskId,
+    initialReqId,
+    afterPrematureContinue: stillWaiting,
+    finalState: takeoverFinal,
+  };
+  logStep(
+    'login takeover closed loop',
+    'premature continue stayed waiting_human -> mocked user login -> resumed to review (no submit)',
+  );
+
   // --- 7) Applications page ---
   await navTo(window, 'applications', '投递记录');
   await window.locator('.ant-tag', { hasText: '已核验成功' }).first().waitFor({ timeout: 20000 });
@@ -717,46 +1145,47 @@ try {
 
   // --- 8) Memories page: saved answer, FTS search, CRUD, conflict resolution ---
   await navTo(window, 'memories', 'AI 记忆');
-  await window.getByText('available_date').first().waitFor({ timeout: 15000 });
+  await window.getByText('可到岗时间').first().waitFor({ timeout: 15000 });
   const memText = await window.locator('.ag-center-scroll').innerText();
   assert(memText.includes('2027-03-01'), 'remembered human answer not visible in memories');
+  assert(!memText.includes('available_date'), 'raw memory key leaked to memories page');
   await assertNoCanary(window, 'memories page');
   await capture(window, 'gate-c-07-memories.png');
 
-  const searchInput = window.locator('.ag-center-scroll input[placeholder*="FTS5"]');
+  const searchInput = window.locator('.ag-center-scroll input[placeholder*="搜索已保存的内容"]');
   await searchInput.fill('2027-03-01');
   await searchInput.press('Enter');
   await window.getByText(/搜索「2027-03-01」命中/).first().waitFor({ timeout: 10000 });
-  await window.locator('.ant-table-row').filter({ hasText: 'available_date' }).waitFor({ timeout: 10000 });
+  await window.locator('.ant-table-row').filter({ hasText: '可到岗时间' }).waitFor({ timeout: 10000 });
   await searchInput.fill('');
   await window.waitForFunction(() => document.body.innerText.includes('第 1 页'), null, {
     timeout: 10000,
   });
-  logStep('FTS5 memory search worked', 'available_date memory found by value');
+  logStep('FTS5 memory search worked', '可到岗时间 memory found by value');
 
   // Create memory
-  await window.getByRole('button', { name: '新建记忆' }).click();
+  await window.getByRole('button', { name: '手动添加' }).click();
   const newMemModal = window.locator('.ant-modal-content');
   await newMemModal.waitFor({ timeout: 10000 });
-  await newMemModal.locator('#memory-new-key').fill('self_intro');
+  await pickMemoryName(window, newMemModal, '兴趣爱好');
   await newMemModal.locator('#memory-new-value').fill('熟悉分布式系统与高并发后端');
   await newMemModal.getByRole('button', { name: '保存记忆' }).click();
   await newMemModal.waitFor({ state: 'detached', timeout: 10000 });
-  const selfIntroRow = window.locator('.ant-table-row').filter({ hasText: 'self_intro' });
-  await selfIntroRow.waitFor({ timeout: 10000 });
+  const hobbyRow = window.locator('.ant-table-row').filter({ hasText: '兴趣爱好' });
+  await hobbyRow.waitFor({ timeout: 10000 });
 
   // Search (FTS) then clear
   await searchInput.fill('分布式');
   await searchInput.press('Enter');
   await window.getByText(/搜索「分布式」命中/).first().waitFor({ timeout: 10000 });
-  await window.locator('.ant-table-row').filter({ hasText: 'self_intro' }).waitFor({ timeout: 10000 });
+  await window.locator('.ant-table-row').filter({ hasText: '兴趣爱好' }).waitFor({ timeout: 10000 });
   await searchInput.fill('');
   await window.waitForFunction(() => document.body.innerText.includes('第 1 页'), null, {
     timeout: 10000,
   });
 
   // Edit memory
-  await window.locator('.ant-table-row').filter({ hasText: 'self_intro' }).getByRole('button', { name: /编\s*辑/ }).click();
+  await window.locator('.ant-table-row').filter({ hasText: '兴趣爱好' }).getByRole('button', { name: /编\s*辑/ }).click();
   const editMemModal = window.locator('.ant-modal-content');
   await editMemModal.waitFor({ timeout: 10000 });
   await editMemModal.locator('#memory-edit-value').fill('熟悉分布式系统与云原生后端');
@@ -764,32 +1193,32 @@ try {
   await editMemModal.waitFor({ state: 'detached', timeout: 10000 });
   await window
     .locator('.ant-table-row')
-    .filter({ hasText: 'self_intro' })
+    .filter({ hasText: '兴趣爱好' })
     .filter({ hasText: '云原生后端' })
     .waitFor({ timeout: 10000 });
 
   // Delete memory
-  await window.locator('.ant-table-row').filter({ hasText: 'self_intro' }).getByRole('button', { name: /删\s*除/ }).click();
+  await window.locator('.ant-table-row').filter({ hasText: '兴趣爱好' }).getByRole('button', { name: /删\s*除/ }).click();
   await window.getByRole('button', { name: '确认删除' }).click();
-  await window.waitForFunction(() => !document.body.innerText.includes('self_intro'), null, {
+  await window.waitForFunction(() => !document.body.innerText.includes('兴趣爱好'), null, {
     timeout: 10000,
   });
   logStep('memory CRUD worked via GUI', 'created, FTS-searched, edited and deleted');
 
   // Conflict creation + keep-old resolution
-  await window.getByRole('button', { name: '新建记忆' }).click();
+  await window.getByRole('button', { name: '手动添加' }).click();
   const conflictModal1 = window.locator('.ant-modal-content');
   await conflictModal1.waitFor({ timeout: 10000 });
-  await conflictModal1.locator('#memory-new-key').fill('preferred_city');
+  await pickMemoryName(window, conflictModal1, '意向城市');
   await conflictModal1.locator('#memory-new-value').fill('上海');
   await conflictModal1.getByRole('button', { name: '保存记忆' }).click();
   await conflictModal1.waitFor({ state: 'detached', timeout: 10000 });
-  await window.locator('.ant-table-row').filter({ hasText: 'preferred_city' }).first().waitFor({ timeout: 10000 });
+  await window.locator('.ant-table-row').filter({ hasText: '意向城市' }).first().waitFor({ timeout: 10000 });
 
-  await window.getByRole('button', { name: '新建记忆' }).click();
+  await window.getByRole('button', { name: '手动添加' }).click();
   const conflictModal2 = window.locator('.ant-modal-content');
   await conflictModal2.waitFor({ timeout: 10000 });
-  await conflictModal2.locator('#memory-new-key').fill('preferred_city');
+  await pickMemoryName(window, conflictModal2, '意向城市');
   await conflictModal2.locator('#memory-new-value').fill('北京');
   await conflictModal2.getByRole('button', { name: '保存记忆' }).click();
   await conflictModal2.waitFor({ state: 'detached', timeout: 10000 });
@@ -867,7 +1296,7 @@ try {
 
   // --- 9b) Stale review snapshot handling (memory mutation invalidates pending snapshot) ---
   await navTo(window, 'human', '人工介入与投递审核');
-  await window.getByText('审核清单（脱敏）').waitFor({ timeout: 20000 });
+  await window.getByRole('heading', { name: '提交前确认清单' }).waitFor({ timeout: 20000 });
   await window.getByRole('button', { name: '确认授权提交' }).waitFor({ timeout: 10000 });
   const probeCreated = await window.evaluate(async () => {
     const res = await window.applyAgent.createMemory({
@@ -882,7 +1311,7 @@ try {
   });
   assert(probeCreated, 'failed to create invalidation probe memory');
   await window.getByRole('button', { name: '刷新' }).click();
-  await window.getByText('审核快照已失效', { exact: true }).first().waitFor({ timeout: 15000 });
+  await window.getByText('提交前确认已失效', { exact: true }).first().waitFor({ timeout: 15000 });
   const approveBtnCount = await window.getByRole('button', { name: '确认授权提交' }).count();
   assert(approveBtnCount === 0, 'approve button must disappear when review snapshot is invalid');
   await capture(window, 'gate-c-10-stale-review.png');
@@ -996,6 +1425,96 @@ try {
   await window.getByText('算法工程师（校招）').first().waitFor({ timeout: 10000 });
   logStep('companies and jobs visible', 'imported company and job present in registry UI');
 
+  // --- 10b) Model settings page ---
+  await navTo(window, 'settings', '模型设置');
+  await window.locator('#llm-local-url').waitFor({ timeout: 10000 });
+  const localUrl = await window.locator('#llm-local-url').inputValue();
+  assert(
+    localUrl === 'http://127.0.0.1:11434/v1',
+    `unexpected local base url: ${localUrl}`,
+  );
+  await window.getByText('未配置 Key').first().waitFor({ timeout: 10000 });
+  await window.getByRole('button', { name: '保存设置' }).click();
+  await window.getByText('模型设置已保存').waitFor({ timeout: 10000 });
+  logStep('model settings page', 'local defaults loaded and saved through IPC whitelist');
+
+  // --- 10c) AI assistant page (empty history + model-not-configured guidance) ---
+  await navTo(window, 'chat', 'AI 助手');
+  await window
+    .getByRole('heading', { name: '你好，我是你的 AI 求职助手' })
+    .waitFor({ timeout: 10000 });
+  await window.getByText('AI 未启用').first().waitFor({ timeout: 10000 });
+  logStep('ai assistant page', 'chat page loads, chat history IPC works, model guidance shown');
+
+  // --- 10d) Career bridge calls + new Job Sheet Import page (飛书 / 本地表格导入) ---
+  const careerBridge = await window.evaluate(async () => {
+    const match = await window.applyAgent.matchCareerJob({
+      jd_text: '负责后端开发，要求本科及以上学历，熟悉 Python、SQL，工作地点深圳。',
+    });
+    const opt = await window.applyAgent.optimizeResume({});
+    const rec = await window.applyAgent.listCareerJobRecommendations({ limit: 5 });
+    return {
+      matchOk: match.ok,
+      score: match.ok ? match.data.score : null,
+      optOk: opt.ok,
+      recCount: rec.ok ? rec.data.items.length : null,
+    };
+  });
+  assert(
+    careerBridge.matchOk === true &&
+      careerBridge.optOk === true &&
+      typeof careerBridge.recCount === 'number' &&
+      careerBridge.recCount >= 1,
+    `career planning bridge failed: ${JSON.stringify(careerBridge)}`,
+  );
+  await navTo(window, 'import-jobs', '飞书文档 / 本地表格导入');
+  await window
+    .getByRole('button', { name: '解析在线岗位文档' })
+    .waitFor({ timeout: 10000 });
+  logStep(
+    'career bridge & job sheet import page',
+    'career bridge works and JobSheetImportPage renders via discovery hub tab',
+  );
+
+  // --- 10e) Job discovery (找工作) page: multi-source search + 查看 opens official link ---
+  await navTo(window, 'discovery', '找工作');
+  await window.getByText('本地模拟招聘站（免登录）').first().waitFor({ timeout: 10000 });
+  await window
+    .getByPlaceholder('搜索岗位或公司名，例如：后端 / 产品 / 星海科技')
+    .fill('后端');
+  await window.getByRole('button', { name: '搜索岗位' }).click();
+  const discCard = window.locator('.ag-disc-card').filter({ hasText: '后端开发工程师' }).first();
+  await discCard.waitFor({ timeout: 20000 });
+  const discCardText = await discCard.innerText();
+  assert(discCardText.includes('星海科技'), `discovery card missing company: ${discCardText}`);
+  assert(discCardText.includes('已收录'), `discovery card should be saved locally: ${discCardText}`);
+  await discCard.getByRole('button', { name: /查看/ }).click();
+  await waitUntil(() => {
+    try {
+      return fs
+        .readFileSync(openExternalLogPath, 'utf-8')
+        .includes(`${mockBase}/discovery/jobs/mock-backend`);
+    } catch {
+      return false;
+    }
+  }, 10000, 'openExternal log entry');
+  const openedLinks = fs.readFileSync(openExternalLogPath, 'utf-8');
+  assert(
+    openedLinks.includes(`${mockBase}/discovery/jobs/mock-backend`),
+    `unexpected external link: ${openedLinks}`,
+  );
+  await window.getByRole('tab', { name: /本地岗位库/ }).click();
+  await window
+    .getByRole('tabpanel')
+    .locator('.ag-disc-card')
+    .filter({ hasText: '后端开发工程师' })
+    .first()
+    .waitFor({ timeout: 10000 });
+  logStep(
+    'job discovery page',
+    'channels load, mock source search returns card, 查看 opens official link, saved library updated',
+  );
+
   // --- 11) Duplicate application guard through GUI ---
   await navTo(window, 'tasks', '投递任务中心');
   await window.getByRole('button', { name: '新建投递任务' }).first().click();
@@ -1033,12 +1552,14 @@ try {
   await window.getByText('待审核', { exact: true }).first().waitFor({ timeout: 60000 });
 
   await navTo(window, 'human', '人工介入与投递审核');
-  await window.getByText('审核清单（脱敏）').waitFor({ timeout: 20000 });
+  await window.getByRole('heading', { name: '提交前确认清单' }).waitFor({ timeout: 20000 });
   await window.getByText('我已核对以上申请信息').click();
   await window.getByRole('button', { name: '确认授权提交' }).click();
-  await window.waitForFunction(() => document.body.innerText.includes('提交结果待核验'), null, {
-    timeout: 60000,
-  });
+  await window.waitForFunction(
+    () => (document.querySelector('.ag-center-scroll')?.innerText || '').includes('提交结果待核验'),
+    null,
+    { timeout: 60000 },
+  );
   const verifyingState = await window.evaluate(async (id) => {
     const res = await window.applyAgent.getTask(id);
     return res.ok ? { state: res.data.state, revision: res.data.revision } : null;
@@ -1048,7 +1569,10 @@ try {
     `expected verifying state, got ${JSON.stringify(verifyingState)}`,
   );
   const humanTextWhileVerifying = await window.locator('.ag-center-scroll').innerText();
-  assert(humanTextWhileVerifying.includes('不会自动重提'), 'verifying panel must explain no auto resubmit');
+  assert(
+    humanTextWhileVerifying.includes('防止重复投递') || humanTextWhileVerifying.includes('不会自动重提'),
+    'verifying panel must explain no auto resubmit',
+  );
   const approveButtonsWhileVerifying = await window.getByRole('button', { name: '确认授权提交' }).count();
   assert(approveButtonsWhileVerifying === 0, 'approve/resubmit button must not exist in verifying state');
   await assertNoCanary(window, 'verifying page');
@@ -1076,7 +1600,7 @@ try {
     'state=verifying, approve button hidden, no auto resubmit, mock ATS persisted submission count=1',
   );
 
-  await window.getByRole('button', { name: '只读核验（不会重复提交）' }).click();
+  await window.getByRole('button', { name: '打开原岗位网页核对' }).click();
   await window.getByText('提交结果已核验成功', { exact: true }).waitFor({ timeout: 60000 });
   const finalVerify = await window.evaluate(async (id) => {
     const task = await window.applyAgent.getTask(id);
@@ -1156,6 +1680,8 @@ try {
   assert(layout.centerOverflowX === false, 'center workspace overflows horizontally');
   assert(layout.sidebarWidth >= 200, `sidebar width too small: ${layout.sidebarWidth}`);
   assert(layout.rightWidth >= 320, `right collaboration panel width too small: ${layout.rightWidth}`);
+  const rightDockText = await window.locator('.ag-right').innerText();
+  assert(rightDockText.includes('AI 助手'), 'always-on right AI dock missing');
 
   const unexpectedConsoleErrors = consoleErrors.filter((text) => !text.includes('127.0.0.1:9'));
   report.rendererConsoleErrors = unexpectedConsoleErrors;
@@ -1226,6 +1752,18 @@ try {
     'navigation/new-window boundary',
     'remote/file/anchor navigation stayed on app://applyagent/index.html; window count still 1',
   );
+
+  // --- Gate B: clear isolated browser profile/session through whitelisted bridge ---
+  const clearRes = await window.evaluate(() => window.applyAgent.clearTakeoverSession());
+  report.takeoverProfileClear = clearRes;
+  assert(clearRes && clearRes.ok === true, `clearTakeoverSession failed: ${JSON.stringify(clearRes)}`);
+  assert(
+    clearRes.data && clearRes.data.clear_queued === true && clearRes.data.profile === 'e2e-takeover',
+    `unexpected clearTakeoverSession payload: ${JSON.stringify(clearRes)}`,
+  );
+  const profilePath = path.join(appDataDir, 'browser-profiles', 'e2e-takeover');
+  await waitUntil(() => !fs.existsSync(profilePath), 10000, 'isolated browser profile cleared');
+  logStep('browser profile session cleared', 'isolated e2e-takeover profile removed via bridge');
 
   // --- Artifact / DOM / token zero-leak audit ---
   const rendererLeaks = scanDirectoryForStrings(path.join(appDir, 'dist'), [

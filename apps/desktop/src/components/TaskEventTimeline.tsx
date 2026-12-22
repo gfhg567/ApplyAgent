@@ -46,14 +46,11 @@ export function TaskEventTimeline({
             <div className="ag-event-body">
               <div className="ag-event-head">
                 <span className="ag-event-type">{eventLabel(frame.event)}</span>
-                <span className="ag-event-rev">
-                  #{frame.id} · r{frame.data.revision}
-                </span>
               </div>
               <div className="ag-event-summary">{describeEvent(frame)}</div>
               {!compact ? (
                 <details className="ag-event-raw">
-                  <summary>查看脱敏载荷</summary>
+                  <summary>查看详细信息</summary>
                   <pre>{JSON.stringify({ event: frame.event, ...frame.data }, null, 2)}</pre>
                 </details>
               ) : null}

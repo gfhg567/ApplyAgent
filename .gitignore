@@ -28,11 +28,15 @@ app-data/
 *.sqlite-shm
 *.db
 browser-profile/
+browser-profiles/
 raw_screenshots/
 screenshots/
 *.png
 *.jpg
 *.jpeg
+!docs/assets/*.png
+!docs/assets/*.jpg
+!docs/assets/*.jpeg
 
 # Eval transient reports
 eval/reports/*.jsonl
@@ -43,6 +47,8 @@ eval/reports/latest_*
 node_modules/
 dist-electron/
 apps/desktop/artifacts/
+apps/desktop/build/
+apps/desktop/release/
 
 # IDE & OS
 .vscode/

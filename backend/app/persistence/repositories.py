@@ -11,6 +11,7 @@ from typing import Any
 
 from backend.app.domain.exceptions import (
     ApplyAgentError,
+    ExecutionSlotBusyError,
     InvalidStateTransitionError,
     PolicyDeniedError,
     ReviewStaleError,
@@ -23,6 +24,7 @@ from backend.app.domain.state_machine import (
 )
 from backend.app.persistence.db import SQLiteDatabase
 from backend.app.policy.redaction import RedactionGuard
+from backend.app.tasks.scheduling import origin_serialization_key
 
 
 def _utc_now() -> datetime:
@@ -373,27 +375,20 @@ class TaskStore:
         lease_owner: str,
         expected_revision: int,
         lease_ttl_s: int = 120,
+        max_active_tasks: int | None = None,
+        serialize_public_origins: bool = False,
     ) -> TaskRecord:
-        """Atomically enforce single active execution slot and claim queued task (07_DB §5)."""
+        """Atomically claim a queued task, enforcing slot & per-origin concurrency limits.
+
+        Default (``max_active_tasks=None``) preserves the legacy single execution slot.
+        Pools pass their configured capacity and enable real-site per-origin serialization.
+        """
         now = _utc_now()
         lease_until = (now + timedelta(seconds=lease_ttl_s)).isoformat()
         now_iso = now.isoformat()
         active_states = tuple(s.value for s in ACTIVE_SLOT_STATES)
 
         with self._db.transaction(immediate=True) as con:
-            busy = con.execute(
-                """
-                SELECT id FROM tasks
-                WHERE state IN (?, ?) AND id != ?
-                  AND (lease_until IS NULL OR lease_until > ?);
-                """,
-                (active_states[0], active_states[1], task_id, now_iso),
-            ).fetchone()
-            if busy is not None:
-                raise InvalidStateTransitionError(
-                    "Another task currently holds the single execution slot"
-                )
-
             row = con.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone()
             if row is None:
                 raise ApplyAgentError(
@@ -406,6 +401,33 @@ class TaskStore:
                     f"Expected revision {expected_revision}, got {current.revision}"
                 )
             assert_valid_transition(current.state, TaskState.RUNNING)
+
+            active_rows = con.execute(
+                """
+                SELECT id, allowed_origin FROM tasks
+                WHERE state IN (?, ?) AND id != ?
+                  AND (lease_until IS NULL OR lease_until > ?);
+                """,
+                (active_states[0], active_states[1], task_id, now_iso),
+            ).fetchall()
+            if max_active_tasks is None:
+                if active_rows:
+                    raise InvalidStateTransitionError(
+                        "Another task currently holds the single execution slot"
+                    )
+            else:
+                if len(active_rows) >= max_active_tasks:
+                    raise ExecutionSlotBusyError(
+                        f"Task pool concurrency limit reached ({max_active_tasks})"
+                    )
+                if serialize_public_origins:
+                    my_key = origin_serialization_key(current.allowed_origin)
+                    if my_key is not None:
+                        for active in active_rows:
+                            if origin_serialization_key(active["allowed_origin"]) == my_key:
+                                raise ExecutionSlotBusyError(
+                                    "Another task is already active for this site"
+                                )
 
             cur = con.execute(
                 """
@@ -1448,3 +1470,409 @@ class TaskStore:
                 (task_id,),
             ).fetchone()
             return int(row["max_id"]) if row else 0
+
+    def requeue_cancelled_task(
+        self,
+        task_id: str,
+        *,
+        expected_revision: int,
+    ) -> TaskRecord:
+        """Re-queue a user-cancelled/skipped task (list item retry).
+
+        The classic task control state machine keeps ``cancelled`` terminal; this narrowly
+        scoped path exists only for explicit retry of a skipped list item and still enforces
+        optimistic locking and emits the standard state-change event.
+        """
+        now_iso = _iso_now()
+        with self._db.transaction(immediate=True) as con:
+            row = con.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone()
+            if row is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message=f"Task '{task_id}' not found",
+                )
+            current = TaskRecord.from_row(row)
+            if current.revision != expected_revision:
+                raise RevisionConflictError(
+                    f"Expected revision {expected_revision}, got {current.revision}"
+                )
+            if current.state != TaskState.CANCELLED:
+                raise InvalidStateTransitionError(
+                    f"Cannot re-queue cancelled task in state '{current.state.value}'"
+                )
+            cur = con.execute(
+                """
+                UPDATE tasks
+                SET state = ?, revision = revision + 1, lease_owner = NULL,
+                    lease_until = NULL, control_request = NULL, error_code = NULL,
+                    updated_at = ?
+                WHERE id = ? AND revision = ?;
+                """,
+                (TaskState.QUEUED.value, now_iso, task_id, expected_revision),
+            )
+            if cur.rowcount != 1:
+                raise RevisionConflictError("Concurrent revision update during requeue")
+            self._emit_event_in_tx(
+                con,
+                task_id=task_id,
+                event_type="task.state_changed",
+                payload={
+                    "from_state": current.state.value,
+                    "to_state": TaskState.QUEUED.value,
+                    "revision": expected_revision + 1,
+                    "error_code": None,
+                },
+                created_at=now_iso,
+            )
+            updated = con.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone()
+            return TaskRecord.from_row(updated)
+
+
+@dataclass(frozen=True)
+class ApplicationListRecord:
+    id: str
+    name: str
+    status: str
+    revision: int
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> ApplicationListRecord:
+        return cls(
+            id=row["id"],
+            name=row["name"],
+            status=row["status"],
+            revision=int(row["revision"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+
+@dataclass(frozen=True)
+class ApplicationListItemRecord:
+    id: str
+    list_id: str
+    position: int
+    apply_url: str
+    job_ref: str | None
+    task_id: str | None
+    resume_version_id: str | None
+    company_name: str
+    title: str
+    batch_name: str | None
+    external_id: str | None
+    state: str
+    error_code: str | None
+    error_message: str | None
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> ApplicationListItemRecord:
+        return cls(
+            id=row["id"],
+            list_id=row["list_id"],
+            position=int(row["position"]),
+            apply_url=row["apply_url"],
+            job_ref=row["job_ref"],
+            task_id=row["task_id"],
+            resume_version_id=row["resume_version_id"],
+            company_name=row["company_name"],
+            title=row["title"],
+            batch_name=row["batch_name"],
+            external_id=row["external_id"],
+            state=row["state"],
+            error_code=row["error_code"],
+            error_message=row["error_message"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+
+class ApplicationListStore:
+    """Transactional persistence for application lists and their ordered items."""
+
+    _LIST_STATUSES = ("draft", "running", "paused", "completed")
+
+    def __init__(self, db: SQLiteDatabase) -> None:
+        self._db = db
+
+    def create_list(
+        self,
+        *,
+        name: str,
+        items: list[dict[str, Any]],
+    ) -> tuple[ApplicationListRecord, list[ApplicationListItemRecord]]:
+        now = _iso_now()
+        list_id = f"alist-{uuid.uuid4().hex[:12]}"
+        with self._db.transaction(immediate=True) as con:
+            con.execute(
+                """
+                INSERT INTO application_lists (id, name, status, revision, created_at, updated_at)
+                VALUES (?, ?, 'draft', 0, ?, ?);
+                """,
+                (list_id, name, now, now),
+            )
+            created_items: list[ApplicationListItemRecord] = []
+            for index, payload in enumerate(items, start=1):
+                item_id = f"aitem-{uuid.uuid4().hex[:12]}"
+                con.execute(
+                    """
+                    INSERT INTO application_list_items (
+                        id, list_id, position, apply_url, job_ref, task_id,
+                        resume_version_id, company_name, title, batch_name, external_id,
+                        state, error_code, error_message, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        item_id,
+                        list_id,
+                        index,
+                        payload["apply_url"],
+                        payload.get("job_ref"),
+                        payload.get("task_id"),
+                        payload.get("resume_version_id"),
+                        payload["company_name"],
+                        payload["title"],
+                        payload.get("batch_name"),
+                        payload.get("external_id"),
+                        payload.get("state", "invalid"),
+                        payload.get("error_code"),
+                        payload.get("error_message"),
+                        now,
+                        now,
+                    ),
+                )
+                row = con.execute(
+                    "SELECT * FROM application_list_items WHERE id = ?;", (item_id,)
+                ).fetchone()
+                created_items.append(ApplicationListItemRecord.from_row(row))
+            list_row = con.execute(
+                "SELECT * FROM application_lists WHERE id = ?;", (list_id,)
+            ).fetchone()
+            return ApplicationListRecord.from_row(list_row), created_items
+
+    def append_items(
+        self,
+        list_id: str,
+        *,
+        expected_revision: int,
+        items: list[dict[str, Any]],
+    ) -> ApplicationListRecord:
+        """Append new items after existing positions and bump the list revision."""
+        now = _iso_now()
+        with self._db.transaction(immediate=True) as con:
+            row = con.execute(
+                "SELECT * FROM application_lists WHERE id = ?;", (list_id,)
+            ).fetchone()
+            if row is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message="投递清单不存在或已被删除",
+                )
+            current = ApplicationListRecord.from_row(row)
+            if current.revision != expected_revision:
+                raise RevisionConflictError(
+                    f"Expected revision {expected_revision}, got {current.revision}"
+                )
+            position_row = con.execute(
+                "SELECT COALESCE(MAX(position), 0) AS max_pos"
+                " FROM application_list_items WHERE list_id = ?;",
+                (list_id,),
+            ).fetchone()
+            next_position = int(position_row["max_pos"])
+            for payload in items:
+                next_position += 1
+                item_id = f"aitem-{uuid.uuid4().hex[:12]}"
+                con.execute(
+                    """
+                    INSERT INTO application_list_items (
+                        id, list_id, position, apply_url, job_ref, task_id,
+                        resume_version_id, company_name, title, batch_name, external_id,
+                        state, error_code, error_message, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        item_id,
+                        list_id,
+                        next_position,
+                        payload["apply_url"],
+                        payload.get("job_ref"),
+                        payload.get("task_id"),
+                        payload.get("resume_version_id"),
+                        payload["company_name"],
+                        payload["title"],
+                        payload.get("batch_name"),
+                        payload.get("external_id"),
+                        payload.get("state", "invalid"),
+                        payload.get("error_code"),
+                        payload.get("error_message"),
+                        now,
+                        now,
+                    ),
+                )
+            cur = con.execute(
+                """
+                UPDATE application_lists
+                SET revision = revision + 1, updated_at = ?
+                WHERE id = ? AND revision = ?;
+                """,
+                (now, list_id, expected_revision),
+            )
+            if cur.rowcount != 1:
+                raise RevisionConflictError("Concurrent revision update on application list")
+            updated = con.execute(
+                "SELECT * FROM application_lists WHERE id = ?;", (list_id,)
+            ).fetchone()
+            return ApplicationListRecord.from_row(updated)
+
+    def get_list(self, list_id: str) -> ApplicationListRecord:
+        with self._db.read_connection() as con:
+            row = con.execute(
+                "SELECT * FROM application_lists WHERE id = ?;", (list_id,)
+            ).fetchone()
+            if row is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message="投递清单不存在或已被删除",
+                )
+            return ApplicationListRecord.from_row(row)
+
+    def list_lists(self, *, limit: int = 30) -> list[ApplicationListRecord]:
+        lim = max(1, min(100, limit))
+        with self._db.read_connection() as con:
+            rows = con.execute(
+                """
+                SELECT * FROM application_lists
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?;
+                """,
+                (lim,),
+            ).fetchall()
+            return [ApplicationListRecord.from_row(r) for r in rows]
+
+    def list_items(self, list_id: str) -> list[ApplicationListItemRecord]:
+        with self._db.read_connection() as con:
+            rows = con.execute(
+                """
+                SELECT * FROM application_list_items
+                WHERE list_id = ?
+                ORDER BY position ASC, created_at ASC, id ASC;
+                """,
+                (list_id,),
+            ).fetchall()
+            return [ApplicationListItemRecord.from_row(r) for r in rows]
+
+    def get_item(self, list_id: str, item_id: str) -> ApplicationListItemRecord:
+        with self._db.read_connection() as con:
+            row = con.execute(
+                "SELECT * FROM application_list_items WHERE id = ? AND list_id = ?;",
+                (item_id, list_id),
+            ).fetchone()
+            if row is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message="投递条目不存在或不属于该清单",
+                )
+            return ApplicationListItemRecord.from_row(row)
+
+    def update_list(
+        self,
+        list_id: str,
+        *,
+        expected_revision: int,
+        status: str | None = None,
+    ) -> ApplicationListRecord:
+        """Bump revision (and optionally status) with optimistic locking."""
+        if status is not None and status not in self._LIST_STATUSES:
+            raise PolicyDeniedError(f"Invalid application list status: {status}")
+        now = _iso_now()
+        with self._db.transaction(immediate=True) as con:
+            row = con.execute(
+                "SELECT * FROM application_lists WHERE id = ?;", (list_id,)
+            ).fetchone()
+            if row is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message="投递清单不存在或已被删除",
+                )
+            current = ApplicationListRecord.from_row(row)
+            if current.revision != expected_revision:
+                raise RevisionConflictError(
+                    f"Expected revision {expected_revision}, got {current.revision}"
+                )
+            new_status = status if status is not None else current.status
+            cur = con.execute(
+                """
+                UPDATE application_lists
+                SET status = ?, revision = revision + 1, updated_at = ?
+                WHERE id = ? AND revision = ?;
+                """,
+                (new_status, now, list_id, expected_revision),
+            )
+            if cur.rowcount != 1:
+                raise RevisionConflictError("Concurrent revision update on application list")
+            updated = con.execute(
+                "SELECT * FROM application_lists WHERE id = ?;", (list_id,)
+            ).fetchone()
+            return ApplicationListRecord.from_row(updated)
+
+    def reorder_items(
+        self,
+        list_id: str,
+        *,
+        expected_revision: int,
+        item_ids: list[str],
+    ) -> ApplicationListRecord:
+        now = _iso_now()
+        with self._db.transaction(immediate=True) as con:
+            row = con.execute(
+                "SELECT * FROM application_lists WHERE id = ?;", (list_id,)
+            ).fetchone()
+            if row is None:
+                raise ApplyAgentError(
+                    code="RESOURCE_NOT_FOUND",
+                    safe_message="投递清单不存在或已被删除",
+                )
+            current = ApplicationListRecord.from_row(row)
+            if current.revision != expected_revision:
+                raise RevisionConflictError(
+                    f"Expected revision {expected_revision}, got {current.revision}"
+                )
+            existing_rows = con.execute(
+                "SELECT id FROM application_list_items WHERE list_id = ?;", (list_id,)
+            ).fetchall()
+            existing_ids = {r["id"] for r in existing_rows}
+            if (
+                len(item_ids) != len(existing_ids)
+                or len(set(item_ids)) != len(item_ids)
+                or set(item_ids) != existing_ids
+            ):
+                raise ApplyAgentError(
+                    code="INVALID_INPUT",
+                    safe_message="排序列表必须恰好包含清单中的全部条目，且不能重复",
+                )
+            for position, item_id in enumerate(item_ids, start=1):
+                con.execute(
+                    """
+                    UPDATE application_list_items
+                    SET position = ?, updated_at = ?
+                    WHERE id = ? AND list_id = ?;
+                    """,
+                    (position, now, item_id, list_id),
+                )
+            cur = con.execute(
+                """
+                UPDATE application_lists
+                SET revision = revision + 1, updated_at = ?
+                WHERE id = ? AND revision = ?;
+                """,
+                (now, list_id, expected_revision),
+            )
+            if cur.rowcount != 1:
+                raise RevisionConflictError("Concurrent revision update on application list")
+            updated = con.execute(
+                "SELECT * FROM application_lists WHERE id = ?;", (list_id,)
+            ).fetchone()
+            return ApplicationListRecord.from_row(updated)

@@ -10,6 +10,7 @@ import {
   jobHeadline,
   useApplications,
   useJobsMap,
+  useLlmSettings,
   useMemoriesOverview,
   useProfileFields,
   useResumes,
@@ -50,6 +51,7 @@ export function WorkbenchPage() {
   const resumesQuery = useResumes();
   const fieldsQuery = useProfileFields();
   const memoriesQuery = useMemoriesOverview();
+  const llmQuery = useLlmSettings();
 
   const tasks = tasksQuery.data?.items ?? [];
   const pendingTasks = tasks.filter((t) => taskAttentionReason(t.state) !== null);
@@ -66,6 +68,20 @@ export function WorkbenchPage() {
   ).length;
   const memories = memoriesQuery.data?.items ?? [];
   const applications = applicationsQuery.data?.items ?? [];
+  const llm = llmQuery.data;
+  const aiReady = Boolean(llm?.ready);
+  const aiReadyLabel =
+    llm?.mode === 'cloud'
+      ? `云端 API · ${llm.cloud_model}`
+      : llm?.mode === 'local'
+        ? `本地模型 · ${llm.local_model}`
+        : llm?.mode === 'hybrid'
+          ? llm.cloud_ready && llm.local_ready
+            ? `本地优先 + 云端兜底 · ${llm.cloud_model}`
+            : llm.cloud_ready
+              ? `云端 API · ${llm.cloud_model}`
+              : `本地模型 · ${llm.local_model}`
+          : '';
 
   const todayLabel = new Intl.DateTimeFormat('zh-CN', {
     year: 'numeric',
@@ -81,7 +97,7 @@ export function WorkbenchPage() {
       desc:
         resumes.length === 0
           ? '尚未上传 PDF 简历'
-          : `${resumes.length} 份简历版本 · ${pendingFieldCount} 个待确认字段`,
+          : `${resumes.length} 份简历 · ${pendingFieldCount} 项待确认信息`,
       link: 'resumes',
       linkText: '管理简历',
     },
@@ -90,20 +106,31 @@ export function WorkbenchPage() {
       done: confirmedFields > 0,
       desc:
         confirmedFields > 0
-          ? `已确认 ${confirmedFields} 个档案字段`
-          : '尚未确认任何档案字段，填表时会请求人工补充',
+          ? `已确认 ${confirmedFields} 项个人信息`
+          : '还没有确认个人信息，填表时会提示你补充',
       link: 'profile',
       linkText: '查看档案',
     },
     {
-      title: '积累 AI 记忆',
+      title: '保存常用信息',
       done: memories.length > 0,
       desc:
         memories.length > 0
-          ? `已保存 ${memories.length} 条持续记忆，可在后续任务中复用`
-          : '暂无记忆，人工补充时选择「长期保存」即可沉淀',
+          ? `已保存 ${memories.length} 条常用信息，可在后续任务中复用`
+          : '暂无保存的信息，投递中补充回答后会自动记住',
       link: 'memories',
-      linkText: '查看记忆',
+      linkText: '管理已保存信息',
+    },
+    {
+      title: '启用 AI 模型（推荐）',
+      done: aiReady,
+      desc: aiReady
+        ? `已就绪：${aiReadyLabel}`
+        : llmQuery.isLoading && !llm
+          ? '正在检查模型配置…'
+          : '尚未启用：开启后可自动识别任意网页字段、匹配下拉选项并草拟开放题',
+      link: 'settings',
+      linkText: aiReady ? '查看模型设置' : '去配置模型',
     },
   ];
 
@@ -129,6 +156,7 @@ export function WorkbenchPage() {
                 void resumesQuery.refetch();
                 void fieldsQuery.refetch();
                 void memoriesQuery.refetch();
+                void llmQuery.refetch();
               }}
               loading={tasksQuery.isFetching && !loadingTasks}
             >
@@ -181,7 +209,7 @@ export function WorkbenchPage() {
               <div className="ag-empty-inline">
                 当前没有需要你处理的事项。
                 <br />
-                创建任务后，Agent 的执行进度与人工介入请求会实时出现在这里。
+                创建任务后，自动执行进度与人工介入请求会实时出现在这里。
               </div>
             ) : (
               <div className="ag-list">
@@ -237,7 +265,7 @@ export function WorkbenchPage() {
             ))}
           </div>
           <div className="ag-setup-footer">
-            <span className="ag-setup-footer-text">Agent 自动填表并在审核前停下等待你确认</span>
+            <span className="ag-setup-footer-text">自动填表并在提交前停下等待你确认</span>
             <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
               新建投递任务
             </Button>

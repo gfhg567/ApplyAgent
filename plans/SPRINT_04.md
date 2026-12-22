@@ -24,6 +24,7 @@
 ### 版本基线记录
 - `feat/s03-gate-d` 已以 `--no-ff` 合入 `main`（合并提交 `2e7b3b9`），并在合并结果上创建附注标签 `v0.3.0-sprint03`。
 - `feat/s04-gate-a` 已合并 `main` 基线（`21132f3`，为 `v0.3.0-sprint03` 后代）；Gate B 分支 `feat/s04-gate-b` 基于该基线创建。
+- `feat/s04-gate-d` 已以 `--no-ff` 合入 `main`（合并提交 `530e26e`），并在合并结果上创建附注标签 `v0.4.0-sprint04`；Sprint 05 Gate A 分支 `feat/s05-gate-a` 基于该标签创建。
 
 ## 3. Backlog 与依赖
 | ID | 任务 | 依赖 | 验收证据 | 状态 |

@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>{{ job.title }} · {{ job.company }}</title>
+</head>
+<body>
+  <main>
+    <h1>{{ job.title }}</h1>
+    <p>{{ job.company }} · {{ job.location }} · {{ job.batch }}</p>
+    <p>{{ job.summary }}</p>
+    <p><a href="/forms/standard?app_key={{ job.apply_app_key }}">前往官方网申页面</a></p>
+    <p><a href="/discovery/jobs">返回岗位列表</a></p>
+  </main>
+</body>
+</html>

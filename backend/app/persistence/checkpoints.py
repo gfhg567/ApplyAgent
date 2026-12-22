@@ -71,13 +71,6 @@ class LangGraphCheckpointManager:
         cid = cfg.get("checkpoint_id")
         return str(cid) if cid else None
 
-    def get_latest_channel_values(self, thread_id: str) -> dict[str, Any] | None:
-        tup = self.get_latest_checkpoint_tuple(thread_id)
-        if tup is None:
-            return None
-        vals = tup.checkpoint.get("channel_values")
-        return dict(vals) if isinstance(vals, dict) else {}
-
     def scan_for_canaries(self, redaction: RedactionGuard) -> list[str]:
         """Scan checkpoints.sqlite (and WAL/SHM siblings) for any leaked sensitive canary."""
         leaks: set[str] = set()

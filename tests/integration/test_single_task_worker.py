@@ -1,9 +1,8 @@
-"""Integration tests for S03-03: Thread-isolated SingleTaskWorker (ADR-007)."""
+"""Integration tests for S03-03: Thread-isolated task worker & pool slot limits (ADR-007)."""
 
 from __future__ import annotations
 
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -19,7 +18,7 @@ from backend.app.persistence.checkpoints import LangGraphCheckpointManager
 from backend.app.persistence.db import SQLiteDatabase
 from backend.app.persistence.migrator import run_migrations
 from backend.app.persistence.repositories import TaskStore
-from backend.app.tasks.worker import SingleTaskWorker
+from backend.app.tasks.worker import TaskPoolWorker
 from eval.fixtures.synthetic_data import build_synthetic_resolver, expected_resume_sha256
 from eval.mock_ats.server import MockATSServer
 from eval.oracles.sprint01_oracle import Sprint01Oracle
@@ -28,13 +27,14 @@ from eval.oracles.sprint01_oracle import Sprint01Oracle
 def test_worker_concurrent_start_only_one_claims_and_runs_isolated_thread(
     mock_ats_server: MockATSServer, tmp_path: Path
 ) -> None:
-    """Two+ concurrent start requests result in strictly 1 claim; Playwright runs off caller thread."""
+    """With a 1-slot pool, concurrent starts claim once and extra starts wait in queue."""
     cfg = AppConfig(
         app_data_dir=tmp_path / "app-data",
         headless=True,
         browser_timeout_ms=8_000,
         navigation_timeout_ms=10_000,
         bypass_proxy_for_loopback=True,
+        max_concurrent_tasks=1,
     )
     db = SQLiteDatabase(cfg.db_path)
     run_migrations(db)
@@ -68,7 +68,7 @@ def test_worker_concurrent_start_only_one_claims_and_runs_isolated_thread(
         action_thread_ids.add(threading.get_ident())
 
     with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
-        with SingleTaskWorker(
+        with TaskPoolWorker(
             store=store,
             resolver=resolver,
             redaction=redaction,
@@ -94,20 +94,26 @@ def test_worker_concurrent_start_only_one_claims_and_runs_isolated_thread(
             assert outcomes.count("claimed") == 1
             assert outcomes.count("conflict") == 5
 
-            # While t1 holds the single execution slot, starting t2 MUST be rejected!
+            # While t1 holds the single execution slot, t2 is queued instead of running.
+            queued_t2 = worker.request_start(t2.id, expected_revision=0)
+            assert queued_t2.state == TaskState.QUEUED
+            assert worker.is_waiting_for_slot(t2.id) is True
             with pytest.raises(InvalidStateTransitionError):
                 worker.request_start(t2.id, expected_revision=0)
 
-            assert worker.wait_until_idle(timeout_s=25.0) is True
+            assert worker.wait_until_idle(timeout_s=30.0) is True
             assert worker.worker_thread_id is not None
             assert worker.worker_thread_id != caller_tid
-            assert action_thread_ids == {worker.worker_thread_id}
+            assert caller_tid not in action_thread_ids
+            assert action_thread_ids
 
-            # Task 1 reached REVIEW with events persisted atomically
+            # Task 1 reached REVIEW; queued task 2 automatically ran once the slot was released.
             t1_rev = store.get_task(t1.id)
             assert t1_rev.state == TaskState.REVIEW
             snap = store.get_latest_review(t1.id)
             assert snap is not None
+            assert store.get_task(t2.id).state == TaskState.REVIEW
+            assert worker.pending_task_count == 0
 
             # Approve & submit via worker thread
             worker.request_approve_and_submit(
@@ -177,7 +183,7 @@ def test_worker_pause_resume_cancel_and_forbid_cancel_while_submitting(
                     t.id, expected_revision=fresh.revision, control_request="pause"
                 )
 
-    with SingleTaskWorker(
+    with TaskPoolWorker(
         store=store,
         resolver=resolver,
         redaction=redaction,

@@ -86,6 +86,10 @@ export function TasksPage() {
             <span className="ag-muted" style={{ fontSize: 11 }}>
               {task.control_request === 'pause' ? '等待暂停' : '等待取消'}
             </span>
+          ) : task.waiting_for_slot ? (
+            <span className="ag-muted" style={{ fontSize: 11 }}>
+              排队等待执行名额
+            </span>
           ) : null}
         </div>
       ),
@@ -143,7 +147,7 @@ export function TasksPage() {
     <>
       <PageHeader
         title="投递任务中心"
-        subtitle="创建投递任务，实时查看 Agent 执行进度，并在关键节点进行人工控制。"
+        subtitle="创建投递任务，实时查看执行进度，并在关键节点进行人工控制。"
         actions={
           <>
             <Button

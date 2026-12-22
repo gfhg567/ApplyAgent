@@ -1,11 +1,27 @@
 /** Electron main process: owns the local backend, session token, and window security (ADR-009). */
 
-import { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session, type WebContents } from 'electron';
-import { readFile, realpath } from 'node:fs/promises';
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  Notification,
+  dialog,
+  ipcMain,
+  protocol,
+  session,
+  shell,
+  type WebContents,
+} from 'electron';
+import { appendFile, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import type { AppEnvironment } from '../shared/protocol';
+import { IPC, type AppEnvironment } from '../shared/protocol';
 import { BackendClient } from './backendClient';
-import { LocalRuntimeManager, type BackendRuntimeInfo } from './backend';
+import { TaskAttentionNotifier } from './taskNotifier';
+import {
+  LocalRuntimeManager,
+  resolveBackendExecutable,
+  type BackendRuntimeInfo,
+} from './backend';
 import { registerIpcHandlers, type IpcRegistration } from './ipc';
 import {
   APP_ENTRY_URL,
@@ -66,16 +82,44 @@ function registerAppProtocol(rendererDir: string, realRoot: string): void {
   });
 }
 
+// Electron 40 reports app.isPackaged=true even for `electron .` (process.defaultApp=true),
+// so detect packaged builds explicitly via process.defaultApp.
+const isPackagedApp = !process.defaultApp;
 const localMock = process.argv.includes('--local-mock') || process.env.APPLYAGENT_MOCK_ATS === '1';
+// Packaged installs default to real-site mode (per-origin user consent + human review still required).
+const realSitePilot =
+  !localMock &&
+  (process.argv.includes('--real-site-pilot') ||
+    process.env.APPLYAGENT_REAL_SITE_PILOT === '1' ||
+    isPackagedApp);
+const visibleBrowser =
+  realSitePilot || process.argv.includes('--visible-browser') || process.env.APPLYAGENT_HEADED === '1';
+if (visibleBrowser) {
+  process.env.APPLYAGENT_HEADED = '1';
+}
+if (realSitePilot) {
+  process.env.APPLYAGENT_REAL_SITE_PILOT = '1';
+  if (!process.env.APPLYAGENT_BROWSER_PROFILE) {
+    process.env.APPLYAGENT_BROWSER_PROFILE = 'real-pilot';
+  }
+}
 
 // The workbench is DOM/CSS only; software rendering is stable on headless/RDP Windows sessions.
 app.disableHardwareAcceleration();
+
+// Test runs can isolate Chromium user data so they never collide with a running desktop app.
+const isolatedUserData = process.env.APPLYAGENT_USER_DATA_DIR;
+if (isolatedUserData) {
+  app.setPath('userData', isolatedUserData);
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   let runtimeManager: LocalRuntimeManager | null = null;
   let ipcRegistration: IpcRegistration | null = null;
+  let taskNotifier: TaskAttentionNotifier | null = null;
+  const activeNotifications = new Set<Notification>();
   let mainWindow: BrowserWindow | null = null;
   let runtimeInfo: BackendRuntimeInfo | null = null;
   let quitting = false;
@@ -115,7 +159,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   const createWindow = (): BrowserWindow => {
-    const devTools = isDevToolsAllowed(app.isPackaged, process.env.APPLYAGENT_DEVTOOLS);
+    const devTools = isDevToolsAllowed(isPackagedApp, process.env.APPLYAGENT_DEVTOOLS);
     const win = new BrowserWindow({
       width: 1440,
       height: 900,
@@ -146,11 +190,25 @@ if (!app.requestSingleInstanceLock()) {
         callback({ cancel: !isAllowedRendererRequest(details.url) });
       });
 
+      if (process.platform === 'win32') {
+        app.setAppUserModelId('com.applyagent.desktop');
+      }
       const appDir = app.getAppPath();
-      const repoRoot = path.resolve(appDir, '..', '..');
+      const repoRoot = isPackagedApp ? process.resourcesPath : path.resolve(appDir, '..', '..');
       const rendererDir = path.join(appDir, 'dist');
       const dataDir =
         process.env.APPLYAGENT_APP_DATA_DIR || path.join(app.getPath('userData'), 'app-data');
+      const backendExecutable = isPackagedApp
+        ? resolveBackendExecutable(process.resourcesPath)
+        : null;
+      if (isPackagedApp && !backendExecutable) {
+        const message = `安装包缺少本地后端组件（${path.join(process.resourcesPath, 'backend')}），请重新安装 ApplyAgent。`;
+        console.error('[applyagent]', message);
+        runtimeManager?.killSync();
+        dialog.showErrorBox('ApplyAgent 启动失败', message);
+        app.exit(1);
+        return;
+      }
 
       let realRendererRoot = path.resolve(rendererDir);
       try {
@@ -164,9 +222,16 @@ if (!app.requestSingleInstanceLock()) {
         appVersion: app.getVersion(),
         mode: localMock ? 'local-mock' : 'production',
         mockAtsBaseUrl: null,
+        visibleBrowser,
+        realSitePilot,
       };
 
-      runtimeManager = new LocalRuntimeManager({ repoRoot, dataDir });
+      runtimeManager = new LocalRuntimeManager({
+        repoRoot,
+        dataDir,
+        backendExecutable,
+        resourcesPath: isPackagedApp ? process.resourcesPath : null,
+      });
       try {
         runtimeInfo = await runtimeManager.start(env.mode);
       } catch (exc) {
@@ -180,12 +245,111 @@ if (!app.requestSingleInstanceLock()) {
       env.mockAtsBaseUrl = runtimeInfo.mockAtsBaseUrl;
 
       const client = new BackendClient(runtimeInfo.baseUrl, runtimeInfo.token);
+      const openExternalLog = process.env.APPLYAGENT_OPEN_EXTERNAL_LOG;
+
+      const focusTaskWindow = (taskId: string): void => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+          mainWindow.webContents.send(IPC.notificationSelectTask, { taskId });
+        }
+      };
+
+      taskNotifier = new TaskAttentionNotifier({
+        client,
+        pollIntervalMs: 2500,
+        showNotification: ({ taskId, title, body }) => {
+          try {
+            if (Notification.isSupported()) {
+              const notif = new Notification({
+                title,
+                body,
+                silent: false,
+              });
+              activeNotifications.add(notif);
+              notif.on('click', () => {
+                focusTaskWindow(taskId);
+              });
+              notif.on('close', () => {
+                activeNotifications.delete(notif);
+              });
+              notif.show();
+            }
+          } catch {
+            // notification is best-effort
+          }
+          try {
+            shell.beep();
+          } catch {
+            // prompt tone is best-effort
+          }
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.flashFrame(true);
+          }
+        },
+      });
+      taskNotifier.start();
       ipcRegistration = registerIpcHandlers({
         ipcMain,
         client,
         env,
         maxUploadBytes: 5 * 1024 * 1024,
         getWindow: () => mainWindow,
+        openExternal: async (url) => {
+          // E2E/test hook: record validated links instead of launching the system browser.
+          if (openExternalLog) {
+            await appendFile(openExternalLog, `${url}\n`, 'utf-8');
+            return;
+          }
+          await shell.openExternal(url);
+        },
+        appDataDir: dataDir,
+        recentLogs: () => runtimeManager?.recentLogs ?? [],
+        dialog: {
+          saveFile: async (defaultFileName, filters) => {
+            const options = { defaultPath: defaultFileName, filters: filters ?? [] };
+            const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+            const res = owner
+              ? await dialog.showSaveDialog(owner, options)
+              : await dialog.showSaveDialog(options);
+            if (res.canceled || !res.filePath) return null;
+            return res.filePath;
+          },
+          openFile: async (filters) => {
+            const options = { properties: ['openFile' as const], filters: filters ?? [] };
+            const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+            const res = owner
+              ? await dialog.showOpenDialog(owner, options)
+              : await dialog.showOpenDialog(options);
+            if (res.canceled || res.filePaths.length === 0) return null;
+            return res.filePaths[0];
+          },
+        },
+        relaunch: async () => {
+          try {
+            taskNotifier?.stop();
+            taskNotifier = null;
+            ipcRegistration?.dispose();
+            ipcRegistration = null;
+          } catch {
+            // ignore dispose errors during restart
+          }
+          try {
+            await runtimeManager?.stop();
+          } catch {
+            // ignore stop errors during restart
+          }
+          app.relaunch();
+          app.exit(0);
+        },
+        onTakeoverRequired: () => {
+          // Handled with full company/job context & deduplication by TaskAttentionNotifier.
+          taskNotifier?.triggerImmediateCheck();
+        },
+        onTaskAttention: () => {
+          taskNotifier?.triggerImmediateCheck();
+        },
       });
 
       mainWindow = createWindow();
@@ -205,6 +369,8 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return;
     event.preventDefault();
     quitting = true;
+    taskNotifier?.stop();
+    taskNotifier = null;
     ipcRegistration?.dispose();
     ipcRegistration = null;
     const cleanup = runtimeManager ? runtimeManager.stop() : Promise.resolve();

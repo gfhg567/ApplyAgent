@@ -28,7 +28,7 @@ from backend.app.tasks.executor import SEMANTIC_FIELD_MAP
 from backend.app.tasks.recovery import RecoveryManager
 from backend.app.tasks.review import ReviewManager
 from backend.app.tasks.submission import SubmissionController
-from backend.app.tasks.worker import SingleTaskWorker
+from backend.app.tasks.worker import TaskPoolWorker
 from eval.fixtures.synthetic_data import build_synthetic_resolver, expected_resume_sha256
 from eval.mock_ats.server import MockATSServer
 from eval.oracles.sprint01_oracle import Sprint01Oracle
@@ -512,7 +512,7 @@ def test_langgraph_plan_rationale_canary_is_rejected_before_checkpoint(
 def test_langgraph_worker_runner_end_to_end_wait_review_submit(
     mock_ats_server: MockATSServer, tmp_path: Path
 ) -> None:
-    """AGT04: make_langgraph_worker_runner runs inside thread-isolated SingleTaskWorker end-to-end."""
+    """AGT04: make_langgraph_worker_runner runs inside the TaskPoolWorker end-to-end."""
     cfg = AppConfig(
         app_data_dir=tmp_path / "app-data",
         headless=True,
@@ -548,7 +548,7 @@ def test_langgraph_worker_runner_end_to_end_wait_review_submit(
             redaction=redaction,
             config=cfg,
         )
-        worker = SingleTaskWorker(
+        worker = TaskPoolWorker(
             store=store,
             resolver=resolver,
             redaction=redaction,
@@ -611,3 +611,761 @@ def test_langgraph_worker_runner_end_to_end_wait_review_submit(
         expected_submit_count=1,
     )
     assert verdict.passed is True
+
+
+def _retry_obs(obs_id: str, elements: list[ObservedElement]) -> PageObservation:
+    from backend.app.domain.models import PageKind, PageObservation
+
+    return PageObservation(
+        observation_id=obs_id,
+        page_kind=PageKind.APPLICATION_FORM,
+        origin="https://example.com:443",
+        url_path="/apply",
+        title="在线申请",
+        page_fingerprint=f"fp-{obs_id}",
+        elements=elements,
+    )
+
+
+def _retry_city_element(*, filled: bool = False, element_id: str = "e1") -> ObservedElement:
+    from backend.app.domain.models import ObservedElement
+
+    return ObservedElement(
+        element_id=element_id,
+        label="意向工作地点",
+        role="combobox",
+        tag="input",
+        input_type="custom_select",
+        name_attr="preferred_city",
+        required=True,
+        filled=filled,
+        visible=True,
+        dom_uid="aa_city",
+    )
+
+
+def _other_required_element() -> ObservedElement:
+    from backend.app.domain.models import ObservedElement
+
+    return ObservedElement(
+        element_id="e9",
+        label="其他必填项",
+        role="combobox",
+        tag="input",
+        input_type="custom_select",
+        name_attr="other_required",
+        required=True,
+        filled=False,
+        visible=True,
+        dom_uid="aa_other",
+    )
+
+
+def test_human_answer_clears_failed_field_count_and_retries_with_new_value(
+    tmp_path: Path,
+) -> None:
+    """After a failed dropdown fill, a fresh human answer must be retried (not skipped forever)."""
+    from types import SimpleNamespace
+
+    from backend.app.domain.models import ToolResult
+
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", headless=True)
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    resolver.register_field("live:preferred_city", "深圳，广州")
+    store = TaskStore(db, redaction=redaction)
+
+    calls: list[str] = []
+
+    class _StubTools:
+        def __init__(self) -> None:
+            self.observations = [
+                _retry_obs("obs_1", [_retry_city_element()]),
+                _retry_obs("obs_2", [_retry_city_element()]),
+                _retry_obs("obs_3", [_retry_city_element()]),
+                _retry_obs(
+                    "obs_4",
+                    [_retry_city_element(filled=True), _other_required_element()],
+                ),
+            ]
+            self._cursor = 0
+
+        def observe_settled(self, timeout_ms: int = 0) -> PageObservation:
+            obs = self.observations[min(self._cursor, len(self.observations) - 1)]
+            self._cursor += 1
+            return obs
+
+        def fill(self, args):
+            calls.append(args.value_ref)
+            if len(calls) == 1:
+                return ToolResult(
+                    status="error",
+                    code="VALIDATION_FAILED",
+                    observation_id=args.observation_id,
+                    safe_message="Custom dropdown has no matching option for '深圳，广州'",
+                )
+            return ToolResult(
+                status="ok",
+                code="FIELD_VERIFIED",
+                observation_id=args.observation_id,
+                evidence_ref="local:ok",
+                safe_message="Custom control selected and locally verified",
+            )
+
+    tools = _StubTools()
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        task = store.create_task(
+            job_ref="job-retry",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:retry",
+            allowed_origin="https://example.com:443",
+            form_type="standard",
+            application_key="retry-answer",
+        )
+        agent = HybridLangGraphAgent(
+            store=store,
+            tools=tools,  # type: ignore[arg-type]
+            resolver=resolver,
+            review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+            field_map={
+                "preferred_city": ("preferred_city", "live:preferred_city"),
+                "意向工作地点": ("preferred_city", "live:preferred_city"),
+            },
+        )
+        out1 = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+        assert out1.task.state == TaskState.WAITING_HUMAN
+        req1 = store.list_human_requests(task.id, status="pending")[0]
+        assert req1.field_key == "preferred_city"
+        assert calls == ["live:preferred_city"]
+
+        # User corrects the city; the live value now resolves to a single city option.
+        resolver.register_field("live:preferred_city", "深圳")
+        store.resolve_human_request(
+            task_id=task.id,
+            request_id=req1.id,
+            answer_ref="live:preferred_city",
+            remember_scope="profile",
+            expected_task_revision=out1.task.revision,
+        )
+        out2 = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+        assert out2.task.state == TaskState.WAITING_HUMAN
+        # The corrected city was retried and verified instead of looping on the old failure.
+        assert calls == ["live:preferred_city", "live:preferred_city"]
+        verified = [
+            j for j in store.list_journal(task.id) if j.action_key == "fill:preferred_city"
+        ]
+        assert verified[-1].status == "verified"
+        pending = store.list_human_requests(task.id, status="pending")
+        assert len(pending) == 1
+        assert pending[0].field_key == "other_required"
+
+
+def test_repeated_missing_field_after_resume_opens_new_pending_request(
+    tmp_path: Path,
+) -> None:
+    """Re-asking the same field after a resume must create a new pending request, never strand RUNNING."""
+    from types import SimpleNamespace
+
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", headless=True)
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    store = TaskStore(db, redaction=redaction)
+
+    class _StubTools:
+        def __init__(self) -> None:
+            self.observations = [
+                _retry_obs("obs_1", [_retry_city_element()]),
+                _retry_obs("obs_2", [_retry_city_element()]),
+            ]
+            self._cursor = 0
+
+        def observe_settled(self, timeout_ms: int = 0) -> PageObservation:
+            obs = self.observations[min(self._cursor, len(self.observations) - 1)]
+            self._cursor += 1
+            return obs
+
+        def fill(self, args):  # pragma: no cover - must never be called without a value
+            raise AssertionError("fill must not run when no confirmed value exists")
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        task = store.create_task(
+            job_ref="job-reask",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:reask",
+            allowed_origin="https://example.com:443",
+            form_type="standard",
+            application_key="reask-missing",
+        )
+        agent = HybridLangGraphAgent(
+            store=store,
+            tools=_StubTools(),  # type: ignore[arg-type]
+            resolver=resolver,
+            review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+            field_map={
+                "preferred_city": ("preferred_city", "live:preferred_city"),
+                "意向工作地点": ("preferred_city", "live:preferred_city"),
+            },
+        )
+        out1 = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+        assert out1.task.state == TaskState.WAITING_HUMAN
+        req1 = store.list_human_requests(task.id, status="pending")[0]
+        assert req1.field_key == "preferred_city"
+
+        # Resolve without a usable value: the page still needs this field after re-observation.
+        store.resolve_human_request(
+            task_id=task.id,
+            request_id=req1.id,
+            answer_ref="live:preferred_city",
+            remember_scope="profile",
+            expected_task_revision=out1.task.revision,
+        )
+        out2 = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+        assert out2.task.state == TaskState.WAITING_HUMAN
+        pending = store.list_human_requests(task.id, status="pending")
+        assert len(pending) == 1
+        assert pending[0].field_key == "preferred_city"
+        assert pending[0].id != req1.id
+        assert len(store.list_human_requests(task.id)) == 2
+
+
+def test_required_native_select_falls_back_to_other_when_value_not_listed(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from backend.app.domain.models import (
+        ObservedElement,
+        OptionDescriptor,
+        PageKind,
+        PageObservation,
+    )
+    from backend.app.providers.schemas import SelectToolCall
+
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", headless=True)
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    resolver.register_field("live:graduation_year", "2028届")
+    store = TaskStore(db, redaction=redaction)
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        task = store.create_task(
+            job_ref="job-select",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:select",
+            allowed_origin="https://example.com:443",
+            form_type="standard",
+            application_key="select-other",
+        )
+        agent = HybridLangGraphAgent(
+            store=store,
+            tools=SimpleNamespace(),  # type: ignore[arg-type]
+            resolver=resolver,
+            review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+            field_map={"毕业届别": ("graduation_year", "live:graduation_year")},
+        )
+        element = ObservedElement(
+            element_id="e1",
+            label="毕业届别",
+            role="combobox",
+            tag="select",
+            name_attr="graduation_year",
+            required=True,
+            visible=True,
+            dom_uid="aa_g",
+            options=[
+                OptionDescriptor(option_id="opt_1_1", label="2025届", value_hash="a"),
+                OptionDescriptor(option_id="opt_1_2", label="2026届", value_hash="b"),
+                OptionDescriptor(option_id="opt_1_3", label="其他", value_hash="c"),
+            ],
+        )
+        obs = PageObservation(
+            observation_id="obs_1",
+            page_kind=PageKind.APPLICATION_FORM,
+            origin="https://example.com:443",
+            url_path="/apply",
+            title="在线申请",
+            page_fingerprint="fp",
+            elements=[element],
+        )
+        plan, _, missing = agent._deterministic_plan(task.id, obs)
+        assert isinstance(plan, SelectToolCall)
+        assert plan.arguments.option_id == "opt_1_3"
+        assert missing is None
+
+
+def test_llm_option_match_plan_uses_model_choice_for_public_select(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from backend.app.domain.models import (
+        ObservedElement,
+        PageKind,
+        PageObservation,
+        SensitivityLevel,
+    )
+    from backend.app.providers.schemas import FillToolCall
+
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", headless=True)
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    resolver.register_field("live:political_status", "预备党员")
+    resolver.register_field(
+        "live:id_number", "CANARY-ID-9988776655", sensitivity=SensitivityLevel.SECRET
+    )
+    store = TaskStore(db, redaction=redaction)
+    seen: list[dict[str, object]] = []
+
+    class _OptionProvider:
+        provider_name = "offline:option_model"
+
+        def plan_next_action(self, context):  # pragma: no cover - unused here
+            raise AssertionError("plan_next_action should not be called")
+
+        def choose_option(self, **kwargs):
+            seen.append(kwargs)
+            if kwargs.get("field_label") == "证件号码":
+                raise AssertionError("private fields must never be sent to the model")
+            return {"action": "choose", "option": "中共党员", "reason": "预备党员属于党员类别"}
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        task = store.create_task(
+            job_ref="job-model-option",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:model-option",
+            allowed_origin="https://example.com:443",
+            form_type="standard",
+            application_key="model-option",
+        )
+        agent = HybridLangGraphAgent(
+            store=store,
+            tools=SimpleNamespace(),  # type: ignore[arg-type]
+            resolver=resolver,
+            review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+            provider=_OptionProvider(),  # type: ignore[arg-type]
+            field_map={
+                "political_status": ("political_status", "live:political_status"),
+                "证件号码": ("id_number", "live:id_number"),
+            },
+        )
+        element = ObservedElement(
+            element_id="e1",
+            label="政治面貌",
+            role="combobox",
+            tag="input",
+            input_type="custom_select",
+            name_attr="political_status",
+            required=True,
+            visible=True,
+            dom_uid="aa_p",
+        )
+        obs = PageObservation(
+            observation_id="obs_1",
+            page_kind=PageKind.APPLICATION_FORM,
+            origin="https://example.com:443",
+            url_path="/apply",
+            title="在线申请",
+            page_fingerprint="fp",
+            elements=[element],
+        )
+        state = {
+            "recent_results": [
+                {
+                    "op": "fill",
+                    "field_key": "political_status",
+                    "status": "error",
+                    "code": "VALIDATION_FAILED",
+                    "message": "Custom dropdown has no matching option for '预备党员'（页面可选项：中共党员、共青团员、群众）",
+                    "options": "中共党员、共青团员、群众",
+                }
+            ]
+        }
+        plan, hint = agent._llm_option_match_plan(  # type: ignore[arg-type]
+            task, obs, state, ("political_status", "政治面貌")
+        )
+        assert isinstance(plan, FillToolCall)
+        assert hint is None
+        assert plan.arguments.value_ref == "live:political_status"
+        assert plan.arguments.option_label == "中共党员"
+        assert plan.rationale.startswith("AI匹配选项：中共党员")
+        ai_events = [
+            e
+            for e in store.list_events(task.id)
+            if e.payload.get("operation") == "ai_option"
+        ]
+        assert ai_events and ai_events[-1].payload.get("chosen") == "中共党员"
+        assert seen and seen[0]["current_value"] == "预备党员"
+        assert seen[0]["options"] == ["中共党员", "共青团员", "群众"]
+
+        # Private/secret facts must never be sent to the model for option matching.
+        private_element = ObservedElement(
+            element_id="e2",
+            label="证件号码",
+            role="combobox",
+            tag="input",
+            input_type="custom_select",
+            name_attr="id_number",
+            required=True,
+            visible=True,
+            dom_uid="aa_id",
+        )
+        private_obs = obs.model_copy(update={"elements": [private_element]})
+        private_state = {
+            "recent_results": [
+                {
+                    "op": "fill",
+                    "field_key": "id_number",
+                    "status": "error",
+                    "code": "VALIDATION_FAILED",
+                    "message": "no match（页面可选项：A、B）",
+                    "options": "A、B",
+                }
+            ]
+        }
+        assert agent._llm_option_match_plan(  # type: ignore[arg-type]
+            task, private_obs, private_state, ("id_number", "证件号码")
+        ) == (None, None)
+        # A model-picked option that already failed must fall back to the human (no loop).
+        retried_state = {
+            "recent_results": [
+                {
+                    "op": "fill",
+                    "field_key": "political_status",
+                    "status": "error",
+                    "code": "VALIDATION_FAILED",
+                    "message": "again",
+                    "options": "中共党员、共青团员、群众",
+                    "ai_option": "1",
+                }
+            ]
+        }
+        assert agent._llm_option_match_plan(  # type: ignore[arg-type]
+            task, obs, retried_state, ("political_status", "政治面貌")
+        ) == (None, None)
+
+
+def test_openai_provider_choose_option_validates_against_real_options(tmp_path: Path) -> None:
+    import json
+
+    from backend.app.providers.openai_compatible import OpenAICompatibleProvider
+
+    _, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    provider = OpenAICompatibleProvider(
+        base_url="https://api.deepseek.com/v1",
+        api_key="test-key",
+        model="deepseek-chat",
+        redaction=redaction,
+    )
+    captured: list[dict[str, object]] = []
+
+    def fake_chat(**kwargs):
+        captured.append(kwargs)
+        return json.dumps(
+            {"action": "choose", "option": "其他", "reason": "2028届不在列表中"},
+            ensure_ascii=False,
+        )
+
+    provider.chat_completion = fake_chat  # type: ignore[method-assign]
+    result = provider.choose_option(
+        field_label="毕业届别",
+        current_value="2028届",
+        options=["2025届", "2026届", "其他"],
+        failure_message="no matching option",
+    )
+    assert result == {"action": "choose", "option": "其他", "reason": "2028届不在列表中"}
+    assert captured and "2028届" in str(captured[0]["messages"])
+
+    provider.chat_completion = lambda **kwargs: json.dumps(  # type: ignore[method-assign]
+        {"action": "choose", "option": "2099届"}, ensure_ascii=False
+    )
+    assert (
+        provider.choose_option(
+            field_label="毕业届别",
+            current_value="2028届",
+            options=["2025届", "2026届", "其他"],
+        )
+        is None
+    )
+
+    provider.chat_completion = lambda **kwargs: json.dumps(  # type: ignore[method-assign]
+        {"question": "请填写你的身高（厘米，例如 175）", "suggested_answer": "", "reason": "资料中没有身高"},
+        ensure_ascii=False,
+    )
+    drafted = provider.suggest_missing_field(
+        field_label="身高",
+        field_key="height",
+        known_facts=["姓名：林知夏", "证件号码：[SENSITIVE_MASKED]"],
+    )
+    assert drafted == {
+        "question": "请填写你的身高（厘米，例如 175）",
+        "suggested_answer": "",
+        "reason": "资料中没有身高",
+    }
+    provider.chat_completion = lambda **kwargs: json.dumps(  # type: ignore[method-assign]
+        {"question": "", "suggested_answer": "175"}, ensure_ascii=False
+    )
+    assert provider.suggest_missing_field(field_label="身高", field_key="height") is None
+
+
+def test_missing_field_uses_model_followup_question_and_grounded_suggestion(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from backend.app.domain.models import ObservedElement, PageKind, PageObservation
+
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", headless=True)
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    resolver.resume_context_facts = lambda limit=12: [  # type: ignore[attr-defined]
+        "教育经历1：星海大学｜计算机科学与技术｜硕士｜开始时间 2025-09，结束时间未写明（简历标注至今/在读）",
+        "教育经历2：明德大学｜软件工程｜本科｜起止时间 2021-09 至 2025-06",
+    ]
+    store = TaskStore(db, redaction=redaction)
+    seen: list[dict[str, object]] = []
+
+    class _MissingFieldProvider:
+        provider_name = "offline:missing_model"
+
+        def plan_next_action(self, context):  # pragma: no cover - should not be needed
+            raise AssertionError("general planner should not be called for a known missing field")
+
+        def suggest_missing_field(self, **kwargs):
+            seen.append(kwargs)
+            if kwargs.get("field_label") == "身高":
+                return {
+                    "question": "请填写你的身高（厘米，例如 175）",
+                    "suggested_answer": "",
+                    "reason": "资料中没有身高",
+                }
+            return {
+                "question": "请确认你的户口所在地（省/市，例如 浙江省/杭州市）",
+                "suggested_answer": "浙江省/杭州市",
+                "reason": "资料籍贯为浙江省杭州市",
+            }
+
+    class _StubTools:
+        def __init__(self, elements: list[ObservedElement]) -> None:
+            self._obs = PageObservation(
+                observation_id="obs_1",
+                page_kind=PageKind.APPLICATION_FORM,
+                origin="https://example.com:443",
+                url_path="/apply",
+                title="在线申请",
+                page_fingerprint="fp-1",
+                elements=elements,
+            )
+
+        def observe_settled(self, timeout_ms: int = 0) -> PageObservation:
+            return self._obs
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        task = store.create_task(
+            job_ref="job-missing-model",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:missing-model",
+            allowed_origin="https://example.com:443",
+            form_type="standard",
+            application_key="missing-model",
+        )
+        agent = HybridLangGraphAgent(
+            store=store,
+            tools=_StubTools(
+                [
+                    ObservedElement(
+                        element_id="e1",
+                        label="身高",
+                        role="textbox",
+                        tag="input",
+                        input_type="text",
+                        name_attr="height",
+                        required=True,
+                        visible=True,
+                        dom_uid="aa_h",
+                    )
+                ]
+            ),  # type: ignore[arg-type]
+            resolver=resolver,
+            review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+            provider=_MissingFieldProvider(),  # type: ignore[arg-type]
+            field_map={
+                "身高": ("height", "live:height"),
+                "姓名": ("full_name", "fixture:profile:full_name"),
+            },
+        )
+        out = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+        assert out.task.state == TaskState.WAITING_HUMAN
+        req = store.list_human_requests(task.id, status="pending")[0]
+        assert req.field_key == "height"
+        assert req.field_label == "身高"
+        assert req.question_schema.get("question") == "请填写你的身高（厘米，例如 175）"
+        assert not req.question_schema.get("suggested_answer")
+        assert seen and "姓名" in " ".join(seen[0].get("known_facts", []))
+        assert "星海大学" in " ".join(seen[0].get("known_facts", []))
+        assert "2025-09" in " ".join(seen[0].get("known_facts", []))
+        events = [e for e in store.list_events(task.id) if e.payload.get("operation") == "ai_question"]
+        assert events and events[-1].payload.get("field_label") == "身高"
+
+        # A model suggestion that is grounded in confirmed facts is stored on the request,
+        # never auto-filled: the user still confirms it in the panel.
+        applied = agent._llm_missing_field_update(
+            task,
+            agent._live_obs[task.id],
+            ("household_registration", "户口所在地"),
+        )
+        assert applied is not None
+        assert applied["pending_question"] == "请确认你的户口所在地（省/市，例如 浙江省/杭州市）"
+        assert applied["pending_suggestion"] == "浙江省/杭州市"
+
+
+def test_model_ask_about_filled_field_is_redirected_to_actual_missing_field(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from backend.app.domain.models import (
+        ObservedElement,
+        PageKind,
+        PageObservation,
+        ToolResult,
+    )
+    from backend.app.providers.schemas import AskHumanAction
+
+    cfg = AppConfig(app_data_dir=tmp_path / "app-data", headless=True)
+    db = SQLiteDatabase(cfg.db_path)
+    run_migrations(db)
+    resolver, redaction = build_synthetic_resolver(
+        base_url="https://example.com", files_dir=tmp_path / "files"
+    )
+    store = TaskStore(db, redaction=redaction)
+    seen_missing: list[dict[str, object]] = []
+
+    class _DistractedProvider:
+        provider_name = "offline:distracted_model"
+
+        def plan_next_action(self, context):
+            return AskHumanAction(
+                kind="ask_human",
+                field_key="preferred_city",
+                field_label="意向工作地点",
+                reason_code="CITY_MISMATCH",
+                question="表单已填长沙，但意向是深圳，请确认保留长沙还是改为深圳？",
+                suggested_answer="深圳",
+                request_kind="missing_field",
+            )
+
+        def suggest_missing_field(self, **kwargs):
+            seen_missing.append(kwargs)
+            return {
+                "question": "请填写你的英语等级（如 CET-4、CET-6、雅思 6.5）",
+                "suggested_answer": "",
+                "reason": "资料中没有英语等级",
+            }
+
+        def choose_option(self, **kwargs):
+            return None
+
+    obs = PageObservation(
+        observation_id="obs_1",
+        page_kind=PageKind.APPLICATION_FORM,
+        origin="https://example.com:443",
+        url_path="/apply",
+        title="在线申请",
+        page_fingerprint="fp-d",
+        elements=[
+            ObservedElement(
+                element_id="e1",
+                label="意向工作地点",
+                role="combobox",
+                tag="input",
+                input_type="custom_select",
+                name_attr="preferred_city",
+                required=True,
+                visible=True,
+                filled=True,
+                dom_uid="aa_city",
+            ),
+            ObservedElement(
+                element_id="e2",
+                label="英语等级",
+                role="textbox",
+                tag="input",
+                input_type="text",
+                name_attr="english_level_raw",
+                required=True,
+                visible=True,
+                dom_uid="aa_en",
+            ),
+        ],
+    )
+
+    class _StubTools:
+        def observe_settled(self, timeout_ms: int = 0) -> PageObservation:
+            return obs
+
+        def verify_field(self, args) -> ToolResult:
+            return ToolResult(
+                status="ok",
+                code="FIELD_VERIFIED",
+                observation_id=args.observation_id,
+                evidence_ref="local:verified",
+                safe_message="Field matches expected value_ref",
+            )
+
+    with LangGraphCheckpointManager(cfg.checkpoints_db_path) as cp_mgr:
+        task = store.create_task(
+            job_ref="job-redirect-missing",
+            profile_fixture_ref="fixture:default",
+            apply_url_ref="url:redirect-missing",
+            allowed_origin="https://example.com:443",
+            form_type="standard",
+            application_key="redirect-missing",
+        )
+        agent = HybridLangGraphAgent(
+            store=store,
+            tools=_StubTools(),  # type: ignore[arg-type]
+            resolver=resolver,
+            review_manager=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpoint_manager=cp_mgr,
+            redaction=redaction,
+            config=cfg,
+            provider=_DistractedProvider(),  # type: ignore[arg-type]
+            field_map={"意向工作地点": ("preferred_city", "fixture:profile:preferred_city")},
+        )
+        out = agent.run_until_review_or_wait(task.id, navigate_on_start=False)
+        assert out.task.state == TaskState.WAITING_HUMAN
+        req = store.list_human_requests(task.id, status="pending")[0]
+        assert req.field_label == "英语等级"
+        assert "英语等级" in str(req.question_schema.get("question"))
+        assert "长沙" not in str(req.question_schema.get("question"))
+        assert not req.question_schema.get("suggested_answer")
+        assert seen_missing and seen_missing[0]["field_label"] == "英语等级"

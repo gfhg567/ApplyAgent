@@ -1,7 +1,7 @@
 # ApplyAgent Sprint 02 独立评测报告
 
-- **生成时间（UTC）**：`2026-12-16T17:25:50.439816+00:00`
-- **Git**：`feat/s04-gate-d` @ `de9b2b8`
+- **生成时间（UTC）**：`2026-12-17T02:58:30.847240+00:00`
+- **Git**：`feat/s05-gate-c` @ `378c1f8`
 - **运行环境**：`Windows-10-10.0.26200-SP0` | Python `3.11.14` | SQLite `3.51.1` | Playwright `1.66.0` | cryptography `46.0.7` | pymupdf `1.28.2`
 - **汇总**：**15 / 15 passed**（failed: `0`，skipped: `0`，not_run: `0`）
 
@@ -21,11 +21,11 @@
 | M03 | Memory | 岗位作用域隔离（不同岗位薪资互不污染） | **PASS** | `0` | 0.05 | OK |
 | M04 | Memory | 冲突不静默覆盖且拒绝网页注入与密码/验证码写入 | **PASS** | `0` | 0.03 | OK |
 | M05 | Memory | FTS5 trigram 中文检索、私密不入索引及删除联动清索引/失效审核 | **PASS** | `0` | 0.12 | OK |
-| C01 | Registry | 企业官网目录筛选、追踪参数清理、失效标记与内网链接拦截 | **PASS** | `0` | 0.03 | OK |
-| C02 | Registry | 岗位去重预警（DUPLICATE_APPLICATION）且同企不同岗不误合并 | **PASS** | `0` | 0.03 | OK |
+| C01 | Registry | 企业官网目录筛选、追踪参数清理、失效标记与内网链接拦截 | **PASS** | `0` | 0.05 | OK |
+| C02 | Registry | 岗位去重预警（DUPLICATE_APPLICATION）且同企不同岗不误合并 | **PASS** | `0` | 0.02 | OK |
 | A01 | ProviderContract | ContextBuilder 双向脱敏、预算裁剪与出站 canary 防火墙（离线） | **PASS** | `0` | 0.00 | OK |
-| A02 | ProviderContract | ActionPlan 禁 submit、schema 重试与独立 ready_for_review 门禁（离线） | **PASS** | `0` | 0.00 | OK |
-| REG-S01 | E2E+Audit | 真实浏览器双岗闭环（PDF→Vault→跨岗记忆复用→岗位隔离→全盘 canary 零泄漏） | **PASS** | `0` | 11.36 | OK |
+| A02 | ProviderContract | ActionPlan 禁 submit、schema 重试与独立 ready_for_review 门禁（离线） | **PASS** | `0` | 0.02 | OK |
+| REG-S01 | E2E+Audit | 真实浏览器双岗闭环（PDF→Vault→跨岗记忆复用→岗位隔离→全盘 canary 零泄漏） | **PASS** | `0` | 11.33 | OK |
 
 ## 复现命令（Windows PowerShell）
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from typing import Any, Iterator
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 from playwright.sync_api import (
     Browser,
@@ -16,54 +16,17 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
+from backend.app.browser.channel import (
+    BROWSER_STEALTH_ARGS,
+    browser_channel_kwargs,
+    browser_launch_available,
+    system_browser_channel,
+)
+from backend.app.browser.guards import SUBMIT_GUARD_INIT_SCRIPT, strip_url_query
+from backend.app.browser.profiles import clear_profile_crash_flag, ensure_profile_dir
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import BrowserSessionError, PolicyDeniedError
 from backend.app.policy.gateway import PolicyGateway
-
-# Defense-in-depth browser-side submit guard: blocks native form submit,
-# JS form.submit(), and requestSubmit() unless explicitly armed by SubmitController.
-_SUBMIT_GUARD_INIT_SCRIPT = r"""
-(() => {
-  window.__applyAgentSubmitArmed = false;
-  window.__applyAgentBlockedSubmitCount = 0;
-
-  const origSubmit = HTMLFormElement.prototype.submit;
-  HTMLFormElement.prototype.submit = function () {
-    if (window.__applyAgentSubmitArmed === true) {
-      return origSubmit.apply(this, arguments);
-    }
-    window.__applyAgentBlockedSubmitCount += 1;
-    return undefined;
-  };
-
-  if (typeof HTMLFormElement.prototype.requestSubmit === 'function') {
-    const origRequestSubmit = HTMLFormElement.prototype.requestSubmit;
-    HTMLFormElement.prototype.requestSubmit = function () {
-      if (window.__applyAgentSubmitArmed === true) {
-        return origRequestSubmit.apply(this, arguments);
-      }
-      window.__applyAgentBlockedSubmitCount += 1;
-      return undefined;
-    };
-  }
-
-  document.addEventListener('submit', function (event) {
-    if (window.__applyAgentSubmitArmed !== true) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      window.__applyAgentBlockedSubmitCount += 1;
-    }
-  }, true);
-})();
-"""
-
-
-def _strip_url_query(url: str) -> str:
-    """Remove query string and fragment before recording blocked URLs."""
-    parsed = urlsplit(url)
-    if parsed.scheme and parsed.netloc:
-        return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
-    return parsed.scheme or "<invalid>"
 
 
 class BrowserSession:
@@ -89,6 +52,11 @@ class BrowserSession:
         return self._page is not None and not self._page.is_closed()
 
     @property
+    def profile_name(self) -> str | None:
+        """Configured isolated profile name, or None for an ephemeral context."""
+        return self._config.persistent_browser_profile
+
+    @property
     def blocked_urls(self) -> list[str]:
         return list(self._blocked_urls)
 
@@ -111,9 +79,9 @@ class BrowserSession:
                 if location:
                     target_url = urljoin(response.url, location)
                     try:
-                        self._policy.authorize_url(target_url)
+                        self._policy.authorize_subresource_url(target_url)
                     except PolicyDeniedError:
-                        stripped = _strip_url_query(target_url)
+                        stripped = strip_url_query(target_url)
                         if stripped not in self._blocked_urls:
                             self._blocked_urls.append(stripped)
         except Exception:
@@ -128,14 +96,18 @@ class BrowserSession:
     def _route_guard(self, route: Route) -> None:
         url = route.request.url
         # Allow internal blank page initialization only
-        if url in ("about:blank",):
+        if url in ("about:blank",) or url.startswith(("data:", "blob:")):
             route.continue_()
             return
         try:
-            self._policy.authorize_url(url)
+            self._policy.authorize_subresource_url(url)
         except PolicyDeniedError:
-            self._blocked_urls.append(_strip_url_query(url))
+            self._blocked_urls.append(strip_url_query(url))
             route.abort("blockedbyclient")
+            return
+
+        if self._policy.allow_public_network:
+            route.continue_()
             return
 
         # Chromium CDP route.fetch() cannot serialize file-backed multipart FormData bodies;
@@ -166,9 +138,9 @@ class BrowserSession:
                 if location:
                     target_url = urljoin(url, location)
                     try:
-                        self._policy.authorize_url(target_url)
+                        self._policy.authorize_subresource_url(target_url)
                     except PolicyDeniedError:
-                        self._blocked_urls.append(_strip_url_query(target_url))
+                        self._blocked_urls.append(strip_url_query(target_url))
                         route.abort("blockedbyclient")
                         return
                     # For fetch/xhr, Chromium does not always follow fulfilled 3xx;
@@ -189,9 +161,9 @@ class BrowserSession:
                                     break
                                 current_url = urljoin(current_url, next_loc)
                                 try:
-                                    self._policy.authorize_url(current_url)
+                                    self._policy.authorize_subresource_url(current_url)
                                 except PolicyDeniedError:
-                                    self._blocked_urls.append(_strip_url_query(current_url))
+                                    self._blocked_urls.append(strip_url_query(current_url))
                                     route.abort("blockedbyclient")
                                     return
                             else:
@@ -200,6 +172,43 @@ class BrowserSession:
             return
 
         route.continue_()
+
+    def set_human_input_armed(self, armed: bool) -> None:
+        """Allow/disallow native page submission while a human completes login/captcha takeover.
+
+        Only armed while the task is parked in waiting_human(login/captcha); automation never
+        runs in that state and disarms before resuming.
+        """
+        if self._page is None or self._page.is_closed():
+            return
+        try:
+            self._page.evaluate(
+                "(armed) => { window.__applyAgentHumanInput = Boolean(armed); }", armed
+            )
+        except PlaywrightError:
+            pass
+
+    def bring_to_front(self) -> None:
+        """Ask the OS window to focus the visible browser page (headless is a no-op)."""
+        if self._page is None or self._page.is_closed():
+            return
+        try:
+            self._page.bring_to_front()
+        except PlaywrightError:
+            pass
+
+    def pump_events(self, timeout_ms: int = 1) -> None:
+        """Pump Playwright sync events so pending route-guard callbacks run while the user interacts.
+
+        Playwright's sync API only dispatches network/route events during API calls; without this
+        idle pump a human takeover page would stall on fetch/navigation while the worker waits.
+        """
+        if self._page is None or self._page.is_closed():
+            return
+        try:
+            self._page.wait_for_timeout(max(1, timeout_ms))
+        except PlaywrightError:
+            pass
 
     @contextmanager
     def arm_submission(self) -> Iterator[None]:
@@ -219,25 +228,74 @@ class BrowserSession:
         if self.is_open:
             return self.page
 
-        launch_args: list[str] = []
+        launch_args: list[str] = list(BROWSER_STEALTH_ARGS)
+        if not self._config.headless:
+            launch_args.extend(
+                [
+                    "--window-size=1440,920",
+                    "--hide-crash-restore-bubble",
+                    "--disable-session-crashed-bubble",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                ]
+            )
         if self._config.bypass_proxy_for_loopback:
-            # Prevent Windows HTTP_PROXY from hijacking localhost Mock ATS traffic
-            launch_args.extend(["--no-proxy-server", "--proxy-bypass-list=<-loopback>"])
+            if self._config.real_site_pilot:
+                launch_args.append("--proxy-bypass-list=<-loopback>")
+            else:
+                # Prevent Windows HTTP_PROXY from hijacking localhost Mock ATS traffic
+                launch_args.extend(["--no-proxy-server", "--proxy-bypass-list=<-loopback>"])
 
         try:
             self._pw = sync_playwright().start()
-            self._browser = self._pw.chromium.launch(
-                headless=self._config.headless,
-                slow_mo=self._config.slow_mo_ms,
-                args=launch_args,
-            )
-            self._context = self._browser.new_context(
-                accept_downloads=False,
-                ignore_https_errors=False,
-            )
-            self._context.add_init_script(_SUBMIT_GUARD_INIT_SCRIPT)
+            channel_kwargs = browser_channel_kwargs(self._config)
+            profile_name = self._config.persistent_browser_profile
+            viewport_kwargs: dict[str, Any] = {"no_viewport": True} if not self._config.headless else {}
+
+            def _launch_with(ch_kwargs: dict[str, str]) -> None:
+                assert self._pw is not None
+                if profile_name is not None:
+                    profile_dir = ensure_profile_dir(self._config, profile_name)
+                    clear_profile_crash_flag(profile_dir)
+                    self._context = self._pw.chromium.launch_persistent_context(
+                        user_data_dir=str(profile_dir),
+                        headless=self._config.headless,
+                        slow_mo=self._config.slow_mo_ms,
+                        args=launch_args,
+                        accept_downloads=False,
+                        ignore_https_errors=False,
+                        **viewport_kwargs,
+                        **ch_kwargs,
+                    )
+                    self._browser = None
+                else:
+                    self._browser = self._pw.chromium.launch(
+                        headless=self._config.headless,
+                        slow_mo=self._config.slow_mo_ms,
+                        args=launch_args,
+                        **ch_kwargs,
+                    )
+                    self._context = self._browser.new_context(
+                        accept_downloads=False,
+                        ignore_https_errors=False,
+                        **viewport_kwargs,
+                    )
+
+            try:
+                _launch_with(channel_kwargs)
+            except Exception:
+                fallback = system_browser_channel() if not channel_kwargs else None
+                if not fallback:
+                    raise
+                _launch_with({"channel": fallback})
+            assert self._context is not None
+            self._context.add_init_script(SUBMIT_GUARD_INIT_SCRIPT)
             self._context.route("**/*", self._route_guard)
-            self._page = self._context.new_page()
+            self._page = (
+                self._context.pages[0]
+                if profile_name is not None and self._context.pages
+                else self._context.new_page()
+            )
             self._page.on("response", self._on_response_guard)
             self._page.set_default_timeout(self._config.browser_timeout_ms)
             self._page.set_default_navigation_timeout(self._config.navigation_timeout_ms)
@@ -246,6 +304,10 @@ class BrowserSession:
             return self._page
         except Exception as exc:
             self.close()
+            if not browser_launch_available(self._config):
+                raise BrowserSessionError(
+                    "未找到可用的本地浏览器：请先安装 Microsoft Edge 或 Google Chrome 后重试"
+                ) from exc
             raise BrowserSessionError(
                 f"Failed to start browser session: {type(exc).__name__}"
             ) from exc

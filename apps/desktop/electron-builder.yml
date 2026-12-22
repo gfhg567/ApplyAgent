@@ -1,0 +1,29 @@
+appId: com.applyagent.desktop
+productName: ApplyAgent
+copyright: Copyright © 2026 ApplyAgent
+directories:
+  output: release
+  buildResources: build-resources
+files:
+  - dist/**
+  - dist-electron/**
+  - package.json
+extraResources:
+  - from: build/extra-resources/backend
+    to: backend
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: ApplyAgent-Setup-${version}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: ApplyAgent
+  deleteAppDataOnUninstall: false
+  uninstallDisplayName: ApplyAgent

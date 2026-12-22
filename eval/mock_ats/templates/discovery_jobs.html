@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>本地模拟招聘站 · 网申岗位</title>
+</head>
+<body>
+  <header>
+    <h1>星海招聘 · 本地模拟网申岗位</h1>
+    <form method="get" action="/discovery/jobs">
+      {% if require_login %}<input type="hidden" name="require_login" value="1" />{% endif %}
+      <input type="search" name="keyword" value="{{ keyword }}" placeholder="搜索岗位或公司名" aria-label="搜索岗位或公司名" />
+      <input type="text" name="city" value="{{ city }}" placeholder="城市" aria-label="城市" />
+      <button type="submit">搜索</button>
+    </form>
+  </header>
+  <main>
+    {% for job in jobs %}
+    <article
+      class="job-card"
+      data-job-card
+      data-job-company="{{ job.company }}"
+      data-job-title="{{ job.title }}"
+      data-job-location="{{ job.location }}"
+      data-job-batch="{{ job.batch }}"
+      data-job-external-id="{{ job.id }}"
+    >
+      <h2>{{ job.title }}</h2>
+      <p>{{ job.company }} · {{ job.location }} · {{ job.batch }}</p>
+      <p>{{ job.summary }}</p>
+      <a href="/discovery/jobs/{{ job.id }}">查看详情</a>
+    </article>
+    {% else %}
+    <p>没有找到符合条件的岗位，请更换关键词或城市。</p>
+    {% endfor %}
+  </main>
+</body>
+</html>

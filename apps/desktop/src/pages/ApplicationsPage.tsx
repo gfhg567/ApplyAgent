@@ -33,7 +33,6 @@ export function ApplicationsPage() {
           <div>
             <div className="ag-task-cell-title">{headline.title}</div>
             <div className="ag-task-cell-sub">{headline.company}</div>
-            <div className="ag-task-cell-id">{row.job_ref}</div>
           </div>
         );
       },
@@ -108,7 +107,7 @@ export function ApplicationsPage() {
     <>
       <PageHeader
         title="投递记录"
-        subtitle="保存企业、岗位、申请时间、结果与脱敏凭证；区分系统核验成功、待核验与失败，历史记录用于重复投递检查。"
+        subtitle="记录每次投递的企业、岗位、时间、结果和凭证，方便你核对是否成功，也避免重复投递。"
         actions={
           <Button
             icon={<ReloadOutlined />}
@@ -134,7 +133,7 @@ export function ApplicationsPage() {
             ]}
           />
           <span className="ag-muted" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
-            本页 {filtered.length} / {items.length} 条 · 点击行首箭头查看脱敏凭证
+            本页 {filtered.length} / {items.length} 条 · 点击行首箭头查看投递凭证
           </span>
         </div>
 
@@ -163,7 +162,7 @@ export function ApplicationsPage() {
               expandedRowRender: (record) => (
                 <div>
                   <div className="ag-manifest-section-title" style={{ marginTop: 0 }}>
-                    脱敏凭证（evidence）
+                    投递凭证
                   </div>
                   <pre className="ag-pre">{JSON.stringify(record.evidence ?? {}, null, 2)}</pre>
                 </div>

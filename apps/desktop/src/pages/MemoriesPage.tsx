@@ -18,20 +18,20 @@ import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
   MemoryEntry,
-  RememberScope,
   SensitivityLevel,
 } from '../../shared/protocol';
 import { PageHeader } from '../components/PageHeader';
 import { ApiClientError, describeApiError, getBridge } from '../api/bridge';
 import { invalidateMemoryQueries, useMemoriesList } from '../api/hooks';
-import { formatDateTime, shortId } from '../utils/format';
+import { formatDateTime } from '../utils/format';
+import { FIELD_LABELS, displayValue, isMaskedValue } from '../utils/display';
 
 const KIND_LABELS: Record<string, string> = {
-  profile: '个人事实',
+  profile: '个人信息',
   private: '私密资料',
   preference: '求职偏好',
-  semantic: '语义记忆',
-  episodic: '任务记忆',
+  semantic: '常用信息',
+  episodic: '任务记录',
 };
 
 const STATUS_META: Record<string, { label: string; color?: string }> = {
@@ -41,24 +41,47 @@ const STATUS_META: Record<string, { label: string; color?: string }> = {
   superseded: { label: '已被替代' },
 };
 
-const SCOPE_LABELS: Record<string, string> = {
-  task_only: '仅本次任务',
-  job_scope: '仅当前岗位',
-  profile: '长期（个人）',
+const SENSITIVITY_LABELS: Record<string, string> = {
+  public: '普通',
+  private: '私密（加密）',
+  secret: '机密（加密）',
 };
 
-const SENSITIVITY_LABELS: Record<string, string> = {
-  public: '公开',
-  private: '私密',
-  secret: '机密',
+const EXTRA_MEMORY_LABELS: Record<string, string> = {
+  self_intro: '自我介绍',
 };
+
+const MEMORY_NAME_OPTIONS = Object.entries(FIELD_LABELS)
+  .filter(([key]) => key !== 'resume_file' && key !== 'photo' && !key.startsWith('family_'))
+  .map(([value, label]) => ({ value, label }));
+
+function memoryDisplayName(memKey: string): string {
+  if (FIELD_LABELS[memKey]) return FIELD_LABELS[memKey];
+  if (EXTRA_MEMORY_LABELS[memKey]) return EXTRA_MEMORY_LABELS[memKey];
+  if (memKey.includes(':')) return '任务补充回答';
+  return '其他信息';
+}
+
+function memorySourceLabel(sourceRef: string | null | undefined): string {
+  if (!sourceRef) return '已保存的信息';
+  if (sourceRef.startsWith('human_answer')) return '来自任务中补充的回答';
+  if (sourceRef.startsWith('profile:')) return '来自个人档案';
+  if (sourceRef.startsWith('resume')) return '来自简历解析';
+  if (sourceRef.startsWith('api:')) return '手动添加';
+  return '已保存的信息';
+}
+
+function memoryScopeLabel(entry: MemoryEntry): string {
+  if (entry.scope_type === 'profile') return '长期保存（个人资料）';
+  if (entry.scope_type === 'job_scope') return '仅当前岗位';
+  if (entry.scope_type === 'task_only') return '仅本次任务';
+  return '已保存的信息';
+}
 
 interface NewMemoryFormValues {
   mem_key: string;
   kind: 'profile' | 'private' | 'preference' | 'semantic' | 'episodic';
   value: string;
-  scope_type: RememberScope;
-  scope_id: string;
   sensitivity: SensitivityLevel;
   expires_at?: string;
 }
@@ -67,7 +90,6 @@ function NewMemoryModal({ onClose }: { onClose: () => void }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const [form] = Form.useForm<NewMemoryFormValues>();
-  const scopeType = Form.useWatch('scope_type', form) ?? 'profile';
   const [errorText, setErrorText] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -81,18 +103,18 @@ function NewMemoryModal({ onClose }: { onClose: () => void }) {
     }
     const expiresAt = values.expires_at?.trim() ?? '';
     if (expiresAt && Number.isNaN(Date.parse(expiresAt))) {
-      setErrorText('有效期格式应为可解析的 ISO 时间（例如 2027-03-01T00:00:00+08:00）');
+      setErrorText('请填写正确的日期，例如 2027-03-01');
       return;
     }
     setSubmitting(true);
     setErrorText(null);
     try {
       const res = await getBridge().createMemory({
-        mem_key: values.mem_key.trim(),
+        mem_key: values.mem_key,
         kind: values.kind,
         value: values.value.trim(),
-        scope_type: values.scope_type,
-        scope_id: values.scope_type === 'profile' ? 'global' : values.scope_id.trim(),
+        scope_type: 'profile',
+        scope_id: 'global',
         sensitivity: values.sensitivity,
         ...(expiresAt ? { expires_at: expiresAt } : {}),
       });
@@ -102,11 +124,11 @@ function NewMemoryModal({ onClose }: { onClose: () => void }) {
       }
       invalidateMemoryQueries(qc);
       if (res.data.outcome === 'conflict') {
-        message.warning('检测到同作用域冲突：已保存候选值，请在列表中确认「接受新值」或「保留旧值」');
+        message.warning('这条信息之前保存过不同的内容，已放进待确认列表，请选择「接受新值」或「保留旧值」');
       } else if (res.data.outcome === 'identical_noop') {
-        message.info('已存在完全相同的记忆，未重复写入');
+        message.info('已经保存过完全相同的内容，没有重复保存');
       } else {
-        message.success('记忆已保存');
+        message.success('已保存');
       }
       onClose();
     } catch (exc) {
@@ -119,8 +141,8 @@ function NewMemoryModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal
       open
-      title="新建记忆"
-      width={580}
+      title="添加常用信息"
+      width={560}
       onCancel={onClose}
       okText="保存记忆"
       cancelText="取消"
@@ -134,8 +156,6 @@ function NewMemoryModal({ onClose }: { onClose: () => void }) {
         requiredMark={false}
         initialValues={{
           kind: 'preference',
-          scope_type: 'profile',
-          scope_id: 'global',
           sensitivity: 'public',
         }}
         onValuesChange={() => setErrorText(null)}
@@ -143,20 +163,26 @@ function NewMemoryModal({ onClose }: { onClose: () => void }) {
         <div className="ag-form-grid">
           <Form.Item
             name="mem_key"
-            label="记忆键（mem_key）"
-            rules={[{ required: true, message: '请输入记忆键' }]}
+            label="信息名称"
+            rules={[{ required: true, message: '请选择要保存的信息' }]}
           >
-            <Input id="memory-new-key" placeholder="例如 preferred_city / self_intro" maxLength={120} />
+            <Select
+              id="memory-new-key"
+              showSearch
+              optionFilterProp="label"
+              placeholder="请选择要保存的信息"
+              options={MEMORY_NAME_OPTIONS}
+            />
           </Form.Item>
-          <Form.Item name="kind" label="记忆类型" rules={[{ required: true }]}>
+          <Form.Item name="kind" label="分类" rules={[{ required: true }]}>
             <Select
               id="memory-new-kind"
               options={[
-                { value: 'profile', label: '个人事实' },
+                { value: 'profile', label: '个人信息' },
                 { value: 'preference', label: '求职偏好' },
-                { value: 'semantic', label: '语义记忆' },
+                { value: 'semantic', label: '常用信息' },
                 { value: 'private', label: '私密资料' },
-                { value: 'episodic', label: '任务记忆' },
+                { value: 'episodic', label: '任务记录' },
               ]}
             />
           </Form.Item>
@@ -164,60 +190,32 @@ function NewMemoryModal({ onClose }: { onClose: () => void }) {
 
         <Form.Item
           name="value"
-          label="记忆值"
-          rules={[{ required: true, message: '请输入记忆值' }]}
+          label="内容"
+          rules={[{ required: true, message: '请输入要保存的内容' }]}
         >
           <Input.TextArea
             id="memory-new-value"
             autoSize={{ minRows: 2, maxRows: 5 }}
             maxLength={4000}
-            placeholder="私密/机密值会加密进入私密库，列表仅显示脱敏占位"
+            placeholder="例如：熟悉分布式系统与后端开发；私密和机密内容会加密保存，列表里不显示"
           />
         </Form.Item>
 
         <div className="ag-form-grid">
-          <Form.Item name="scope_type" label="作用域类型" rules={[{ required: true }]}>
-            <Select
-              id="memory-new-scope-type"
-              onChange={(value: RememberScope) => {
-                if (value === 'profile') form.setFieldsValue({ scope_id: 'global' });
-              }}
-              options={[
-                { value: 'profile', label: '长期（个人档案）' },
-                { value: 'job_scope', label: '仅当前岗位' },
-                { value: 'task_only', label: '仅本次任务' },
-              ]}
-            />
-          </Form.Item>
-          <Form.Item
-            name="scope_id"
-            label="作用域 ID"
-            rules={[{ required: true, message: '请输入作用域 ID' }]}
-          >
-            <Input
-              id="memory-new-scope-id"
-              disabled={scopeType === 'profile'}
-              placeholder={scopeType === 'profile' ? 'global' : '例如 job-xxx 或 task-xxx'}
-              maxLength={120}
-            />
-          </Form.Item>
-        </div>
-
-        <div className="ag-form-grid">
-          <Form.Item name="sensitivity" label="敏感级别" rules={[{ required: true }]}>
+          <Form.Item name="sensitivity" label="保存方式" rules={[{ required: true }]}>
             <Select
               id="memory-new-sensitivity"
               options={[
-                { value: 'public', label: '公开（可进入 FTS5 检索）' },
-                { value: 'private', label: '私密（加密保存并脱敏）' },
-                { value: 'secret', label: '机密（加密保存并脱敏）' },
+                { value: 'public', label: '普通（可以直接显示和搜索）' },
+                { value: 'private', label: '私密（加密保存，不显示）' },
+                { value: 'secret', label: '机密（加密保存，不显示）' },
               ]}
             />
           </Form.Item>
           <Form.Item name="expires_at" label="有效期（可选）">
             <Input
               id="memory-new-expires"
-              placeholder="如 2027-03-01T00:00:00+08:00"
+              placeholder="留空表示长期有效，例如 2027-03-01"
             />
           </Form.Item>
         </div>
@@ -242,16 +240,17 @@ function EditMemoryModal({
   const [expiresAt, setExpiresAt] = useState(entry.expires_at ?? '');
   const [errorText, setErrorText] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const displayName = memoryDisplayName(entry.mem_key);
 
   const save = async () => {
     const trimmed = value.trim();
     if (!trimmed) {
-      setErrorText('请输入新的记忆值');
+      setErrorText('请输入新的内容');
       return;
     }
     const expiresTrimmed = expiresAt.trim();
     if (expiresTrimmed && Number.isNaN(Date.parse(expiresTrimmed))) {
-      setErrorText('有效期格式应为可解析的 ISO 时间（例如 2027-03-01T00:00:00+08:00）');
+      setErrorText('请填写正确的日期，例如 2027-03-01');
       return;
     }
     if (submitting) return;
@@ -264,14 +263,14 @@ function EditMemoryModal({
         ...(expiresTrimmed ? { expires_at: expiresTrimmed } : {}),
       });
       if (res.ok) {
-        message.success('记忆已更新并刷新检索索引');
+        message.success('已更新');
         invalidateMemoryQueries(qc);
         onClose();
         return;
       }
       const err = new ApiClientError(res.status, res.error);
       if (res.error.code === 'VERSION_CONFLICT') {
-        setErrorText(`${describeApiError(err)}（期望版本 v${entry.version}，列表已刷新）`);
+        setErrorText(`${describeApiError(err)}，列表已刷新。`);
         invalidateMemoryQueries(qc);
       } else {
         setErrorText(describeApiError(err));
@@ -286,7 +285,7 @@ function EditMemoryModal({
   return (
     <Modal
       open
-      title={`编辑记忆：${entry.mem_key}`}
+      title={`编辑「${displayName}」`}
       width={540}
       onCancel={onClose}
       okText="保存修改"
@@ -296,32 +295,26 @@ function EditMemoryModal({
       maskClosable={!submitting}
     >
       <div className="ag-kv">
-        <span className="k">记忆 ID</span>
-        <span className="v ag-mono">{entry.id}</span>
+        <span className="k">信息名称</span>
+        <span className="v">{displayName}</span>
       </div>
       <div className="ag-kv">
-        <span className="k">作用域</span>
-        <span className="v">
-          {SCOPE_LABELS[entry.scope_type] ?? entry.scope_type} · {entry.scope_id}
-        </span>
-      </div>
-      <div className="ag-kv">
-        <span className="k">当前版本</span>
-        <span className="v ag-mono">v{entry.version}</span>
+        <span className="k">保存范围</span>
+        <span className="v">{memoryScopeLabel(entry)}</span>
       </div>
       <div className="ag-kv" style={{ marginBottom: 12 }}>
-        <span className="k">当前值（脱敏）</span>
-        <span className="v ag-mono">{entry.masked_value}</span>
+        <span className="k">当前内容</span>
+        <span className="v">{displayValue(entry.masked_value)}</span>
       </div>
       <div className="ag-field-block" style={{ marginBottom: 12 }}>
-        <label htmlFor="memory-edit-value">新的记忆值</label>
+        <label htmlFor="memory-edit-value">新的内容</label>
         <Input.TextArea
           id="memory-edit-value"
           value={value}
           onChange={(event) => setValue(event.target.value)}
           autoSize={{ minRows: 2, maxRows: 5 }}
           maxLength={4000}
-          placeholder="请输入新的完整值（私密/机密内容会重新加密）"
+          placeholder="请输入新的内容（私密、机密内容会重新加密保存）"
         />
       </div>
       <div className="ag-field-block">
@@ -330,7 +323,7 @@ function EditMemoryModal({
           id="memory-edit-expires"
           value={expiresAt}
           onChange={(event) => setExpiresAt(event.target.value)}
-          placeholder="如 2027-03-01T00:00:00+08:00"
+          placeholder="留空表示长期有效，例如 2027-03-01"
         />
       </div>
       {errorText ? (
@@ -389,7 +382,7 @@ export function MemoriesPage() {
         accept_conflict: acceptNew,
       });
       if (res.ok) {
-        message.success(acceptNew ? '已接受新值，旧值已标记为被替代' : '已保留旧值，冲突候选已标记为被替代');
+        message.success(acceptNew ? '已使用新内容，旧内容不再使用' : '已保留旧内容，新的候选已作废');
         invalidateMemoryQueries(qc);
       } else {
         message.error(describeApiError(new ApiClientError(res.status, res.error)));
@@ -408,7 +401,7 @@ export function MemoriesPage() {
     try {
       const res = await getBridge().deleteMemory(entry.id);
       if (res.ok) {
-        message.success(`已删除记忆 ${entry.mem_key}`);
+        message.success(`已删除「${memoryDisplayName(entry.mem_key)}」`);
         invalidateMemoryQueries(qc);
       } else {
         message.error(describeApiError(new ApiClientError(res.status, res.error)));
@@ -423,81 +416,60 @@ export function MemoriesPage() {
 
   const columns: TableProps<MemoryEntry>['columns'] = [
     {
-      title: '记忆键',
-      key: 'mem_key',
-      width: '17%',
-      render: (_value, row) => (
-        <div>
-          <div className="ag-task-cell-title">{row.mem_key}</div>
-          <div className="ag-task-cell-id" title={row.source_ref}>
-            {shortId(row.source_ref, 14)}
-          </div>
-        </div>
-      ),
-    },
-    {
-      title: '类型',
-      dataIndex: 'kind',
-      width: 92,
-      render: (value: string) => (
-        <Tag bordered={false}>{KIND_LABELS[value] ?? value}</Tag>
-      ),
-    },
-    {
-      title: '值（脱敏）',
-      key: 'value',
-      render: (_value, row) => (
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
-          {row.masked_value === '[SENSITIVE_MASKED]' ? (
-            <Tag bordered={false} color="purple" style={{ marginInlineEnd: 0 }}>
-              已加密脱敏
-            </Tag>
-          ) : null}
-          <span className="ag-mono">{row.masked_value}</span>
-        </span>
-      ),
-    },
-    {
-      title: '作用域',
-      key: 'scope',
-      width: 150,
-      render: (_value, row) => (
-        <div>
-          <div style={{ fontSize: 12 }}>{SCOPE_LABELS[row.scope_type] ?? row.scope_type}</div>
-          <div className="ag-task-cell-id">{row.scope_id}</div>
-        </div>
-      ),
-    },
-    {
-      title: '敏感级别',
-      key: 'sensitivity',
-      width: 86,
-      render: (_value, row) => (
-        <Tag bordered={false} color={row.sensitivity === 'public' ? undefined : 'purple'}>
-          {SENSITIVITY_LABELS[row.sensitivity] ?? row.sensitivity}
-        </Tag>
-      ),
-    },
-    {
-      title: '状态',
-      key: 'status',
-      width: 108,
+      title: '信息',
+      key: 'name',
+      width: 180,
       render: (_value, row) => {
         const meta = STATUS_META[row.status] ?? { label: row.status };
         return (
-          <Tag bordered={false} color={meta.color} style={{ marginInlineEnd: 0 }}>
-            {meta.label}
-          </Tag>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span className="ag-task-cell-title">{memoryDisplayName(row.mem_key)}</span>
+              <Tag bordered={false} color={meta.color} style={{ marginInlineEnd: 0 }}>
+                {meta.label}
+              </Tag>
+            </div>
+            <div className="ag-task-cell-id">
+              {KIND_LABELS[row.kind] ?? '已保存信息'} · {memorySourceLabel(row.source_ref)}
+            </div>
+          </div>
         );
       },
     },
     {
-      title: '版本 / 更新',
-      key: 'version',
-      width: 132,
+      title: '内容',
+      key: 'value',
+      render: (_value, row) => (
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            maxWidth: '100%',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+          }}
+        >
+          {isMaskedValue(row.masked_value) ? (
+            <Tag bordered={false} color="purple" style={{ marginInlineEnd: 0 }}>
+              已加密保存
+            </Tag>
+          ) : (
+            <span>{displayValue(row.masked_value)}</span>
+          )}
+        </span>
+      ),
+    },
+    {
+      title: '保存范围',
+      key: 'scope',
+      width: 130,
       render: (_value, row) => (
         <div>
-          <span className="ag-mono">v{row.version}</span>
+          <div style={{ fontSize: 12 }}>{memoryScopeLabel(row)}</div>
+          <div className="ag-task-cell-id">
+            {SENSITIVITY_LABELS[row.sensitivity] ?? row.sensitivity}
+          </div>
           <div className="ag-task-cell-id">{formatDateTime(row.updated_at)}</div>
         </div>
       ),
@@ -505,7 +477,7 @@ export function MemoriesPage() {
     {
       title: '',
       key: 'action',
-      width: 196,
+      width: 140,
       align: 'right',
       render: (_value, row) => (
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4, flexWrap: 'wrap' }}>
@@ -535,8 +507,8 @@ export function MemoriesPage() {
             </Button>
           )}
           <Popconfirm
-            title="删除该记忆？"
-            description="删除后会从检索索引中移除且不再被后续任务使用；已提交到外部网站的数据无法撤回。"
+            title="删除这条已保存的信息？"
+            description="删除后不会再被后续任务使用；已经提交到网站的内容无法撤回。"
             okText="确认删除"
             cancelText="取消"
             onConfirm={() => void deleteMemory(row)}
@@ -554,7 +526,7 @@ export function MemoriesPage() {
     <>
       <PageHeader
         title="AI 记忆"
-        subtitle="管理已确认的个人事实、求职偏好与任务记忆；支持 FTS5 语义检索、原地修订、冲突确认与删除。"
+        subtitle="每次投递中你补充回答的信息会自动记录在这里，后续投递会继续使用，平台会越来越了解你；也可以搜索、修改或删除。"
         actions={
           <>
             <Button
@@ -564,8 +536,8 @@ export function MemoriesPage() {
             >
               刷新
             </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>
-              新建记忆
+            <Button icon={<PlusOutlined />} onClick={() => setCreating(true)}>
+              手动添加
             </Button>
           </>
         }
@@ -581,7 +553,7 @@ export function MemoriesPage() {
               if (!event.target.value) runSearch('');
             }}
             onSearch={runSearch}
-            placeholder="FTS5 搜索记忆值，例如 分布式 / 2027-03-01"
+            placeholder="搜索已保存的内容，例如 深圳 / 2027-03-01"
             style={{ width: 300 }}
             enterButton="搜索"
           />
@@ -594,12 +566,12 @@ export function MemoriesPage() {
             }}
             style={{ width: 140 }}
             options={[
-              { value: '', label: '全部类型' },
-              { value: 'profile', label: '个人事实' },
+              { value: '', label: '全部分类' },
+              { value: 'profile', label: '个人信息' },
               { value: 'preference', label: '求职偏好' },
-              { value: 'semantic', label: '语义记忆' },
+              { value: 'semantic', label: '常用信息' },
               { value: 'private', label: '私密资料' },
-              { value: 'episodic', label: '任务记忆' },
+              { value: 'episodic', label: '任务记录' },
             ]}
           />
           <Select
@@ -632,7 +604,7 @@ export function MemoriesPage() {
             <Alert
               type="error"
               showIcon
-              message="无法加载记忆列表"
+              message="无法加载已保存的信息"
               description={describeApiError(listQuery.error)}
             />
           </div>
@@ -650,8 +622,8 @@ export function MemoriesPage() {
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
                   description={
                     usingSearch
-                      ? '没有匹配该关键词的记忆'
-                      : '暂无记忆。人工回答时选择「长期保存」，或在右上角手动新建。'
+                      ? '没有匹配该关键词的信息'
+                      : '暂无保存的信息。每次投递中你补充回答后，会自动记录在这里；也可以点右上角手动添加。'
                   }
                 />
               ),
@@ -662,7 +634,7 @@ export function MemoriesPage() {
         <div className="ag-table-footer">
           <span>
             {usingSearch
-              ? '关键词搜索模式（FTS5 trigram，不受分页与筛选影响）'
+              ? '按关键词搜索全部已保存内容（不受分页和筛选影响）'
               : `第 ${cursors.length} 页 · 每页最多 50 条${listQuery.data?.next_cursor === null ? ' · 已到末页' : ''}`}
           </span>
           <span className="ag-table-footer-spacer" />

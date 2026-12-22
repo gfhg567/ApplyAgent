@@ -75,6 +75,15 @@ class InvalidStateTransitionError(ApplyAgentError):
         super().__init__(code="STATE_CONFLICT", safe_message=safe_message, retryable=False)
 
 
+class ExecutionSlotBusyError(InvalidStateTransitionError):
+    """Raised when a task cannot claim an execution slot due to pool/domain limits."""
+
+    def __init__(self, safe_message: str = "No execution slot available") -> None:
+        ApplyAgentError.__init__(
+            self, code="STATE_CONFLICT", safe_message=safe_message, retryable=False
+        )
+
+
 class RevisionConflictError(ApplyAgentError):
     """Raised on optimistic lock revision mismatch."""
 
