@@ -1,8 +1,8 @@
 {
   "suite": "sprint03",
-  "generated_at": "2026-12-17T02:59:15.484287+00:00",
+  "generated_at": "2026-12-22T02:04:12.434208+00:00",
   "environment": {
-    "git_commit": "378c1f8",
+    "git_commit": "5b52cac",
     "git_branch": "feat/s05-gate-c",
     "os": "Windows-10-10.0.26200-SP0",
     "python": "3.11.14",
@@ -36,7 +36,7 @@
       "title": "REST CRUD：简历/档案/企业/岗位/记忆/附件与脱敏",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.64,
+      "duration_s": 0.52,
       "notes": "OK"
     },
     {
@@ -45,7 +45,7 @@
       "title": "同 key 重放/异体 409 与重复投递 409（含不重复创建）",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.45,
+      "duration_s": 0.39,
       "notes": "OK"
     },
     {
@@ -54,7 +54,7 @@
       "title": "过期 revision 修改 409 且无静默覆盖",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.59,
+      "duration_s": 0.5,
       "notes": "OK"
     },
     {
@@ -63,7 +63,7 @@
       "title": "回答重复发送仅单次确认与单条记忆写入",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 4.42,
+      "duration_s": 4.55,
       "notes": "OK"
     },
     {
@@ -72,7 +72,7 @@
       "title": "6 并发 start 仅一个 Worker 领取并线程隔离执行",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 4.12,
+      "duration_s": 4.14,
       "notes": "OK"
     },
     {
@@ -81,7 +81,7 @@
       "title": "SSE 断线重连 Last-Event-ID 补齐事件无重复 + 心跳",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 4.72,
+      "duration_s": 4.55,
       "notes": "OK"
     },
     {
@@ -90,7 +90,7 @@
       "title": "私密值在 HTTP/SSE/FTS5/日志/磁盘/checkpoint 零泄漏",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 4.53,
+      "duration_s": 4.33,
       "notes": "OK"
     },
     {
@@ -99,7 +99,7 @@
       "title": "审核后修改页面字段使旧授权失效且零提交",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 2.59,
+      "duration_s": 2.98,
       "notes": "OK"
     },
     {
@@ -108,7 +108,7 @@
       "title": "提交点击后真实进程崩溃进入 verifying 且不重放",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 4.83,
+      "duration_s": 4.53,
       "notes": "OK"
     },
     {
@@ -117,7 +117,7 @@
       "title": "浏览器关闭+进程重启后重新感知并完成 API+Worker+LangGraph 全链路",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 7.83,
+      "duration_s": 8.56,
       "notes": "OK"
     },
     {
@@ -126,7 +126,7 @@
       "title": "checkpoint 与业务库不一致时按 journal 对账",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 2.78,
+      "duration_s": 3.22,
       "notes": "OK"
     },
     {
@@ -135,7 +135,7 @@
       "title": "迁移失败停止启动、事务回滚并保留可恢复备份",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 0.11,
+      "duration_s": 0.05,
       "notes": "OK"
     },
     {
@@ -144,7 +144,7 @@
       "title": "LangGraph 混合 Agent 拦截过早审核/越权 submit 且上下文脱敏",
       "passed": true,
       "leaked_canaries": [],
-      "duration_s": 1.31,
+      "duration_s": 1.39,
       "notes": "OK"
     }
   ]

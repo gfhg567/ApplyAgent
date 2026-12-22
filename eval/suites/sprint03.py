@@ -95,7 +95,13 @@ def _git_info() -> tuple[str, str]:
         return "unknown", "unknown"
 
 
-def _base_config(app_data_dir: Path, *, max_upload_bytes: int = 5 * 1024 * 1024) -> AppConfig:
+def _base_config(
+    app_data_dir: Path,
+    *,
+    max_upload_bytes: int = 5 * 1024 * 1024,
+    real_site_pilot: bool = False,
+    real_site_allowed_origins: tuple[str, ...] = (),
+) -> AppConfig:
     return AppConfig(
         app_data_dir=app_data_dir,
         headless=True,
@@ -104,6 +110,8 @@ def _base_config(app_data_dir: Path, *, max_upload_bytes: int = 5 * 1024 * 1024)
         bypass_proxy_for_loopback=True,
         sse_heartbeat_seconds=0.1,
         max_upload_bytes=max_upload_bytes,
+        real_site_pilot=real_site_pilot,
+        real_site_allowed_origins=real_site_allowed_origins,
     )
 
 
@@ -463,7 +471,11 @@ def _case_api01(server: MockATSServer, case_dir: Path) -> tuple[bool, str, list[
 
 def _case_idem01_same_key(server: MockATSServer, case_dir: Path) -> tuple[bool, str, list[str]]:
     """IDEM01a: duplicate POST with same Idempotency-Key returns identical result, single task."""
-    cfg = _base_config(case_dir / "app-data")
+    cfg = _base_config(
+        case_dir / "app-data",
+        real_site_pilot=True,
+        real_site_allowed_origins=("https://careers.example.invalid",),
+    )
     runtime = AppRuntime(
         config=cfg, keyring_store=InMemoryKeyringStore(), allow_explicit_loopback=False
     )
@@ -501,7 +513,11 @@ def _case_idem01_same_key(server: MockATSServer, case_dir: Path) -> tuple[bool, 
 
 def _case_idem01_conflict(server: MockATSServer, case_dir: Path) -> tuple[bool, str, list[str]]:
     """IDEM01b: same key + different body -> 409 IDEMPOTENCY_CONFLICT; duplicate job -> 409."""
-    cfg = _base_config(case_dir / "app-data")
+    cfg = _base_config(
+        case_dir / "app-data",
+        real_site_pilot=True,
+        real_site_allowed_origins=("https://careers.example.invalid",),
+    )
     runtime = AppRuntime(
         config=cfg, keyring_store=InMemoryKeyringStore(), allow_explicit_loopback=False
     )
@@ -570,7 +586,11 @@ def _case_idem01(server: MockATSServer, case_dir: Path) -> tuple[bool, str, list
 
 def _case_rev01(server: MockATSServer, case_dir: Path) -> tuple[bool, str, list[str]]:
     """REV01: stale revision on profile/memory/task-start -> 409 with no silent overwrite."""
-    cfg = _base_config(case_dir / "app-data")
+    cfg = _base_config(
+        case_dir / "app-data",
+        real_site_pilot=True,
+        real_site_allowed_origins=("https://careers.example.invalid",),
+    )
     runtime = AppRuntime(
         config=cfg, keyring_store=InMemoryKeyringStore(), allow_explicit_loopback=False
     )
