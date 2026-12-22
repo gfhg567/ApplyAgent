@@ -1,6 +1,6 @@
 {
   "name": "applyagent-desktop",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "ApplyAgent local-first desktop workbench (Electron + React + TypeScript)",
   "main": "dist-electron/electron/main.js",

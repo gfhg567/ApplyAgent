@@ -34,7 +34,7 @@ from backend.app.browser.channel import (
 from backend.app.config import AppConfig
 from backend.app.domain.exceptions import ApplyAgentError, PolicyDeniedError
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.5.0"
 BACKUP_FORMAT = "applyagent-backup"
 BACKUP_VERSION = 1
 BACKUPS_DIRNAME = "backups"

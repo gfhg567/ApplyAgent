@@ -323,7 +323,7 @@ def create_app(
 
     app = FastAPI(
         title="ApplyAgent Local API",
-        version="0.3.0",
+        version="0.5.0",
         lifespan=lifespan,
     )
     app.state.runtime = runtime
